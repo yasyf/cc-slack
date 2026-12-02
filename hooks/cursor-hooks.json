@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      {
+        "command": "CAPT_HOOK_PROVIDER=cursor \"${CURSOR_PLUGIN_ROOT}/plugin/bin/cc-slack\" session-start",
+        "timeout": 15
+      }
+    ],
+    "preCompact": [
+      {
+        "command": "CAPT_HOOK_PROVIDER=cursor \"${CURSOR_PLUGIN_ROOT}/plugin/bin/cc-slack\" pre-compact",
+        "timeout": 15
+      }
+    ]
+  }
+}

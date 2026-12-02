@@ -16,6 +16,7 @@ import (
 
 const (
 	configEnv        = "CC_SLACK_CONFIG"
+	cursorRepoConfig = ".cursor/cc-slack.toml"
 	repoConfig       = ".claude/cc-slack.toml"
 	botEnv           = "CC_SLACK_BOT_TOKEN"
 	socketURLEnv     = "CC_SLACK_SOCKET_URL"
@@ -36,7 +37,26 @@ type config struct {
 	PRLinks     prLinksConfig  `toml:"pr_links" json:"pr_links"`
 	Lanes       lanesConfig    `toml:"lanes" json:"lanes"`
 	OAuth       oauthConfig    `toml:"oauth" json:"oauth"`
+	Cursor      cursorConfig   `toml:"cursor" json:"cursor,omitempty"`
 	Permissions permissions    `toml:"permissions" json:"-"`
+}
+
+type cursorConfig struct {
+	APIBase   string `toml:"api_base" json:"api_base,omitempty"`
+	APIKeyEnv string `toml:"api_key_env" json:"-"`
+	APIKey    string `toml:"-" json:"api_key,omitempty"`
+}
+
+func (c *cursorConfig) resolve() error {
+	if c.APIKeyEnv == "" {
+		return nil
+	}
+	c.APIKey = os.Getenv(c.APIKeyEnv)
+	if c.APIKey == "" {
+		return fmt.Errorf("[cursor] api_key_env names $%s, which is empty", c.APIKeyEnv)
+	}
+	c.APIKeyEnv = ""
+	return nil
 }
 
 type oauthConfig struct {
@@ -199,6 +219,9 @@ func (c *config) resolveTokens() error {
 	if err := c.Buildkite.resolve("buildkite"); err != nil {
 		return err
 	}
+	if err := c.Cursor.resolve(); err != nil {
+		return err
+	}
 	var err error
 	if c.PRLinks.CardCommand, err = resolveCommand("card_command", c.PRLinks.CardCommand); err != nil {
 		return err
@@ -242,14 +265,17 @@ func configFiles(flag, repo string) ([]configFile, error) {
 		return nil, fmt.Errorf("resolve the home directory for the cc-slack config: %w", err)
 	}
 	user := configFile{filepath.Join(home, ".config", "cc-slack", "config.toml"), false}
-	checkout := filepath.Join(repo, repoConfig)
-	switch _, err := os.Stat(checkout); {
-	case err == nil:
-		return []configFile{{checkout, true}, user}, nil
-	case !errors.Is(err, fs.ErrNotExist):
-		return nil, fmt.Errorf("read the checkout's cc-slack config: %w", err)
+	var files []configFile
+	for _, rel := range []string{cursorRepoConfig, repoConfig} {
+		checkout := filepath.Join(repo, rel)
+		switch _, err := os.Stat(checkout); {
+		case err == nil:
+			files = append(files, configFile{checkout, true})
+		case !errors.Is(err, fs.ErrNotExist):
+			return nil, fmt.Errorf("read the checkout's cc-slack config: %w", err)
+		}
 	}
-	return []configFile{user}, nil
+	return append(files, user), nil
 }
 
 func loadConfig(files ...configFile) (config, error) {

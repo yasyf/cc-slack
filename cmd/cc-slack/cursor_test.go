@@ -1,0 +1,514 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/yasyf/cc-interact/agent"
+)
+
+func envMap(m map[string]string) func(string) string {
+	return func(k string) string { return m[k] }
+}
+
+func TestDefaultAgentLabel(t *testing.T) {
+	cases := []struct {
+		name     string
+		explicit string
+		env      map[string]string
+		want     string
+	}{
+		{"claude default stays empty", "", map[string]string{"CLAUDE_CODE_SESSION_ID": "s1"}, ""},
+		{"explicit env overrides auto", "", map[string]string{"CC_SLACK_AGENT_LABEL": "cursor-cloud", "CURSOR_VERSION": "1.0"}, "cursor-cloud"},
+		{"auto detects cursor version", "", map[string]string{"CURSOR_VERSION": "0.50.0"}, "cursor"},
+		{"auto detects cursor agent socket", "", map[string]string{"CURSOR_AGENT_SOCKET": "/run/cursor/api.sock"}, "cursor"},
+		{"auto detects cursor conversation id", "", map[string]string{"CURSOR_CONVERSATION_ID": "conv-1"}, "cursor"},
+		{"explicit flag wins over env", "codex", map[string]string{"CC_SLACK_AGENT_LABEL": "cursor"}, "codex"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := resolveAgent(tc.explicit, envMap(tc.env)); got != tc.want {
+				t.Fatalf("resolveAgent(%q) = %q, want %q", tc.explicit, got, tc.want)
+			}
+		})
+	}
+}
+
+func startFakeCursorSocket(t *testing.T, handler http.Handler) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "cc-slack-csock-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "api.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+	})
+	return sock
+}
+
+func TestReadCloudAgentID(t *testing.T) {
+	t.Run("plain text", func(t *testing.T) {
+		sock := startFakeCursorSocket(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1/meta-data/agent/id" {
+				http.NotFound(w, r)
+				return
+			}
+			_, _ = w.Write([]byte("bc-11112222-3333-4444-5555-666677778888\n"))
+		}))
+		got, err := readCloudAgentID(context.Background(), sock)
+		if err != nil || got != "bc-11112222-3333-4444-5555-666677778888" {
+			t.Fatalf("readCloudAgentID = (%q, %v), want bc-11112222-3333-4444-5555-666677778888", got, err)
+		}
+	})
+
+	t.Run("json object", func(t *testing.T) {
+		sock := startFakeCursorSocket(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"id":"bc-json-agent"}`))
+		}))
+		got, err := readCloudAgentID(context.Background(), sock)
+		if err != nil || got != "bc-json-agent" {
+			t.Fatalf("readCloudAgentID = (%q, %v), want bc-json-agent", got, err)
+		}
+	})
+}
+
+func TestResolveCursorSessionPrecedence(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("DAEMONKIT_HOME", os.Getenv("HOME"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(os.Getenv("HOME"), ".local", "state"))
+
+	ws := t.TempDir()
+	sock := startFakeCursorSocket(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("bc-cloud-1"))
+	}))
+
+	// 1. Workspace fallback when nothing else is set.
+	sess, bc := resolveCursorSession(context.Background(), "", ws, envMap(map[string]string{}), true)
+	if !strings.HasPrefix(sess, "cursor-ws-") || bc != "" {
+		t.Fatalf("workspace fallback = (%q, %q), want cursor-ws-* and empty bc", sess, bc)
+	}
+
+	// 2. Cloud socket bcId used when no lease or env is set.
+	sess, bc = resolveCursorSession(context.Background(), "", ws, envMap(map[string]string{cursorAgentSocketEnv: sock}), true)
+	if sess != "bc-cloud-1" || bc != "bc-cloud-1" {
+		t.Fatalf("cloud socket = (%q, %q), want (bc-cloud-1, bc-cloud-1)", sess, bc)
+	}
+
+	// 3. Hook lease beats cloud socket and workspace fallback.
+	if err := saveSessionLease(ws, "conv-lease-1", "bc-from-lease"); err != nil {
+		t.Fatal(err)
+	}
+	sess, bc = resolveCursorSession(context.Background(), "", ws, envMap(map[string]string{}), true)
+	if sess != "conv-lease-1" || bc != "bc-from-lease" {
+		t.Fatalf("hook lease = (%q, %q), want (conv-lease-1, bc-from-lease)", sess, bc)
+	}
+
+	// 4. CURSOR_CONVERSATION_ID beats hook lease.
+	sess, _ = resolveCursorSession(context.Background(), "", ws, envMap(map[string]string{"CURSOR_CONVERSATION_ID": "conv-env"}), true)
+	if sess != "conv-env" {
+		t.Fatalf("cursor conversation env = %q, want conv-env", sess)
+	}
+
+	// 5. CLAUDE_CODE_SESSION_ID preserves Claude precedence.
+	sess, _ = resolveCursorSession(context.Background(), "", ws, envMap(map[string]string{
+		"CLAUDE_CODE_SESSION_ID": "claude-sess",
+		"CURSOR_CONVERSATION_ID": "conv-env",
+	}), true)
+	if sess != "claude-sess" {
+		t.Fatalf("claude env = %q, want claude-sess", sess)
+	}
+
+	// 6. Explicit --session beats everything.
+	sess, _ = resolveCursorSession(context.Background(), "explicit-sess", ws, envMap(map[string]string{
+		"CLAUDE_CODE_SESSION_ID": "claude-sess",
+	}), true)
+	if sess != "explicit-sess" {
+		t.Fatalf("explicit = %q, want explicit-sess", sess)
+	}
+}
+
+func TestConfigFilesPrefersCursorThenClaudeOverHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv(configEnv, "")
+	repo := t.TempDir()
+
+	writeConfig(t, filepath.Join(home, ".config", "cc-slack"), `[pr_links]
+repos = ["acme/home"]
+`)
+	if err := os.MkdirAll(filepath.Join(repo, ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, repoConfig), []byte(`[pr_links]
+repos = ["acme/claude"]
+[links]
+tailnet = "claude.ts.net"
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(repo, ".cursor"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, cursorRepoConfig), []byte(`[pr_links]
+repos = ["acme/cursor"]
+[cursor]
+api_base = "https://cursor.internal"
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	files, err := configFiles("", repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := loadConfig(files...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.PRLinks.Repos) != 1 || c.PRLinks.Repos[0] != "acme/cursor" {
+		t.Fatalf("repos = %v, want [acme/cursor] from .cursor/cc-slack.toml", c.PRLinks.Repos)
+	}
+	if c.Links.Tailnet != "claude.ts.net" {
+		t.Fatalf("tailnet = %q, want inherited claude.ts.net from .claude/cc-slack.toml", c.Links.Tailnet)
+	}
+	if c.Cursor.APIBase != "https://cursor.internal" {
+		t.Fatalf("cursor.api_base = %q, want https://cursor.internal", c.Cursor.APIBase)
+	}
+}
+
+func TestMCPStdioBridgesToDaemonWithoutHeadersHelper(t *testing.T) {
+	l := startDaemon(t, func(a *app) { a.claudeCwd = projectWith(t, false) })
+	loginAs(t, l, "yasyf")
+
+	ws := t.TempDir()
+	if err := saveSessionLease(ws, "cursor-conv-1", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	sock := startFakeCursorSocket(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("bc-stdio-1"))
+	}))
+	env := envMap(map[string]string{
+		"CC_SLACK_AGENT_LABEL": "cursor",
+		cursorAgentSocketEnv:   sock,
+	})
+
+	srv := newMCPStdioServer(l.deps, "", ws, "", env)
+	reqs := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"slack_send","arguments":{"channel_id":"` + testChannel + `","text":"hello from cursor"}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"slack_dm_status","arguments":{"text":"working on it"}}}`,
+	}, "\n") + "\n"
+
+	var out bytes.Buffer
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := srv.Serve(ctx, strings.NewReader(reqs), &out); err != nil {
+		t.Fatalf("mcp-stdio Serve: %v", err)
+	}
+
+	replies := map[int]map[string]any{}
+	for line := range strings.Lines(strings.TrimSpace(out.String())) {
+		var msg struct {
+			ID     int            `json:"id"`
+			Result map[string]any `json:"result"`
+		}
+		if err := json.Unmarshal([]byte(line), &msg); err != nil {
+			t.Fatalf("parse reply %q: %v", line, err)
+		}
+		replies[msg.ID] = msg.Result
+	}
+	if len(replies) != 4 {
+		t.Fatalf("got %d replies, want 4: %s", len(replies), out.String())
+	}
+
+	// Verify initialize instructions mention cursor-subscriptions, not channel-ack.
+	instr, _ := replies[1]["instructions"].(string)
+	if !strings.Contains(instr, "cursor-subscriptions") || strings.Contains(instr, "channel-ack") {
+		t.Fatalf("instructions = %q, want Cursor guidance without CC channel-ack", instr)
+	}
+
+	// Verify slack_send posted as "yasyf (cursor)" and did NOT append CC Monitor receive steps.
+	for _, id := range []int{3, 4} {
+		if isErr, _ := replies[id]["isError"].(bool); isErr {
+			t.Fatalf("tool call %d returned error: %+v", id, replies[id])
+		}
+	}
+	content, _ := replies[3]["content"].([]any)
+	firstText, _ := content[0].(map[string]any)["text"].(string)
+	if strings.Contains(firstText, "channel-ack") || strings.Contains(firstText, "Monitor") {
+		t.Fatalf("slack_send response leaked CC receive steps: %s", firstText)
+	}
+	sent := l.slack.sent()
+	if len(sent) < 2 {
+		t.Fatalf("sent %d messages, want at least 2", len(sent))
+	}
+	if sent[0].username != "yasyf (cursor)" {
+		t.Fatalf("first post username = %q, want %q", sent[0].username, "yasyf (cursor)")
+	}
+	if sent[1].username != "yasyf (cursor)" {
+		t.Fatalf("dm-status username = %q, want %q", sent[1].username, "yasyf (cursor)")
+	}
+
+	// Verify bcId binding was stored for the subject.
+	var subjectID string
+	if err := l.srv.DB().QueryRowContext(ctx, `SELECT id FROM subjects WHERE session_id = ?`, "cursor-conv-1").Scan(&subjectID); err != nil {
+		t.Fatalf("lookup subject for cursor-conv-1: %v", err)
+	}
+	binding, ok := l.app.poller.steer.binding(subjectID)
+	if !ok || binding.BCID != "bc-stdio-1" {
+		t.Fatalf("steer binding = (%+v, %v), want bc-stdio-1", binding, ok)
+	}
+}
+
+func TestCursorCloudSteerCallbackOnDMMessageAndCardAction(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		received []struct {
+			path string
+			auth string
+			req  steerRequest
+		}
+	)
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req steerRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		received = append(received, struct {
+			path string
+			auth string
+			req  steerRequest
+		}{r.URL.Path, r.Header.Get("Authorization"), req})
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"id":"run-1"}`))
+	}))
+	defer apiSrv.Close()
+
+	t.Setenv(cursorAPIBaseEnv, apiSrv.URL)
+	t.Setenv(cursorAuthEnv, "test-cursor-key")
+
+	l := startDaemon(t)
+	l.app.poller.steer.bind(l.subID, testSession, "bc-cloud-steer-1")
+
+	// 1. DM steering card action triggers POST /v1/agents/{bcId}/runs with delivery: "steer".
+	act := actionPayload{
+		Type:      eventAction,
+		ChannelID: "D" + testUser,
+		ThreadTS:  testThread,
+		TS:        testThread,
+		ActionTS:  "1800000002.000100",
+		Label:     "Approve",
+		ID:        "card-1",
+		Permalink: "https://acme.slack.com/archives/D" + testUser + "/p1800000000000100",
+	}
+	wDM := watch{ID: 1, SubjectID: l.subID, Owner: agent.TopLevel, Kind: kindDM, ChannelID: "D" + testUser}
+	err := l.app.poller.deliverTopLevel(context.Background(), wDM, delivery{
+		base:    eventAction,
+		origin:  "slack",
+		dedup:   "slack-action-test-1",
+		line:    `User tapped "Approve" on card-1`,
+		payload: func(string) []byte { return mustJSON(act) },
+	})
+	if err != nil {
+		t.Fatalf("deliverTopLevel(action): %v", err)
+	}
+
+	// 2. DM message also triggers steer callback.
+	msg := messagePayload{
+		Type:      eventMessage,
+		ChannelID: "D" + testUser,
+		ThreadTS:  testThread,
+		TS:        "1800000003.000100",
+		User:      testUser,
+		UserName:  "yasyf",
+		Text:      "pause the deploy",
+	}
+	err = l.app.poller.deliverTopLevel(context.Background(), wDM, delivery{
+		base:    eventMessage,
+		origin:  "slack",
+		dedup:   "slack-dm-test-1",
+		line:    "yasyf said in DM: pause the deploy",
+		payload: func(string) []byte { return mustJSON(msg) },
+	})
+	if err != nil {
+		t.Fatalf("deliverTopLevel(dm): %v", err)
+	}
+
+	// 3. Regular channel message does NOT trigger DM steer callback.
+	wChan := watch{ID: 2, SubjectID: l.subID, Owner: agent.TopLevel, Kind: kindChannel, ChannelID: testChannel}
+	err = l.app.poller.deliverTopLevel(context.Background(), wChan, delivery{
+		base:    eventMessage,
+		origin:  "slack",
+		dedup:   "slack-chan-test-1",
+		line:    "channel noise",
+		payload: func(string) []byte { return mustJSON(msg) },
+	})
+	if err != nil {
+		t.Fatalf("deliverTopLevel(channel): %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(received) != 2 {
+		t.Fatalf("received %d steer calls, want 2: %+v", len(received), received)
+	}
+	for i, got := range received {
+		if got.path != "/v1/agents/bc-cloud-steer-1/runs" {
+			t.Errorf("call %d path = %q, want /v1/agents/bc-cloud-steer-1/runs", i, got.path)
+		}
+		if got.auth != "Bearer test-cursor-key" {
+			t.Errorf("call %d auth = %q, want Bearer test-cursor-key", i, got.auth)
+		}
+		if got.req.Delivery != "steer" {
+			t.Errorf("call %d delivery = %q, want steer", i, got.req.Delivery)
+		}
+	}
+	if !strings.Contains(received[0].req.Prompt.Text, "Approve") {
+		t.Errorf("action steer prompt = %q, want Approve", received[0].req.Prompt.Text)
+	}
+	if !strings.Contains(received[1].req.Prompt.Text, "pause the deploy") {
+		t.Errorf("dm steer prompt = %q, want pause the deploy", received[1].req.Prompt.Text)
+	}
+
+	// Verify bindings persist to disk and reload cleanly.
+	reloaded := newCursorSteerStore(l.app.poller.steer.path)
+	if err := reloaded.load(); err != nil {
+		t.Fatal(err)
+	}
+	b, ok := reloaded.binding(l.subID)
+	if !ok || b.BCID != "bc-cloud-steer-1" {
+		t.Fatalf("reloaded binding = (%+v, %v), want bc-cloud-steer-1", b, ok)
+	}
+}
+
+func TestSessionStartHandlesCursorAndClaudeInputs(t *testing.T) {
+	l := startDaemon(t)
+	ws := t.TempDir()
+	sock := startFakeCursorSocket(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("bc-hook-1"))
+	}))
+	t.Setenv(cursorAgentSocketEnv, sock)
+	t.Setenv("CC_SLACK_AGENT_LABEL", "")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+
+	var out bytes.Buffer
+	c := sessionStartCmd(l.deps)
+	c.SetIn(strings.NewReader(fmt.Sprintf(`{"conversation_id":"cursor-conv-9","workspace_roots":[%q]}`, ws)))
+	c.SetOut(&out)
+	if err := c.ExecuteContext(context.Background()); err != nil {
+		t.Fatalf("cursor session-start: %v", err)
+	}
+
+	var resp struct {
+		Env map[string]string `json:"env"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
+		t.Fatalf("parse cursor session-start output %q: %v", out.String(), err)
+	}
+	if resp.Env[cursorSessionEnv] != "cursor-conv-9" || resp.Env[agentLabelEnv] != "cursor" {
+		t.Fatalf("cursor session-start env = %+v, want CC_SLACK_SESSION_ID=cursor-conv-9 and CC_SLACK_AGENT_LABEL=cursor", resp.Env)
+	}
+
+	lease, ok := loadSessionLease(ws)
+	if !ok || lease.SessionID != "cursor-conv-9" || lease.BCID != "bc-hook-1" {
+		t.Fatalf("saved lease = (%+v, %v), want cursor-conv-9 / bc-hook-1", lease, ok)
+	}
+
+	// Claude Code session-start input stays silent when WatchesBack == 0.
+	t.Setenv(cursorAgentSocketEnv, "")
+	t.Setenv("CAPT_HOOK_PROVIDER", "")
+	out.Reset()
+	c2 := sessionStartCmd(l.deps)
+	c2.SetIn(strings.NewReader(fmt.Sprintf(`{"session_id":"claude-s1","cwd":%q,"source":"startup"}`, ws)))
+	c2.SetOut(&out)
+	if err := c2.ExecuteContext(context.Background()); err != nil {
+		t.Fatalf("claude session-start: %v", err)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("claude session-start output = %q, want empty when no watches revived", out.String())
+	}
+}
+
+func TestWatchResolvesCursorSessionWithoutClaudePID(t *testing.T) {
+	l := startDaemon(t)
+	ws := t.TempDir()
+	cursorSession := "cursor-watch-session-1"
+	if err := saveSessionLease(ws, cursorSession, ""); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	t.Setenv("CC_SLACK_SESSION_ID", "")
+	t.Setenv("CURSOR_CONVERSATION_ID", "")
+	t.Setenv("CURSOR_SESSION_ID", "")
+	t.Setenv("CURSOR_AGENT_SOCKET", "")
+	t.Setenv("CURSOR_VERSION", "1.0.0")
+
+	// Start the subject for cursorSession via session-start and attach an active watch.
+	l.deps.ClaudePID = func() int { return 0 }
+	l.deps.WindowAlive = func(int) bool { return false }
+	subReply, err := invokeWithPID(context.Background(), l.deps, cursorSession, ws, 0, opSessionStart, mustJSON(sessionStartBody{}))
+	if err != nil {
+		t.Fatalf("start cursor subject: %v", err)
+	}
+	if _, err := l.srv.DB().ExecContext(l.ctx, `INSERT OR IGNORE INTO watches(id, subject_id, owner_agent_id, kind, channel_id, thread_ts, status, created_at)
+		VALUES (77, ?, ?, ?, ?, ?, 'active', 0)`, subReply.SubjectID, agent.TopLevel, kindThread, testChannel, testThread); err != nil {
+		t.Fatal(err)
+	}
+	w := watch{ID: 77, SubjectID: subReply.SubjectID, Owner: agent.TopLevel, Kind: kindThread, ChannelID: testChannel, ThreadTS: testThread}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	var out bytes.Buffer
+	c := watchCmd(l.deps)
+	c.SetArgs([]string{"--cwd", ws, "--once"})
+	c.SetOut(&out)
+	done := make(chan error, 1)
+	go func() { done <- c.ExecuteContext(ctx) }()
+
+	// Deliver a message to cursorSession's subject until watch prints it.
+	for i := 0; ; i++ {
+		ts := fmt.Sprintf("1800000010.%06d", i)
+		l.deliverOn(w, ts, "cursor watch reply")
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("watch failed: %v", err)
+			}
+			var got messagePayload
+			if err := json.Unmarshal([]byte(strings.TrimSpace(out.String())), &got); err != nil {
+				t.Fatalf("parse watch output %q: %v", out.String(), err)
+			}
+			if got.Text != "cursor watch reply" {
+				t.Fatalf("watch got %+v, want cursor watch reply", got)
+			}
+			return
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}

@@ -305,7 +305,7 @@ func preCompactCmd(d cmd.Deps) *cobra.Command {
 			if tail, err := readTranscriptTail(in.TranscriptPath); err == nil {
 				body.Context, body.Point = tail.context, compactionPoint(tail, os.Getenv)
 			}
-			_, err = invoke(ctx, d, in.SessionID, cwdOr(in.Cwd), opPreCompact, mustJSON(body))
+			_, err = invoke(ctx, d, in.session(), cwdOr(in.dir()), opPreCompact, mustJSON(body))
 			return err
 		},
 	}

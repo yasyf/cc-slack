@@ -427,6 +427,11 @@ func (p *poller) deliverTopLevel(ctx context.Context, w watch, d delivery) error
 	if _, err := p.plane.DirectEvent(ctx, w.SubjectID, d.origin, d.line, seq); err != nil {
 		return fmt.Errorf("direct top level: %w", err)
 	}
+	if p.steer != nil && (d.base == eventAction || (d.base == eventMessage && w.Kind == kindDM)) {
+		if err := p.steer.deliver(ctx, w.SubjectID, d); err != nil && p.log != nil {
+			p.log.Printf("cursor cloud steer %s (%s): %v", w.SubjectID, d.base, err)
+		}
+	}
 	return nil
 }
 

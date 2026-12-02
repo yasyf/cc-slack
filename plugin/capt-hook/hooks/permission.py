@@ -34,7 +34,7 @@ from captain_hook.util import reqenv
 
 from .common import BIN, check_post
 from .drives import drive_session
-from .writes import DRIVE_SAY, USER_TOOLS, Write, capture, cli_calls, pending, permalink, permissions
+from .writes import DRIVE_SAY, SHELL_TOOLS, USER_TOOLS, Write, capture, cli_calls, is_drive_say, pending, permalink, permissions, session_id_of, shell_cmd
 
 CC_SLACK = str(BIN)
 GATE = "slack_writes_need_permission"
@@ -859,9 +859,9 @@ def bounded(work: Callable[[], HookResult | None]) -> HookResult | None:
 
 def named_ticket(evt: PreToolUseEvent, ctx: Context, ticket: Ticket) -> HookResult | None:
     fields = {"ticket_id": ticket.id, "ticket_tree": ticket.tree, "ticket_agent": ctx.agent, "ticket_call": ctx.call, "ticket_fingerprint": ctx.action.fingerprint}
-    if evt.tool_name != "Bash":
+    if evt.tool_name not in SHELL_TOOLS:
         kept_ticket(evt, fields)
-        return None if evt.tool_name in FILED_TOOLS else evt.rewrite(dict(evt.input.raw) | fields)
+        return None if (evt.tool_name in FILED_TOOLS or is_drive_say(evt.tool_name)) else evt.rewrite(dict(evt.input.raw) | fields)
     call = cli_calls(evt)[0][0]
     head, _, tail = evt.input.raw["command"].partition(call.command.raw)
     flags = " ".join(f"--{TICKET_FLAGS[name]} {shlex.quote(value)}" for name, value in fields.items())
@@ -873,7 +873,7 @@ def tickets_dir() -> Path:
 
 
 def kept_ticket(evt: PreToolUseEvent, fields: dict[str, str]) -> None:
-    if not (use := evt._raw.get("tool_use_id")):
+    if not (use := evt._raw.get("tool_use_id") or evt._raw.get("tool_call_id")):
         return
     folder = tickets_dir()
     folder.mkdir(parents=True, exist_ok=True)
@@ -882,7 +882,7 @@ def kept_ticket(evt: PreToolUseEvent, fields: dict[str, str]) -> None:
         with contextlib.suppress(FileNotFoundError):
             if time.time() - stale.stat().st_mtime > KEPT_SECONDS:
                 stale.unlink()
-    written.write_text(json.dumps(fields | {"session": evt._raw.get("session_id") or ""}))
+    written.write_text(json.dumps(fields | {"session": session_id_of(evt)}))
     written.replace(folder / f"{use}.json")
 
 
@@ -899,8 +899,9 @@ def unchecked(evt: PreToolUseEvent, write: Write, conv: Conversation, exc: Excep
 
 
 def written_files(evt: PreToolUseEvent) -> set[str]:
-    redirected = {redirect.target for call in evt.cmd.calls() for redirect in call.redirects if redirect.op.lstrip("&").startswith(">")}
-    return redirected | {arg for call in evt.cmd.calls("tee") for arg in call.args if not arg.startswith("-")}
+    parsed = shell_cmd(evt)
+    redirected = {redirect.target for call in parsed.calls() for redirect in call.redirects if redirect.op.lstrip("&").startswith(">")}
+    return redirected | {arg for call in parsed.calls("tee") for arg in call.args if not arg.startswith("-")}
 
 
 def plan_refusal(path: Path) -> str | None:
@@ -1173,7 +1174,7 @@ class Case:
     session_id: str | None = None
 
     def __rshift__(self, expected: Allow | Ask | Block | Rewrite) -> tuple[Input, Allow | Ask | Block | Rewrite]:
-        tool = None if self.command else (self.tool if "__" in self.tool else P + self.tool)
+        tool = None if self.command else (self.tool if ("__" in self.tool or ":" in self.tool) else P + self.tool)
         return (
             Input(
                 tool=tool,
@@ -1429,6 +1430,8 @@ on(
     tests=dict(
         [
             case(**said(f"respond to this asap {DANA_URL}")) >> ALLOW,
+            case(tool="MCP:slack_reply", **said(f"respond to this asap {DANA_URL}")) >> ALLOW,
+            case(tool="MCP:cc-slack:slack_reply", transcript=LINKED_LONG_AGO_BY_OTHERS) >> DENY,
             case(**said(f"respond to this asap {DANA_URL}.", "status?", "and the release?")) >> ALLOW,
             case(**said(f"respond to this asap {DANA_URL}", agent_id="a-lane")) >> Rewrite(ticket_agent="a-lane"),
             case(tool=DRIVE_SAY, **said(f"respond to this asap {DANA_URL}")) >> Allow(),

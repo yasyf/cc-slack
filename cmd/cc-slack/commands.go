@@ -63,11 +63,18 @@ func runOp(c *cobra.Command, d cmd.Deps, f sessionFlags, op daemon.Op, body map[
 }
 
 func callOp(c *cobra.Command, d cmd.Deps, f sessionFlags, op daemon.Op, body map[string]any) (json.RawMessage, error) {
+	scope := cwdOr(f.cwd)
+	session, bcID := resolveCursorSession(c.Context(), f.session, scope, os.Getenv, false)
+	if cursorBindOps[op] && bcID != "" {
+		if existing, _ := body["cursor_agent_id"].(string); existing == "" {
+			body["cursor_agent_id"] = bcID
+		}
+	}
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
 	}
-	reply, err := invoke(c.Context(), d, f.session, cwdOr(f.cwd), op, raw)
+	reply, err := invoke(c.Context(), d, session, scope, op, raw)
 	return reply.Body, err
 }
 
@@ -112,7 +119,13 @@ func sessionStartCmd(d cmd.Deps) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			reply, err := invoke(ctx, d, in.SessionID, cwdOr(in.Cwd), opSessionStart, mustJSON(sessionStartBody{Source: in.Source}))
+			dir := cwdOr(in.dir())
+			cursor := in.isCursor()
+			session, bcID := resolveCursorSession(ctx, in.session(), dir, os.Getenv, cursor)
+			if (cursor || inCursor(os.Getenv)) && session != "" {
+				_ = saveSessionLease(dir, session, bcID)
+			}
+			reply, err := invoke(ctx, d, session, dir, opSessionStart, mustJSON(sessionStartBody{Source: in.Source, CursorAgentID: bcID}))
 			if err != nil {
 				return err
 			}
@@ -120,17 +133,40 @@ func sessionStartCmd(d cmd.Deps) *cobra.Command {
 			if err := json.Unmarshal(reply.Body, &res); err != nil {
 				return fmt.Errorf("session-start reply: %w", err)
 			}
+			if cursor {
+				return writeCursorSessionStart(c.OutOrStdout(), session, res)
+			}
 			return writeWatchesBack(c.OutOrStdout(), res)
 		},
 	}
 }
 
 type hookInput struct {
-	SessionID      string `json:"session_id"`
-	Cwd            string `json:"cwd"`
-	TranscriptPath string `json:"transcript_path"`
-	Trigger        string `json:"trigger"`
-	Source         string `json:"source"`
+	SessionID      string   `json:"session_id"`
+	ConversationID string   `json:"conversation_id"`
+	Cwd            string   `json:"cwd"`
+	WorkspaceRoots []string `json:"workspace_roots"`
+	TranscriptPath string   `json:"transcript_path"`
+	Trigger        string   `json:"trigger"`
+	Source         string   `json:"source"`
+}
+
+func (in hookInput) session() string {
+	return cmp.Or(in.SessionID, in.ConversationID)
+}
+
+func (in hookInput) dir() string {
+	if in.Cwd != "" {
+		return in.Cwd
+	}
+	if len(in.WorkspaceRoots) > 0 {
+		return in.WorkspaceRoots[0]
+	}
+	return ""
+}
+
+func (in hookInput) isCursor() bool {
+	return in.ConversationID != "" || len(in.WorkspaceRoots) > 0 || os.Getenv("CAPT_HOOK_PROVIDER") == "cursor"
 }
 
 func readHookInput(c *cobra.Command) (hookInput, error) {
@@ -143,6 +179,25 @@ func readHookInput(c *cobra.Command) (hookInput, error) {
 		return in, fmt.Errorf("%s hook input: %w", c.Name(), err)
 	}
 	return in, nil
+}
+
+func writeCursorSessionStart(w io.Writer, session string, res sessionStartResult) error {
+	out := map[string]any{}
+	env := map[string]string{
+		agentLabelEnv: cmp.Or(defaultAgentLabel(os.Getenv), cursorAgentLabel),
+	}
+	if session != "" {
+		env[cursorSessionEnv] = session
+	}
+	out["env"] = env
+	if res.WatchesBack > 0 {
+		out["additional_context"] = fmt.Sprintf(
+			"cc-slack brought back %d of this session's Slack watches after the restart, and anything sent while it was down arrives as usual. "+
+				"Nothing already delivered comes again. There is nothing to re-arm by hand.",
+			res.WatchesBack,
+		)
+	}
+	return json.NewEncoder(w).Encode(out)
 }
 
 func writeWatchesBack(w io.Writer, res sessionStartResult) error {
@@ -453,7 +508,7 @@ func postCmd(d cmd.Deps, use, short string, op daemon.Op) *cobra.Command {
 			body["files"] = absPaths(cwdOr(f.cwd), files)
 			body["broadcast"] = broadcast
 			body["no_watch"] = noWatch
-			body["agent"] = agentName
+			body["agent"] = resolveAgent(agentName, os.Getenv)
 			putRequestKey(body, key)
 			if err := putBlocks(body, f.cwd, blocks); err != nil {
 				return err
@@ -1200,7 +1255,7 @@ func dmStatusCmd(d cmd.Deps) *cobra.Command {
 		Short: "Post status to your DM with the app, as a top-level message with its own thread",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
-			body := map[string]any{"thread_ts": thread, "files": absPaths(cwdOr(f.cwd), files), "agent": agentName, "root_only": rootOnly, "mirrored": mirrored, "about": about, "drive": drive, "as_holder": asHolder, "tap_prs": tapPRs, "channel_id": channel, "dry_run": dryRun}
+			body := map[string]any{"thread_ts": thread, "files": absPaths(cwdOr(f.cwd), files), "agent": resolveAgent(agentName, os.Getenv), "root_only": rootOnly, "mirrored": mirrored, "about": about, "drive": drive, "as_holder": asHolder, "tap_prs": tapPRs, "channel_id": channel, "dry_run": dryRun}
 			if len(args) > 0 {
 				body["text"] = args[0]
 			}

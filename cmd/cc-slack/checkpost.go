@@ -122,6 +122,13 @@ func pluginRoot() (string, error) {
 			return root, nil
 		}
 	}
+	if root := os.Getenv("CURSOR_PLUGIN_ROOT"); root != "" {
+		for _, candidate := range []string{root, filepath.Join(root, "plugin")} {
+			if _, err := os.Stat(filepath.Join(candidate, checkPostScript)); err == nil { //nolint:gosec // G703: the Cursor plugin root checked for this plugin's own script
+				return candidate, nil
+			}
+		}
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err

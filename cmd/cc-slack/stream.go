@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/slack-go/slack"
@@ -257,7 +258,7 @@ func pickupCmd(d cmd.Deps) *cobra.Command {
 			body := f.body()
 			body["done"] = done
 			body["state"] = state
-			body["agent"] = agentName
+			body["agent"] = resolveAgent(agentName, os.Getenv)
 			return runOp(c, d, f.sessionFlags, opPickup, body)
 		},
 	}
@@ -297,7 +298,7 @@ func streamCmd(d cmd.Deps) *cobra.Command {
 			body["plan"] = plan
 			body["tasks"] = tasks
 			body["stop"] = stop
-			body["agent"] = agentName
+			body["agent"] = resolveAgent(agentName, os.Getenv)
 			spend.fill(body)
 			return runOp(c, d, f.sessionFlags, opStream, body)
 		},

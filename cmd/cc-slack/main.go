@@ -79,6 +79,7 @@ func root() *cobra.Command {
 		cmd.StopCmd(d),
 		cmd.StatusCmd(d),
 		watchCmd(d),
+		mcpStdioCmd(d),
 		cmd.ChannelCmd(d),
 		cmd.ToolsCmd(d),
 		cmd.ChannelCheckCmd(d),

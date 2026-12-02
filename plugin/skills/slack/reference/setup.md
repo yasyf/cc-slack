@@ -16,7 +16,8 @@ Install the plugin at user scope (`claude plugin install cc-slack@cc-slack
 On first use, run `"${CLAUDE_PLUGIN_ROOT}/bin/cc-slack" login`, then
 `"${CLAUDE_PLUGIN_ROOT}/bin/cc-slack" whoami`. The `login` command reads the
 cc-slack config (`--config`, then `$CC_SLACK_CONFIG`, then the checkout's
-`.claude/cc-slack.toml`, then `~/.config/cc-slack/config.toml`), takes the
+`.cursor/cc-slack.toml` over `.claude/cc-slack.toml`, then
+`~/.config/cc-slack/config.toml`), takes the
 shared bot token and socket URL from the config's AWS Systems Manager (SSM)
 parameters, signed in as the AWS profile `[ssm] profile` names or else the
 shell's, or from `CC_SLACK_BOT_TOKEN` and `CC_SLACK_SOCKET_URL`, and
@@ -77,3 +78,12 @@ never sent as the user. If the user declines, leave the write unsent.
 | Personal 1:1 DM excludes the bot | Post as usual to the person's user id, which the refusal names |
 | No identity | Run `"${CLAUDE_PLUGIN_ROOT}/bin/cc-slack" login` and `whoami` |
 | The daemon runs a newer build and its executable is unreadable | Run `/mcp` and reconnect cc-slack, or start a new session |
+
+## Cursor setup
+
+Install the Cursor plugin (`.cursor-plugin/plugin.json`), which wires `mcp.cursor.json` (`cc-slack mcp-stdio`) and `hooks/cursor-hooks.json` (`sessionStart` and `preCompact`) against the shared `plugin/bin/cc-slack` launcher and `plugin/skills/`.
+
+- **Agent badge:** `mcp.cursor.json` sets `CC_SLACK_AGENT_LABEL=cursor` so posts render as `<display name> (cursor)` without requiring `--agent` on every call. Override via `CC_SLACK_AGENT_LABEL` or an explicit `agent` / `--agent` argument.
+- **Session binding:** `cc-slack mcp-stdio` connects to the shared local daemon over its Unix socket without `headersHelper` or `~/.claude/sessions` PID lookup. `sessionStart` records a per-workspace lease for the active Cursor `conversation_id`, and `mcp-stdio` / `watch` resolve the session from `--session`, env (`CC_SLACK_SESSION_ID`, `CURSOR_CONVERSATION_ID`, `CURSOR_SESSION_ID`), that hook lease, `CURSOR_AGENT_SOCKET` (`bcId`), or a workspace-scoped fallback.
+- **Cloud Agents steering:** Set `CURSOR_API_KEY` (or `[cursor] api_key_env` and optional `api_base` in config) so DM card taps and DM replies steer the running Cloud Agent via `POST /v1/agents/{bcId}/runs` with `delivery: "steer"`. For thread and channel subscriptions on Cloud Agents, use `cursor-subscriptions` (`subscribe_slack_thread` / `subscribe_slack_channel`).
+

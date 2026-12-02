@@ -9,14 +9,18 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from captain_hook import CommandSchema, Operand
-from captain_hook.cmd import Call
+from captain_hook.cmd import Call, Cmd
 from captain_hook.command_schema import Option
 from captain_hook.events import ToolHookEvent
+from captain_hook.util import reqenv
 from captain_hook.util.paths import resolve_project_dir
+from captain_hook.util.shell import safe_parse_command_line
 
 __capt_hook_skip__ = True
 
 CONFIG = Path(".claude", "cc-slack.toml")
+CONFIGS = (Path(".cursor", "cc-slack.toml"), CONFIG)
+SHELL_TOOLS = frozenset({"Bash", "Shell"})
 DRIVE_SAY = "mcp__plugin_long-running_drive__say"
 TOOL_VERBS = {
     "slack_send": "post",
@@ -93,11 +97,36 @@ def parsed(path: Path, modified: int) -> Permissions:
 
 
 def permissions() -> Permissions:
-    project = resolve_project_dir()
-    path = Path(project) / CONFIG if project else None
-    if path is None or not path.is_file():
+    project = resolve_project_dir() or reqenv.getenv("CURSOR_PROJECT_DIR")
+    if not project:
         return Permissions()
-    return parsed(path, path.stat().st_mtime_ns)
+    for rel in CONFIGS:
+        path = Path(project) / rel
+        if path.is_file():
+            return parsed(path, path.stat().st_mtime_ns)
+    return Permissions()
+
+
+def canonical_tool_name(name: str | None) -> str:
+    raw = name or ""
+    if "__" in raw:
+        raw = raw.rsplit("__", 1)[-1]
+    if ":" in raw:
+        raw = raw.rsplit(":", 1)[-1]
+    return raw
+
+
+def is_drive_say(name: str | None) -> bool:
+    if not name:
+        return False
+    if name == DRIVE_SAY:
+        return True
+    return name.startswith("MCP:") and name.endswith(":say") and "drive" in name
+
+
+def session_id_of(evt: Any) -> str:
+    raw = getattr(evt, "_raw", None) or {}
+    return str(raw.get("session_id") or raw.get("conversation_id") or "")
 
 
 def task_words(task: dict[str, str] | str) -> list[str]:
@@ -177,9 +206,18 @@ class Write:
         return payload | ({"blocks": self.fields["blocks"]} if self.fields.get("blocks") else {}) | ({"users": self.users} if self.users else {}) | ({"stream": True} if self.stream else {})
 
 
+def shell_cmd(evt: ToolHookEvent) -> Cmd:
+    if evt.tool_name == "Bash":
+        return evt.cmd
+    if evt.tool_name in SHELL_TOOLS and (raw := str(evt.input.raw.get("command") or "")):
+        if (line := safe_parse_command_line(raw)) is not None:
+            return Cmd(line, raw=raw, cwd=evt.cwd)
+    return evt.cmd
+
+
 def bound_calls(evt: ToolHookEvent, schema: CommandSchema, verbs: dict[str, str], *, daemon: bool) -> list[tuple[Call, Write]]:
     found = []
-    for call in evt.cmd.calls(schema.program) if evt.tool_name == "Bash" else ():
+    for call in shell_cmd(evt).calls(schema.program) if evt.tool_name in SHELL_TOOLS else ():
         bound = schema.bind(call)
         values = {name: list(given) if name in ("file", "user", "task") else given[-1] for name, given in bound.values.items() if given}
         if (verb := verbs.get(str(values.pop("verb", "")))) is not None and not values.get("help"):
@@ -196,8 +234,8 @@ def cli_calls(evt: ToolHookEvent) -> list[tuple[Call, Write]]:
 
 
 def pending(evt: ToolHookEvent) -> list[Write]:
-    tool, raw = (evt.tool_name or "").rsplit("__", 1)[-1], evt.input.raw
-    if evt.tool_name == DRIVE_SAY:
+    tool, raw = canonical_tool_name(evt.tool_name), evt.input.raw
+    if is_drive_say(evt.tool_name):
         if raw.get("dry_run"):
             return []
         if raw.get("edit"):
@@ -212,6 +250,6 @@ def pending(evt: ToolHookEvent) -> list[Write]:
 
 
 def read_threads(evt: ToolHookEvent) -> list[str]:
-    tool = (evt.tool_name or "").rsplit("__", 1)[-1]
+    tool = canonical_tool_name(evt.tool_name)
     reads = [Write("read", dict(evt.input.raw), daemon=True)] if tool in READ_TOOLS else [write for _, write in bound_calls(evt, CLI, READ_VERBS, daemon=True) if write.readable]
     return [read.thread for read in reads if read.thread]

@@ -393,6 +393,65 @@ class PackTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"LONG_RUNNING_STATE": str(state)}), mock.patch.object(drives, "his_dm", return_value={"D0HISDM0001"}):
             self.assertFalse(drives.drive_home(mock_tool_event(TOOLS + "slack_reply", tool_input=reply | {"channel_id": "C0DRIVE0002"})))
 
+    def test_cursor_mcp_tool_names_and_shell_tool_are_recognized(self) -> None:
+        writes = sys.modules[f"{self.package}.writes"]
+        for name, expected_verb in (
+            ("MCP:slack_send", "post"),
+            ("MCP:cc-slack:slack_reply", "post"),
+            ("mcp__cc-slack__slack_edit", "edit"),
+            ("MCP:slack_delete", "delete"),
+            ("MCP:slack_channel_invite", "invite"),
+        ):
+            with self.subTest(tool=name):
+                evt = mock_tool_event(name, tool_input=THREAD | {"text": "On it."})
+                found = writes.pending(evt)
+                self.assertEqual(len(found), 1)
+                self.assertEqual(found[0].verb, expected_verb)
+
+        shell_evt = mock_tool_event("Shell", tool_input={"command": f"cc-slack reply --channel {THREAD['channel_id']} --thread {THREAD['thread_ts']} --text 'On it.'"})
+        found = writes.pending(shell_evt)
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0].verb, "post")
+        self.assertEqual(found[0].thread, THREAD["thread_ts"])
+
+        thread_evt = mock_tool_event("MCP:cc-slack:slack_thread", tool_input=THREAD)
+        self.assertEqual(writes.read_threads(thread_evt), [THREAD["thread_ts"]])
+
+    def test_redacted_cloud_agent_post_tool_use_records_thread_read(self) -> None:
+        session = Path(self.tmp.name) / "cloud-session"
+        read_evt = mock_tool_event(
+            "MCP:cc-slack:slack_thread",
+            event=Event.PostToolUse,
+            tool_input=THREAD | {"since_ts": "1790210300.000001"},
+            output='{"redacted": true}',
+            session_dir=session,
+        )
+        self.read_guard.thread_reads_are_recorded(read_evt)
+        reply_evt = mock_tool_event("MCP:slack_reply", tool_input=THREAD | {"text": "On it."}, session_dir=session)
+        self.assertIsNone(self.read_guard.replies_read_their_thread_first(reply_evt))
+
+        # Non-redacted error output without messages must still NOT record a read.
+        err_session = Path(self.tmp.name) / "err-session"
+        err_evt = mock_tool_event(
+            "MCP:slack_thread",
+            event=Event.PostToolUse,
+            tool_input=THREAD,
+            output='{"error": "rate_limited"}',
+            session_dir=err_session,
+        )
+        self.read_guard.thread_reads_are_recorded(err_evt)
+        self.assertTrue(self.refused(err_session))
+
+    def test_cursor_config_enables_permissions_when_cursor_project_dir_set(self) -> None:
+        writes = sys.modules[f"{self.package}.writes"]
+        proj = Path(self.tmp.name) / "cursor-proj"
+        (proj / ".cursor").mkdir(parents=True)
+        (proj / ".cursor" / "cc-slack.toml").write_text("[permissions]\nenabled = true\nproof_channels = ['outage*']\n")
+        with mock.patch.dict(os.environ, {"CURSOR_PROJECT_DIR": str(proj), "CLAUDE_PROJECT_DIR": ""}):
+            perms = writes.permissions()
+            self.assertTrue(perms.enabled)
+            self.assertEqual(perms.proof_channels, ("outage*",))
+
 
 if __name__ == "__main__":
     unittest.main()

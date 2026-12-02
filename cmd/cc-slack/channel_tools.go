@@ -32,6 +32,10 @@ var (
 )
 
 func invoke(ctx context.Context, d cmd.Deps, session, scope string, op daemon.Op, body json.RawMessage) (daemon.Reply, error) {
+	return invokeWithPID(ctx, d, session, scope, d.ClaudePID(), op, body)
+}
+
+func invokeWithPID(ctx context.Context, d cmd.Deps, session, scope string, pid int, op daemon.Op, body json.RawMessage) (daemon.Reply, error) {
 	ctx, cancel := tapCallContext(ctx, op, body)
 	defer cancel()
 	resend, again := restarting, body
@@ -53,14 +57,14 @@ func invoke(ctx context.Context, d cmd.Deps, session, scope string, op daemon.Op
 	var reply daemon.Reply
 	err := acrossRestart(resend, awaitRestart, func(ctx context.Context) error {
 		var err error
-		reply, err = invokeOnce(ctx, d, session, scope, op, body)
+		reply, err = invokeOnce(ctx, d, session, scope, pid, op, body)
 		body = again
 		return err
 	})(ctx)
 	return reply, err
 }
 
-func invokeOnce(ctx context.Context, d cmd.Deps, session, scope string, op daemon.Op, body json.RawMessage) (daemon.Reply, error) {
+func invokeOnce(ctx context.Context, d cmd.Deps, session, scope string, pid int, op daemon.Op, body json.RawMessage) (daemon.Reply, error) {
 	if err := d.EnsureCurrent(ctx); err != nil {
 		if !errors.Is(err, daemon.ErrIncumbentNewer) {
 			return daemon.Reply{}, err
@@ -76,12 +80,12 @@ func invokeOnce(ctx context.Context, d cmd.Deps, session, scope string, op daemo
 		return daemon.Reply{}, err
 	}
 	defer func() { _ = client.Close() }()
-	reply, err := client.Do(ctx, daemon.Envelope{Op: op, Session: session, ClaudePID: d.ClaudePID(), Scope: scope, Body: body})
+	reply, err := client.Do(ctx, daemon.Envelope{Op: op, Session: session, ClaudePID: pid, Scope: scope, Body: body})
 	if err != nil {
 		return daemon.Reply{}, err
 	}
 	if !reply.OK && strings.HasPrefix(reply.Error, unknownOpPrefix) && !upgradeForced(ctx) {
-		return invokeOnce(forcingUpgrade(ctx), d, session, scope, op, body)
+		return invokeOnce(forcingUpgrade(ctx), d, session, scope, pid, op, body)
 	}
 	if !reply.OK {
 		return reply, errors.New(reply.Error)

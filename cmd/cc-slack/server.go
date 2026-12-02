@@ -97,6 +97,7 @@ func newApp(newAPI func(token string) slackAPI, alive func(pid int) bool, cache 
 		replay:    replay,
 		shortcuts: shortcuts,
 		cards:     cards,
+		steer:     newCursorSteerStore(cursorSteerPath()),
 		taps:      tapQueue{last: map[string]chan struct{}{}},
 		wakeCh:    make(chan struct{}, 1),
 		paused:    map[string]time.Time{},
@@ -178,8 +179,12 @@ func (a *app) buildServer() (*daemon.Server, error) {
 			if err := a.cards.load(); err != nil {
 				return err
 			}
+			if err := a.poller.steer.load(); err != nil {
+				return err
+			}
 			if id, err := loadIdentity(ctx, s.DB()); err == nil {
 				a.cards.usePictures(id.Config.Pictures)
+				a.poller.steer.configure(id.Config.Cursor)
 			}
 			if err := a.resumeConsent(ctx); err != nil {
 				a.poller.log.Printf("serve the pending consent's redirect: %v", err)

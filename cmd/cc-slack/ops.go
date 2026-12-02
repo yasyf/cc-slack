@@ -157,6 +157,7 @@ type opBody struct {
 
 	RequestKey    string `json:"request_key"`
 	RequestResend bool   `json:"request_resend"`
+	CursorAgentID string `json:"cursor_agent_id,omitempty"`
 	ticketSpend
 }
 
@@ -519,7 +520,8 @@ func messageThreadOf(ctx context.Context, api slackAPI, channelID string, b opBo
 }
 
 type sessionStartBody struct {
-	Source string `json:"source"`
+	Source        string `json:"source"`
+	CursorAgentID string `json:"cursor_agent_id,omitempty"`
 }
 
 type sessionStartResult struct {
@@ -537,6 +539,7 @@ func (a *app) handleSessionStart(hc daemon.HandlerCtx) daemon.Reply {
 	if err != nil {
 		return fail(err.Error())
 	}
+	a.poller.steer.bind(sub.ID, hc.Env.Session, b.CursorAgentID)
 	if b.Source != "compact" && a.poller.endCompacting(hc.Ctx, sub.ID) {
 		a.poller.log.Printf("session %s started again with source %q while marked compacting", hc.Env.Session, b.Source)
 	}
@@ -628,6 +631,7 @@ func (a *app) handleLogin(hc daemon.HandlerCtx) daemon.Reply {
 		return fail(err.Error())
 	}
 	a.cards.usePictures(id.Config.Pictures)
+	a.poller.steer.configure(id.Config.Cursor)
 	a.poller.reconcileAll()
 	a.socket.restart()
 	return ok(newWhoami(id, a.socket.status()))
@@ -663,6 +667,7 @@ func (a *app) handleReload(hc daemon.HandlerCtx) daemon.Reply {
 		return fail(err.Error())
 	}
 	a.cards.usePictures(id.Config.Pictures)
+	a.poller.steer.configure(id.Config.Cursor)
 	a.poller.reconcileAll()
 	a.socket.restart()
 	return ok(newWhoami(id, a.socket.status()))
@@ -692,6 +697,7 @@ func (a *app) handlePost(requireThread bool) daemon.HandlerFunc {
 		if err != nil {
 			return fail(err.Error())
 		}
+		a.poller.steer.bind(sub.ID, hc.Env.Session, b.CursorAgentID)
 		id, err := loadIdentity(hc.Ctx, hc.DB)
 		if err != nil {
 			return fail(fallback(actionWrite, err))
@@ -2198,6 +2204,7 @@ func (a *app) handleFollow(hc daemon.HandlerCtx) daemon.Reply {
 	if err != nil {
 		return fail(err.Error())
 	}
+	a.poller.steer.bind(sub.ID, hc.Env.Session, b.CursorAgentID)
 	subjectID := sub.ID
 	if b.Owner != agent.TopLevel {
 		if subjectID, err = agentSubject(hc, b.Owner); err != nil {
@@ -2789,6 +2796,7 @@ func (a *app) postDMStatus(hc daemon.HandlerCtx, id identity, b opBody) daemon.R
 	if err != nil {
 		return fail(err.Error())
 	}
+	a.poller.steer.bind(sub.ID, hc.Env.Session, b.CursorAgentID)
 	id.Agent, id.Drive = b.Agent, b.Drive
 	if err := cmp.Or(a.poller.threads.recordDrive(hc.Ctx, sub.ID, b.Drive), a.uploadCardPictures(hc.Ctx, id, b)); err != nil {
 		return fail(fallback(actionWrite, err))
@@ -3021,6 +3029,7 @@ func (a *app) drawCardsOnly(hc daemon.HandlerCtx, id identity, b opBody) daemon.
 	if err != nil {
 		return fail(err.Error())
 	}
+	a.poller.steer.bind(sub.ID, hc.Env.Session, b.CursorAgentID)
 	id.Agent, id.Drive = b.Agent, b.Drive
 	if err := a.poller.threads.recordDrive(hc.Ctx, sub.ID, b.Drive); err != nil {
 		return fail(fallback(actionWrite, err))
