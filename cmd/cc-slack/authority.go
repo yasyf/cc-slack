@@ -195,6 +195,9 @@ func (a *app) spendTicket(ctx context.Context, api slackAPI, id identity, sessio
 	if err != nil {
 		return hookTicket{}, err
 	}
+	if id.CaptHookPath == "" {
+		return hookTicket{}, errors.New("capt-hook is not configured on this login; install capt-hook and rerun `cc-slack login`")
+	}
 	out, err := a.captHook(ctx, id.CaptHookPath, "ticket", "spend", s.TicketID,
 		"--place", "channel="+channel, "--place", "thread="+thread,
 		"--tree", s.Tree, "--session", session, "--agent", s.Agent, "--call", s.Call,

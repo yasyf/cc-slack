@@ -606,8 +606,8 @@ func (a *app) handleLogin(hc daemon.HandlerCtx) daemon.Reply {
 	if err != nil {
 		return fail(err.Error())
 	}
-	if b.Token == "" || b.Email == "" || b.RepoRoot == "" || b.CaptHook == "" {
-		return fail("login needs a token, an email, a repo_root, and a capt_hook_path")
+	if b.Token == "" || b.Email == "" || b.RepoRoot == "" {
+		return fail("login needs a token, an email, and a repo_root")
 	}
 	if err := b.Config.validate(); err != nil {
 		return fail("login: " + err.Error())
@@ -1392,6 +1392,9 @@ func (a *app) handleRevoke(hc daemon.HandlerCtx) daemon.Reply {
 	id, err := loadIdentity(hc.Ctx, hc.DB)
 	if err != nil {
 		return fail(fallback(actionWrite, err))
+	}
+	if id.CaptHookPath == "" {
+		return fail("capt-hook is not configured on this login; install capt-hook and rerun `cc-slack login`")
 	}
 	if _, err := a.captHook(hc.Ctx, id.CaptHookPath, "ticket", "revoke", b.TicketID); err != nil {
 		return fail(fmt.Sprintf("revoke ticket %s: %v", b.TicketID, err))

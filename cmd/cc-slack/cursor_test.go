@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/slack-go/slack"
 	"github.com/yasyf/cc-interact/agent"
 )
 
@@ -510,5 +511,119 @@ func TestWatchResolvesCursorSessionWithoutClaudePID(t *testing.T) {
 			return
 		case <-time.After(50 * time.Millisecond):
 		}
+	}
+}
+
+func TestEnvParametersPostOnlyAndFullSocket(t *testing.T) {
+	t.Setenv(botEnv, "xoxb-cloud")
+	t.Setenv(socketURLEnv, "")
+
+	p, err := envParameters(config{}, true)
+	if err != nil || p.token != "xoxb-cloud" || p.socketURL != "" {
+		t.Fatalf("envParameters(postOnly=true, no socket) = %+v, %v", p, err)
+	}
+	if _, err := envParameters(config{}, false); err == nil || !strings.Contains(err.Error(), socketURLEnv) {
+		t.Fatalf("envParameters(postOnly=false, no socket) = %v, want error naming %s", err, socketURLEnv)
+	}
+
+	t.Setenv(socketURLEnv, "wss://socket.example.com/live")
+	p, err = envParameters(config{}, true)
+	if err != nil || p.socketURL != "" {
+		t.Fatalf("envParameters(postOnly=true, with socket) = %+v, %v, want socket cleared", p, err)
+	}
+	p, err = envParameters(config{}, false)
+	if err != nil || p.socketURL != "wss://socket.example.com/live" {
+		t.Fatalf("envParameters(postOnly=false, with socket) = %+v, %v, want socket preserved", p, err)
+	}
+}
+
+func TestLoginPrefersEnvTokenOverSSMAndSupportsPostOnlyModes(t *testing.T) {
+	shortHome(t)
+	_, ssm := awsSSOShell(t, awsRefreshFails)
+	t.Setenv(botEnv, "xoxb-cloud-env")
+	t.Setenv(socketURLEnv, "")
+	t.Setenv(avatarKeyIDEnv, "")
+	t.Setenv(avatarSigningEnv, "")
+
+	var live *liveDaemon
+	out, err := runCommand(t, loginCmd, func(context.Context) error {
+		live = launchDaemon(t)
+		live.slack.setUser(&slack.User{
+			ID:      testUser,
+			Name:    "ym",
+			Profile: slack.UserProfile{Email: "ym@example.com", DisplayName: "yasyf", Image512: "https://slack.example/img.png"},
+		})
+		return nil
+	}, "--email", "ym@example.com", "--post-only=true")
+	if err != nil {
+		t.Fatalf("post-only env-over-SSM login: %v", err)
+	}
+	if reqs := ssm.requests(); len(reqs) != 0 {
+		t.Fatalf("SSM requests = %q, want 0 when %s is set", reqs, botEnv)
+	}
+	var who whoami
+	if err := json.Unmarshal([]byte(out), &who); err != nil {
+		t.Fatalf("decode whoami %q: %v", out, err)
+	}
+	if who.UserID != testUser || who.SocketURL != "" || who.Config.Avatars.enabled() || who.Config.Pictures.enabled() {
+		t.Fatalf("post-only whoami = %+v, want user %s, empty socket_url, and unkeyed buckets disabled", who, testUser)
+	}
+
+	// With --post-only=false and CC_SLACK_SOCKET_URL set, socket_url is retained for Cloud DM steer callbacks.
+	t.Setenv(socketURLEnv, "ws://127.0.0.1:1/live")
+	out, err = runCommand(t, loginCmd, func(context.Context) error { return nil }, "--email", "ym@example.com", "--post-only=false")
+	if err != nil {
+		t.Fatalf("full-socket env-over-SSM login: %v", err)
+	}
+	if err := json.Unmarshal([]byte(out), &who); err != nil {
+		t.Fatalf("decode full-socket whoami %q: %v", out, err)
+	}
+	if who.SocketURL != "ws://127.0.0.1:1/live" {
+		t.Fatalf("full-socket whoami socket_url = %q, want ws://127.0.0.1:1/live", who.SocketURL)
+	}
+
+	// Unsetting CC_SLACK_BOT_TOKEN falls back to [ssm] as before.
+	t.Setenv(botEnv, "")
+	t.Setenv(socketURLEnv, "")
+	if _, err := runCommand(t, loginCmd, func(context.Context) error { return nil }, "--email", "ym@example.com", "--post-only=true"); err == nil {
+		t.Fatal("expected SSM failure when CC_SLACK_BOT_TOKEN is unset and AWS refresh fails")
+	}
+}
+
+func TestLoginWithoutCaptHookRespectsPermissionsEnabled(t *testing.T) {
+	shortHome(t)
+	emptyBin := t.TempDir()
+	t.Setenv("PATH", emptyBin)
+	t.Setenv(botEnv, "xoxb-cloud-nocapthook")
+	t.Setenv(socketURLEnv, "")
+
+	disabledCfg := writeConfig(t, t.TempDir(), "[permissions]\nenabled = false\n")
+	t.Setenv(configEnv, disabledCfg)
+
+	var live *liveDaemon
+	out, err := runCommand(t, loginCmd, func(context.Context) error {
+		live = launchDaemon(t)
+		live.slack.setUser(&slack.User{
+			ID:      testUser,
+			Name:    "ym",
+			Profile: slack.UserProfile{Email: "ym@example.com", DisplayName: "yasyf"},
+		})
+		return nil
+	}, "--email", "ym@example.com", "--post-only=true")
+	if err != nil {
+		t.Fatalf("login without capt-hook when permissions disabled: %v", err)
+	}
+	var who whoami
+	if err := json.Unmarshal([]byte(out), &who); err != nil {
+		t.Fatalf("decode whoami %q: %v", out, err)
+	}
+	if who.UserID != testUser || who.CaptHookPath != "" {
+		t.Fatalf("whoami = %+v, want user %s and empty capt_hook_path", who, testUser)
+	}
+
+	enabledCfg := writeConfig(t, t.TempDir(), "[permissions]\nenabled = true\n")
+	t.Setenv(configEnv, enabledCfg)
+	if _, err := runCommand(t, loginCmd, func(context.Context) error { return nil }, "--email", "ym@example.com", "--post-only=true"); err == nil || !strings.Contains(err.Error(), captHookBinary) {
+		t.Fatalf("login without capt-hook when permissions enabled = %v, want error naming %s", err, captHookBinary)
 	}
 }

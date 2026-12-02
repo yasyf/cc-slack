@@ -232,15 +232,18 @@ func loginCmd(d cmd.Deps) *cobra.Command {
 				}
 				email = resolved
 			}
-			captHook, err := captHookPath()
-			if err != nil {
-				return err
-			}
 			root, cfg, err := readConfig(ctx, f, repo, configFlag)
 			if err != nil {
 				return err
 			}
-			params, err := readParameters(ctx, cfg)
+			captHook, err := captHookPath()
+			if err != nil {
+				if cfg.Permissions.Enabled {
+					return err
+				}
+				captHook = ""
+			}
+			params, err := readParameters(ctx, &cfg, postOnly)
 			if err != nil {
 				return err
 			}
@@ -367,9 +370,22 @@ type parameters struct {
 	pictureSecret string
 }
 
-func readParameters(ctx context.Context, cfg config) (parameters, error) {
+func clearUnkeyedEnvBuckets(cfg *config) {
+	if cfg.Avatars.enabled() && (os.Getenv(avatarKeyIDEnv) == "" || os.Getenv(avatarSigningEnv) == "") {
+		cfg.Avatars = avatarConfig{}
+	}
+	if cfg.Pictures.enabled() && (os.Getenv(pictureKeyIDEnv) == "" || os.Getenv(pictureSecretEnv) == "") {
+		cfg.Pictures = pictureConfig{}
+	}
+}
+
+func readParameters(ctx context.Context, cfg *config, postOnly bool) (parameters, error) {
 	if cfg.SSM == nil {
-		return envParameters(cfg)
+		return envParameters(*cfg, postOnly)
+	}
+	if os.Getenv(botEnv) != "" {
+		clearUnkeyedEnvBuckets(cfg)
+		return envParameters(*cfg, postOnly)
 	}
 	src := cfg.SSM
 	opts := []func(*awsconfig.LoadOptions) error{
@@ -400,14 +416,20 @@ func readParameters(ctx context.Context, cfg config) (parameters, error) {
 	return p, nil
 }
 
-func envParameters(cfg config) (parameters, error) {
+func envParameters(cfg config, postOnly bool) (parameters, error) {
 	p := parameters{
 		token: os.Getenv(botEnv), socketURL: os.Getenv(socketURLEnv),
 		avatarKeyID: os.Getenv(avatarKeyIDEnv), avatarSecret: os.Getenv(avatarSigningEnv),
 		pictureKeyID: os.Getenv(pictureKeyIDEnv), pictureSecret: os.Getenv(pictureSecretEnv),
 	}
-	if p.token == "" || p.socketURL == "" {
+	if p.token == "" || (!postOnly && p.socketURL == "") {
+		if postOnly {
+			return parameters{}, fmt.Errorf("login needs %s, or an [ssm] section in the cc-slack config", botEnv)
+		}
 		return parameters{}, fmt.Errorf("login needs %s and %s, or an [ssm] section in the cc-slack config", botEnv, socketURLEnv)
+	}
+	if postOnly {
+		p.socketURL = ""
 	}
 	if cfg.Avatars.enabled() && (p.avatarKeyID == "" || p.avatarSecret == "") {
 		return parameters{}, fmt.Errorf("[avatars] needs %s and %s, or an [ssm] section in the cc-slack config", avatarKeyIDEnv, avatarSigningEnv)
