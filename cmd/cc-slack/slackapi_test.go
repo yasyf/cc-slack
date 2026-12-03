@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -115,5 +116,63 @@ func TestRawMessageFollowsSlacksCursorToTheMessage(t *testing.T) {
 	}
 	if len(queries) != 2 || queries[0].Get("oldest") != "1800000000.000200" || queries[0].Get("latest") != "1800000000.000200" || queries[1].Get("cursor") != "page2" {
 		t.Fatalf("queries = %v, want two pages bounded to the message, the second at Slack's cursor", queries)
+	}
+}
+
+func TestAgentSessionStatusReachesSlackThroughTheCachedClient(t *testing.T) {
+	type call struct {
+		method string
+		path   string
+		auth   string
+		form   url.Values
+	}
+	var (
+		mu  sync.Mutex
+		got []call
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			t.Errorf("parse form: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		got = append(got, call{
+			method: r.Method,
+			path:   r.URL.Path,
+			auth:   r.Header.Get("Authorization"),
+			form:   r.PostForm,
+		})
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+
+	api := openTestCache(t).expiring(func(token string) slackAPI {
+		return newSlackClient(token, srv.URL+"/", srv.Client())
+	})("xoxb-test")
+
+	for _, status := range []string{"Working out a reply", ""} {
+		if err := agentSessionStatus(context.Background(), api, testChannel, testThread, status); err != nil {
+			t.Fatalf("agentSessionStatus(%q) = %v", status, err)
+		}
+	}
+	if err := transportStatus(context.Background(), api, identity{DMChannelID: "D0OWNER01"}, testChannel, transportRequest{ThreadTS: testThread, Status: "Working out a reply"}); err != nil {
+		t.Fatalf("transportStatus = %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	wantStatus := []string{"processing", "active", "processing"}
+	if len(got) != len(wantStatus) {
+		t.Fatalf("calls = %d, want %d", len(got), len(wantStatus))
+	}
+	for i, c := range got {
+		if c.method != http.MethodPost || c.path != "/agents.sessions.setStatus" || c.auth != "Bearer xoxb-test" {
+			t.Fatalf("call %d = %s %s auth=%q, want POST /agents.sessions.setStatus with bearer token", i, c.method, c.path, c.auth)
+		}
+		if c.form.Get("channel_id") != testChannel || c.form.Get("thread_ts") != testThread || c.form.Get("status") != wantStatus[i] {
+			t.Fatalf("call %d form = %v, want channel_id=%s thread_ts=%s status=%s", i, c.form, testChannel, testThread, wantStatus[i])
+		}
 	}
 }
