@@ -34,6 +34,7 @@ type slackAPI interface {
 	AddPinContext(ctx context.Context, channel string, item slack.ItemRef) error
 	UpdateMessageContext(ctx context.Context, channelID, timestamp string, options ...slack.MsgOption) (string, string, string, error)
 	SetAssistantThreadsStatusContext(ctx context.Context, params slack.AssistantThreadsSetStatusParameters) error
+	SetAgentSessionStatusContext(ctx context.Context, channelID, threadTS, status string) error
 	StartStreamContext(ctx context.Context, channelID string, options ...slack.MsgOption) (string, string, error)
 	AppendStreamContext(ctx context.Context, channelID, timestamp string, options ...slack.MsgOption) (string, string, error)
 	StopStreamContext(ctx context.Context, channelID, timestamp string, options ...slack.MsgOption) (string, string, error)
@@ -582,12 +583,7 @@ var fatalWatchCodes = map[string]bool{
 	"token_revoked":     true,
 }
 
-// agentSessionStatus sets an agent session's status on a thread through agents.sessions.setStatus, the working status Slack draws under a channel thread as well as a DM's: processing while a status line is set, active to clear it. Slack names any refusal, such as a missing scope or an app not declared an agent.
-func agentSessionStatus(ctx context.Context, api slackAPI, channelID, threadTS, status string) error {
-	c, ok := api.(*apiClient)
-	if !ok {
-		return errors.New("agents.sessions.setStatus needs the Slack web client")
-	}
+func (c *apiClient) SetAgentSessionStatusContext(ctx context.Context, channelID, threadTS, status string) error {
 	form := url.Values{"channel_id": {channelID}, "thread_ts": {threadTS}, "status": {cmp.Or(map[bool]string{true: "processing"}[status != ""], "active")}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint+"agents.sessions.setStatus", strings.NewReader(form.Encode()))
 	if err != nil {
@@ -611,4 +607,8 @@ func agentSessionStatus(ctx context.Context, api slackAPI, channelID, threadTS, 
 		return fmt.Errorf("agents.sessions.setStatus: %s", answer.Error)
 	}
 	return nil
+}
+
+func agentSessionStatus(ctx context.Context, api slackAPI, channelID, threadTS, status string) error {
+	return api.SetAgentSessionStatusContext(ctx, channelID, threadTS, status)
 }
