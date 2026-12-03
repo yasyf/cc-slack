@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"strings"
 	"sync"
@@ -62,17 +64,117 @@ func mcpStdioCmd(d cmd.Deps) *cobra.Command {
 	return c
 }
 
-func newMCPStdioServer(d cmd.Deps, explicitSession, scope, explicitAgent string, getenv func(string) string) *channel.Server {
-	call := mcpStdioCaller(d, explicitSession, scope, explicitAgent, getenv)
-	tools := mcpStdioTools(call)
-	return channel.NewServer(channel.ServerInfo{
-		Name:         binaryName,
-		Version:      d.Version,
-		Instructions: mcpStdioInstructions(),
-	}, tools)
+const maxMCPInitSniffBytes = 64 * 1024
+
+type mcpStdioServer struct {
+	server   *channel.Server
+	onClient func(string)
 }
 
-func mcpStdioCaller(d cmd.Deps, explicitSession, scope, explicitAgent string, getenv func(string) string) caller {
+func (s *mcpStdioServer) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
+	return s.server.Serve(ctx, &mcpInitializeSniffReader{src: in, onClient: s.onClient}, out)
+}
+
+type mcpInitializeSniffReader struct {
+	src      io.Reader
+	onClient func(string)
+	buf      []byte
+	lines    int
+	done     bool
+}
+
+func (r *mcpInitializeSniffReader) Read(p []byte) (int, error) {
+	n, err := r.src.Read(p)
+	if n > 0 && !r.done {
+		r.sniff(p[:n])
+	}
+	return n, err
+}
+
+func (r *mcpInitializeSniffReader) sniff(chunk []byte) {
+	for len(chunk) > 0 && !r.done {
+		idx := bytes.IndexByte(chunk, '\n')
+		if idx < 0 {
+			if len(r.buf)+len(chunk) > maxMCPInitSniffBytes {
+				r.stop()
+				return
+			}
+			r.buf = append(r.buf, chunk...)
+			return
+		}
+		line := chunk[:idx]
+		if len(r.buf) > 0 {
+			if len(r.buf)+len(line) > maxMCPInitSniffBytes {
+				r.stop()
+				return
+			}
+			line = append(r.buf, line...)
+			r.buf = r.buf[:0]
+		}
+		r.inspectLine(line)
+		chunk = chunk[idx+1:]
+	}
+}
+
+func (r *mcpInitializeSniffReader) inspectLine(line []byte) {
+	line = bytes.TrimSpace(line)
+	if len(line) == 0 {
+		return
+	}
+	r.lines++
+	var msg struct {
+		Method string `json:"method"`
+		Params struct {
+			ClientInfo struct {
+				Name string `json:"name"`
+			} `json:"clientInfo"`
+		} `json:"params"`
+	}
+	if json.Unmarshal(line, &msg) == nil && msg.Method == "initialize" {
+		if name := strings.TrimSpace(msg.Params.ClientInfo.Name); name != "" && r.onClient != nil {
+			r.onClient(name)
+		}
+		r.stop()
+		return
+	}
+	if r.lines >= 8 {
+		r.stop()
+	}
+}
+
+func (r *mcpInitializeSniffReader) stop() {
+	r.done = true
+	r.buf = nil
+}
+
+func newMCPStdioServer(d cmd.Deps, explicitSession, scope, explicitAgent string, getenv func(string) string) *mcpStdioServer {
+	var (
+		clientMu   sync.RWMutex
+		clientName string
+	)
+	setClient := func(name string) {
+		clientMu.Lock()
+		clientName = name
+		clientMu.Unlock()
+	}
+	getClient := func() string {
+		clientMu.RLock()
+		defer clientMu.RUnlock()
+		return clientName
+	}
+	call := mcpStdioCaller(d, explicitSession, scope, explicitAgent, getenv, getClient)
+	tools := mcpStdioTools(call)
+	return &mcpStdioServer{
+		server: channel.NewServer(channel.ServerInfo{
+			Name:         binaryName,
+			Version:      d.Version,
+			Instructions: mcpStdioInstructions(),
+		}, tools),
+		onClient: setClient,
+	}
+}
+
+func mcpStdioCaller(d cmd.Deps, explicitSession, scope, explicitAgent string, getenv func(string) string, getClient func() string) caller {
 	var (
 		initMu  sync.Mutex
 		started = map[string]bool{}
@@ -98,7 +200,11 @@ func mcpStdioCaller(d cmd.Deps, explicitSession, scope, explicitAgent string, ge
 		}
 		extra := map[string]string{}
 		if agentOps[op] {
-			if label := resolveAgent(explicitAgent, getenv); label != "" {
+			label := resolveAgent(explicitAgent, getenv)
+			if label == "" && getClient != nil && isCursorClientName(getClient()) {
+				label = cursorAgentLabel
+			}
+			if label != "" {
 				extra["agent"] = label
 			}
 		}
