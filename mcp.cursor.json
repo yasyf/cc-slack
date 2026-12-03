@@ -2,10 +2,7 @@
   "mcpServers": {
     "cc-slack": {
       "command": "${CURSOR_PLUGIN_ROOT}/plugin/bin/cc-slack",
-      "args": ["mcp-stdio", "--cwd", "${workspaceFolder}"],
-      "env": {
-        "CC_SLACK_AGENT_LABEL": "cursor"
-      }
+      "args": ["mcp-stdio", "--cwd", "${workspaceFolder}"]
     }
   }
 }

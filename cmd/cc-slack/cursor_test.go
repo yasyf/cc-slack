@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/slack-go/slack"
@@ -33,6 +34,8 @@ func TestDefaultAgentLabel(t *testing.T) {
 		{"claude default stays empty", "", map[string]string{"CLAUDE_CODE_SESSION_ID": "s1"}, ""},
 		{"explicit env overrides auto", "", map[string]string{"CC_SLACK_AGENT_LABEL": "cursor-cloud", "CURSOR_VERSION": "1.0"}, "cursor-cloud"},
 		{"auto detects cursor version", "", map[string]string{"CURSOR_VERSION": "0.50.0"}, "cursor"},
+		{"auto detects cursor trace id", "", map[string]string{"CURSOR_TRACE_ID": "trace-123"}, "cursor"},
+		{"auto detects cursor code remote", "", map[string]string{"CURSOR_CODE_REMOTE": "1"}, "cursor"},
 		{"auto detects cursor agent socket", "", map[string]string{"CURSOR_AGENT_SOCKET": "/run/cursor/api.sock"}, "cursor"},
 		{"auto detects cursor conversation id", "", map[string]string{"CURSOR_CONVERSATION_ID": "conv-1"}, "cursor"},
 		{"explicit flag wins over env", "codex", map[string]string{"CC_SLACK_AGENT_LABEL": "cursor"}, "codex"},
@@ -625,5 +628,136 @@ func TestLoginWithoutCaptHookRespectsPermissionsEnabled(t *testing.T) {
 	t.Setenv(configEnv, enabledCfg)
 	if _, err := runCommand(t, loginCmd, func(context.Context) error { return nil }, "--email", "ym@example.com", "--post-only=true"); err == nil || !strings.Contains(err.Error(), captHookBinary) {
 		t.Fatalf("login without capt-hook when permissions enabled = %v, want error naming %s", err, captHookBinary)
+	}
+}
+
+func withCursorAgentSocketPath(t *testing.T, path string) {
+	t.Helper()
+	prev := cursorAgentSocketPath
+	cursorAgentSocketPath = path
+	t.Cleanup(func() { cursorAgentSocketPath = prev })
+}
+
+func TestCursorSocketDiskFallbackWithoutEnvVars(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("DAEMONKIT_HOME", os.Getenv("HOME"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(os.Getenv("HOME"), ".local", "state"))
+
+	emptyEnv := envMap(map[string]string{})
+	if inCursor(emptyEnv) || cursorAgentSocket(emptyEnv) != "" {
+		t.Fatalf("baseline with disabled socket path detected cursor unexpectedly")
+	}
+
+	// Regular file (not a unix socket) must not trigger detection.
+	regularFile := filepath.Join(t.TempDir(), "api.sock")
+	if err := os.WriteFile(regularFile, []byte("not-a-socket"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	withCursorAgentSocketPath(t, regularFile)
+	if inCursor(emptyEnv) || cursorAgentSocket(emptyEnv) != "" {
+		t.Fatalf("regular file at %s falsely triggered Cursor detection", regularFile)
+	}
+
+	// Real unix socket on disk detects Cursor and resolves Cloud bcId even when all CURSOR_* env vars are stripped.
+	sock := startFakeCursorSocket(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("bc-disk-fallback"))
+	}))
+	withCursorAgentSocketPath(t, sock)
+	if !inCursor(emptyEnv) {
+		t.Fatal("inCursor = false, want true when default Cursor agent socket exists on disk")
+	}
+	if got := resolveAgent("", emptyEnv); got != cursorAgentLabel {
+		t.Fatalf("resolveAgent = %q, want %q", got, cursorAgentLabel)
+	}
+	if got := cursorAgentSocket(emptyEnv); got != sock {
+		t.Fatalf("cursorAgentSocket = %q, want %q", got, sock)
+	}
+	sess, bc := resolveCursorSession(context.Background(), "", t.TempDir(), emptyEnv, true)
+	if sess != "bc-disk-fallback" || bc != "bc-disk-fallback" {
+		t.Fatalf("resolveCursorSession = (%q, %q), want (bc-disk-fallback, bc-disk-fallback)", sess, bc)
+	}
+}
+
+func TestIsCursorClientName(t *testing.T) {
+	cases := []struct {
+		name string
+		want bool
+	}{
+		{"cursor", true},
+		{"Cursor", true},
+		{"cursor-vscode", true},
+		{"Cursor-Agent", true},
+		{"Cursor IDE", true},
+		{"cursor_cli", true},
+		{"claude-code", false},
+		{"my-cursor-tool", false},
+		{"", false},
+	}
+	for _, tc := range cases {
+		if got := isCursorClientName(tc.name); got != tc.want {
+			t.Fatalf("isCursorClientName(%q) = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestMCPStdioAutoDetectsCursorFromClientInfo(t *testing.T) {
+	l := startDaemon(t, func(a *app) { a.claudeCwd = projectWith(t, false) })
+	loginAs(t, l, "yasyf")
+
+	runCall := func(t *testing.T, clientInfo, explicitAgent string, env map[string]string, text string) string {
+		t.Helper()
+		ws := t.TempDir()
+		srv := newMCPStdioServer(l.deps, "", ws, explicitAgent, envMap(env))
+		reqs := fmt.Sprintf(
+			"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":%q,\"version\":\"1.0.0\"}}}\n"+
+				"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"slack_send\",\"arguments\":{\"channel_id\":%q,\"text\":%q}}}\n",
+			clientInfo, testChannel, text,
+		)
+		var out bytes.Buffer
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		// OneByteReader exercises partial-line reassembly across Read calls.
+		if err := srv.Serve(ctx, iotest.OneByteReader(strings.NewReader(reqs)), &out); err != nil {
+			t.Fatalf("mcp-stdio Serve (%s): %v", clientInfo, err)
+		}
+		for _, m := range l.slack.sent() {
+			if m.text == text {
+				return m.username
+			}
+		}
+		t.Fatalf("sent message %q not found in %+v (out=%s)", text, l.slack.sent(), out.String())
+		return ""
+	}
+
+	if got := runCall(t, "cursor-vscode", "", map[string]string{}, "from standalone cursor"); got != "yasyf (cursor)" {
+		t.Fatalf("cursor-vscode username = %q, want yasyf (cursor)", got)
+	}
+	if got := runCall(t, "claude-code", "", map[string]string{}, "from non-cursor client"); got != "yasyf (agent)" {
+		t.Fatalf("claude-code username = %q, want yasyf (agent)", got)
+	}
+	if got := runCall(t, "cursor-vscode", "", map[string]string{agentLabelEnv: "cursor-cloud"}, "env beats clientInfo"); got != "yasyf (cursor-cloud)" {
+		t.Fatalf("env override username = %q, want yasyf (cursor-cloud)", got)
+	}
+	if got := runCall(t, "cursor-vscode", "codex", map[string]string{}, "flag beats clientInfo"); got != "yasyf (codex)" {
+		t.Fatalf("explicit flag username = %q, want yasyf (codex)", got)
+	}
+}
+
+func TestCursorPluginConfigsHaveNoForcedOverrides(t *testing.T) {
+	for _, rel := range []string{"../../hooks/cursor-hooks.json", "../../mcp.cursor.json"} {
+		raw, err := os.ReadFile(rel)
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		var parsed map[string]any
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			t.Fatalf("parse %s: %v", rel, err)
+		}
+		text := string(raw)
+		for _, forbidden := range []string{"CAPT_HOOK_PROVIDER", agentLabelEnv} {
+			if strings.Contains(text, forbidden) {
+				t.Fatalf("%s must not hardcode %s:\n%s", rel, forbidden, text)
+			}
+		}
 	}
 }

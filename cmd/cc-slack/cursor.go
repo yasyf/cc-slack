@@ -41,12 +41,24 @@ const (
 var cursorEnvMarkers = []string{
 	"CURSOR_AGENT",
 	"CURSOR_AGENT_SOCKET",
+	"CURSOR_CODE_REMOTE",
 	"CURSOR_CONVERSATION_ID",
 	"CURSOR_SESSION_ID",
 	"CURSOR_PROJECT_DIR",
 	"CURSOR_PLUGIN_ROOT",
+	"CURSOR_TRACE_ID",
 	"CURSOR_VERSION",
 	"CURSOR_TRANSCRIPT_PATH",
+}
+
+var cursorAgentSocketPath = defaultCursorAgentSocket
+
+func hasDefaultCursorAgentSocket() bool {
+	if cursorAgentSocketPath == "" {
+		return false
+	}
+	info, err := os.Stat(cursorAgentSocketPath)
+	return err == nil && info.Mode()&os.ModeSocket != 0
 }
 
 func inCursor(getenv func(string) string) bool {
@@ -55,7 +67,15 @@ func inCursor(getenv func(string) string) bool {
 			return true
 		}
 	}
-	return false
+	return hasDefaultCursorAgentSocket()
+}
+
+func isCursorClientName(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	return lower == cursorAgentLabel ||
+		strings.HasPrefix(lower, cursorAgentLabel+"-") ||
+		strings.HasPrefix(lower, cursorAgentLabel+" ") ||
+		strings.HasPrefix(lower, cursorAgentLabel+"_")
 }
 
 func defaultAgentLabel(getenv func(string) string) string {
@@ -79,14 +99,10 @@ func cursorAgentSocket(getenv func(string) string) string {
 	if sock := strings.TrimSpace(getenv(cursorAgentSocketEnv)); sock != "" {
 		return sock
 	}
-	if !inCursor(getenv) {
-		return ""
+	if hasDefaultCursorAgentSocket() {
+		return cursorAgentSocketPath
 	}
-	info, err := os.Stat(defaultCursorAgentSocket)
-	if err != nil || info.Mode()&os.ModeSocket == 0 {
-		return ""
-	}
-	return defaultCursorAgentSocket
+	return ""
 }
 
 func readCloudAgentID(ctx context.Context, socketPath string) (string, error) {
