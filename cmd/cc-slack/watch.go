@@ -67,6 +67,8 @@ func watchCmd(d cmd.Deps) *cobra.Command {
 		RunE: func(c *cobra.Command, _ []string) error {
 			ctx := c.Context()
 			scope := cwdOr(f.cwd)
+			session, _ := resolveCursorSession(ctx, f.session, scope, os.Getenv, inCursor(os.Getenv))
+			f.session = session
 			consumer := fmt.Sprintf("%s-%d", watchConsumer, os.Getpid())
 			var (
 				subjectID string

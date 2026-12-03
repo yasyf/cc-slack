@@ -64,6 +64,7 @@ type poller struct {
 	replay        *replayCursor
 	shortcuts     *shortcutHandler
 	cards         *liveCards
+	steer         *cursorSteerStore
 	taps          tapQueue
 	applyingMu    sync.Mutex
 	applying      map[string]bool

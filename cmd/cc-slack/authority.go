@@ -129,6 +129,13 @@ func (a *app) mintsTickets(ctx context.Context, pid int) bool {
 	if err != nil {
 		return true
 	}
+	for _, rel := range []string{cursorRepoConfig, repoConfig} {
+		path := filepath.Join(dir, rel)
+		if _, statErr := os.Stat(path); statErr == nil {
+			c, err := loadConfig(configFile{path, false})
+			return err != nil || c.Permissions.Enabled
+		}
+	}
 	c, err := loadConfig(configFile{filepath.Join(dir, repoConfig), false})
 	return err != nil || c.Permissions.Enabled
 }
@@ -187,6 +194,9 @@ func (a *app) spendTicket(ctx context.Context, api slackAPI, id identity, sessio
 	channel, thread, err := a.ticketPlace(ctx, api, id, w)
 	if err != nil {
 		return hookTicket{}, err
+	}
+	if id.CaptHookPath == "" {
+		return hookTicket{}, errors.New("capt-hook is not configured on this login; install capt-hook and rerun `cc-slack login`")
 	}
 	out, err := a.captHook(ctx, id.CaptHookPath, "ticket", "spend", s.TicketID,
 		"--place", "channel="+channel, "--place", "thread="+thread,
@@ -259,7 +269,7 @@ func (a *app) authorize(hc daemon.HandlerCtx, api slackAPI, id identity, s ticke
 		log.Printf("%s goes with no ticket: the permission hook kept none for tool call %s", w.target(), s.Unhooked)
 		return hookTicket{}, nil, nil
 	}
-	if w.editsInOperatorChannel(id) || s.TicketID == "" && !a.mintsTickets(ctx, hc.Env.ClaudePID) {
+	if w.editsInOperatorChannel(id) || s.TicketID == "" && !a.mintsTickets(ctx, hc.Env.ClaudePID) && len(keptTickets(hc.Env.Session)) == 0 {
 		return hookTicket{}, nil, nil
 	}
 	t, err := a.spendTicket(ctx, api, id, hc.Env.Session, s, w)

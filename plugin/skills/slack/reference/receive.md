@@ -101,3 +101,11 @@ envelope defined in `../../../agents/slack-triage.md`: thread references and
 seen timestamps, parent id, and task guidance. It reads each thread once
 and returns `reply`, `act`, or `none` with a reason. Classification is not
 permission to send; every resulting write needs a ticket like any other.
+
+## Receiving messages in Cursor
+
+Cursor does not use Claude Code Channels (`<channel>` tags) or `channel-ack`.
+
+- **Cursor Cloud Agents:** Prefer the native `cursor-subscriptions` MCP tools (`subscribe_slack_thread` and `subscribe_slack_channel`) to receive thread replies and channel activity without polling. For DM status and steering cards (`slack_dm_status`), the daemon reads the agent's `bcId` from `CURSOR_AGENT_SOCKET` (`/run/cursor/api.sock`) and delivers button taps and DM replies directly to the running agent via `POST /v1/agents/{bcId}/runs` with `delivery: "steer"` (authenticated with `CURSOR_API_KEY` or `[cursor] api_key_env`).
+- **Cursor IDE and `cursor-agent`:** Run `"${CURSOR_PLUGIN_ROOT}/plugin/bin/cc-slack" watch` to stream NDJSON events (`slack.message`, `slack.watch_error`, `slack.action`) for the active Cursor session (resolved from `--session`, `CC_SLACK_SESSION_ID` / `CURSOR_CONVERSATION_ID`, the `sessionStart` hook lease, or workspace binding), or poll explicitly with `slack_thread(since_ts=...)`.
+

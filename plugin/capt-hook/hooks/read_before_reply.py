@@ -15,7 +15,7 @@ from captain_hook.events import ToolHookEvent
 from .common import BIN
 from .drives import DriveHome
 from .plain_words import CLI, P, THREAD, THREAD_LINK
-from .writes import Write, capture, pending, read_threads
+from .writes import Write, canonical_tool_name, capture, pending, read_threads, session_id_of
 
 READ_WINDOW = timedelta(minutes=10)
 PICK_KEPT = timedelta(days=1)
@@ -93,7 +93,7 @@ def seen(newest: str, *, delivered: bool, after: int = 0) -> dict[str, str]:
 
 
 def thread_seen(evt: ToolHookEvent, write: Write, since: str) -> dict[str, Any] | None:
-    if not (session := evt._raw.get("session_id")):
+    if not (session := session_id_of(evt)):
         return {}
     argv = [str(BIN), "thread-seen", "--session", session, "--channel", write.channel, "--thread", write.thread, "--owner", evt.agent_id or "", "--since", since]
     try:
@@ -156,6 +156,10 @@ def thread_read(evt: PostToolUseEvent) -> dict[str, Any] | None:
     return next((found for found in json_objects(evt.tool_response) if "messages" in found), None)
 
 
+def is_redacted(value: object) -> bool:
+    return any(found.get("redacted") is True and "messages" not in found for found in json_objects(value))
+
+
 def reached(read: dict[str, Any]) -> list[str]:
     return [str(message["ts"]) for message in read.get("messages") or [] if isinstance(message, dict) and message.get("ts")]
 
@@ -207,6 +211,8 @@ class ReadsThread:
         Input(tool=P + "slack_reply", tool_input=REPLY, commands=seen(NEWER, delivered=False), state=[picks(PICKED)]): Block(),
         Input(tool=P + "slack_reply", tool_input=REPLY, commands={SEEN: (1, "daemon down")}): Allow(),
         Input(tool=P + "slack_reply", tool_input=REPLY, commands={SEEN: "not json"}): Allow(),
+        Input(tool="MCP:slack_reply", tool_input=REPLY, commands=UNSEEN): Block(pattern=r"has not read the thread"),
+        Input(tool="MCP:cc-slack:slack_reply", tool_input=REPLY, state=[reads(THREAD["thread_ts"])]): Allow(),
     },
 )
 def replies_read_their_thread_first(evt: PreToolUseEvent) -> HookResult | None:
@@ -229,17 +235,22 @@ def replies_read_their_thread_first(evt: PreToolUseEvent) -> HookResult | None:
         Input(tool=P + "slack_thread", tool_input=THREAD, output=LINES_READ): Allow(),
         Input(tool=P + "slack_thread", tool_input=THREAD | {"since_ts": PICKED}, output=FULL_READ): Allow(),
         Input(tool=P + "slack_reply", tool_input=REPLY, output=FULL_READ): Allow(),
+        Input(tool="MCP:slack_thread", tool_input=THREAD, output='{"redacted": true}'): Allow(),
     },
 )
 def thread_reads_are_recorded(evt: PostToolUseEvent) -> HookResult | None:
+    redacted = False
     if (read := thread_read(evt)) is None:
-        return None
+        if not is_redacted(evt.tool_response):
+            return None
+        read, redacted = {"messages": [], "truncated": False}, True
     gap = "truncated" if read.get("truncated") else ""
     with evt.ctx.state[ThreadReads].mutate() as known:
         now = datetime.now(UTC)
+        since = str(evt.input.raw.get("since_ts") or "") if redacted else ""
         for thread in read_threads(evt):
             last = known.reads.get(read_key(evt, thread), ThreadRead())
-            update = {"gap": gap} if gap else {"at": now, "through": max([last.through, *reached(read)]), "gap": ""}
+            update = {"gap": gap} if gap else {"at": now, "through": max([last.through, since, *reached(read)]), "gap": ""}
             known.reads[read_key(evt, thread)] = last.model_copy(update=update)
     return None
 
@@ -251,6 +262,7 @@ def thread_reads_are_recorded(evt: PostToolUseEvent) -> HookResult | None:
         Input(tool=P + "slack_reply", tool_input=REPLY, output=POST_RESULT): Allow(),
         Input(command=f"{CLI} reply --url {THREAD_LINK} --text 'on it'", output=POST_RESULT): Allow(),
         Input(tool=P + "slack_reply", tool_input=REPLY, output='{"ticket_id":"t1"}'): Allow(),
+        Input(tool="MCP:slack_reply", tool_input=REPLY, output='{"redacted": true}'): Allow(),
     },
 )
 def own_replies_are_recorded(evt: PostToolUseEvent) -> HookResult | None:
@@ -265,7 +277,7 @@ def own_replies_are_recorded(evt: PostToolUseEvent) -> HookResult | None:
 
 class PicksUp:
     def check(self, evt: ToolHookEvent) -> bool:
-        return isinstance(evt, ToolHookEvent) and evt.tool_name == PICKUP
+        return isinstance(evt, ToolHookEvent) and canonical_tool_name(evt.tool_name) == "slack_pickup"
 
 
 @on(
@@ -273,6 +285,7 @@ class PicksUp:
     only_if=[PicksUp()],
     tests={
         Input(tool=PICKUP, tool_input={"channel_id": THREAD["channel_id"], "ts": PICKED}, output='{"ok":true}'): Allow(),
+        Input(tool="MCP:slack_pickup", tool_input={"channel_id": THREAD["channel_id"], "ts": PICKED}, output='{"redacted": true}'): Allow(),
         Input(tool=PICKUP, tool_input={"channel_id": THREAD["channel_id"], "ts": PICKED, "done": True}, output='{"ok":true}'): Allow(),
     },
 )

@@ -214,17 +214,17 @@ func TestLoadConfigRefusesUnknownKeysAndPartialSections(t *testing.T) {
 func TestEnvParametersNeedTheBotTokenAndSocketURL(t *testing.T) {
 	t.Setenv(botEnv, "")
 	t.Setenv(socketURLEnv, "")
-	if _, err := envParameters(config{}); err == nil || !strings.Contains(err.Error(), botEnv) {
+	if _, err := envParameters(config{}, false); err == nil || !strings.Contains(err.Error(), botEnv) {
 		t.Fatalf("envParameters without env = %v, want it to name %s", err, botEnv)
 	}
 	t.Setenv(botEnv, "xoxb-env")
 	t.Setenv(socketURLEnv, "wss://socket.example.com")
-	p, err := envParameters(config{})
+	p, err := envParameters(config{}, false)
 	if err != nil || p.token != "xoxb-env" || p.socketURL != "wss://socket.example.com" {
 		t.Fatalf("envParameters = %+v, %v", p, err)
 	}
 	t.Setenv(avatarKeyIDEnv, "")
-	if _, err := envParameters(config{Avatars: avatarConfig{Endpoint: "https://s", Bucket: "b", PublicBase: "https://p/"}}); err == nil ||
+	if _, err := envParameters(config{Avatars: avatarConfig{Endpoint: "https://s", Bucket: "b", PublicBase: "https://p/"}}, false); err == nil ||
 		!strings.Contains(err.Error(), avatarKeyIDEnv) {
 		t.Fatalf("envParameters with [avatars] and no avatar keys = %v, want it to name %s", err, avatarKeyIDEnv)
 	}
