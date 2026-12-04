@@ -294,9 +294,10 @@ func TestTransportReplyBroadcastsToChannelWhenRequestedAndRefusesWithoutAThread(
 	if !got.OK || !got.Broadcast || got.ThreadTS != "1800000000.000100" {
 		t.Fatalf("broadcast reply answered %+v", got)
 	}
-	dialTransport(t, f, transportRequest{Op: "reply", URL: url, Text: "Quiet follow-up"}).read(t, &got)
-	if !got.OK || got.Broadcast {
-		t.Fatalf("plain reply answered %+v", got)
+	var plain transportReply
+	dialTransport(t, f, transportRequest{Op: "reply", URL: url, Text: "Quiet follow-up"}).read(t, &plain)
+	if !plain.OK || plain.Broadcast {
+		t.Fatalf("plain reply answered %+v", plain)
 	}
 	if posts := f.slack.sent(); len(posts) != 2 || !posts[0].broadcast || posts[0].threadTS != "1800000000.000100" || posts[1].broadcast {
 		t.Fatalf("posts = %+v, want only the first reply broadcast in the thread", posts)
