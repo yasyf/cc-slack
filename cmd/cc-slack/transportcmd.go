@@ -65,6 +65,7 @@ func transportOpCmd(op string) *cobra.Command {
 	f.StringVar(&blocks, "blocks", "", "Block Kit blocks as a JSON array, posted as given; an image block whose image_url is an absolute path is uploaded to the [pictures] bucket")
 	f.StringVar(&req.Sender, "sender", "", "the display name the post goes out under")
 	f.StringVar(&req.Key, "request-key", "", "a key that makes a repeated send answer the first post instead of posting again")
+	f.BoolVar(&req.Broadcast, "broadcast", false, "also send the thread reply to the channel")
 	f.StringVar(&req.Reaction, "name", "", "the emoji name for react")
 	f.BoolVar(&req.Remove, "remove", false, "remove the reaction instead of adding it")
 	f.StringVar(&req.Status, "status", "", "the loader line's words for status")
