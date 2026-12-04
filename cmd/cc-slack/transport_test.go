@@ -284,3 +284,34 @@ func TestTransportAddressesAMessageByItsPermalinkAndKeepsALocalPictureInADryRun(
 		t.Fatalf("a dry run with a local picture answered %+v", got)
 	}
 }
+
+func TestTransportReplyBroadcastsToChannelWhenRequestedAndRefusesWithoutAThread(t *testing.T) {
+	t.Parallel()
+	f := transportFixture(t, true)
+	url := f.id.permalink("C0LANE", "1800000000.000300", "1800000000.000100")
+	var got transportReply
+	dialTransport(t, f, transportRequest{Op: "reply", URL: url, Text: "Still waiting", Broadcast: true}).read(t, &got)
+	if !got.OK || !got.Broadcast || got.ThreadTS != "1800000000.000100" {
+		t.Fatalf("broadcast reply answered %+v", got)
+	}
+	dialTransport(t, f, transportRequest{Op: "reply", URL: url, Text: "Quiet follow-up"}).read(t, &got)
+	if !got.OK || got.Broadcast {
+		t.Fatalf("plain reply answered %+v", got)
+	}
+	if posts := f.slack.sent(); len(posts) != 2 || !posts[0].broadcast || posts[0].threadTS != "1800000000.000100" || posts[1].broadcast {
+		t.Fatalf("posts = %+v, want only the first reply broadcast in the thread", posts)
+	}
+	var dry transportReply
+	dialTransport(t, f, transportRequest{Op: "reply", URL: url, Text: "Dry broadcast", Broadcast: true, DryRun: true}).read(t, &dry)
+	if !dry.OK || !dry.DryRun || !dry.Broadcast || len(f.slack.sent()) != 2 {
+		t.Fatalf("dry broadcast answered %+v with %d posts", dry, len(f.slack.sent()))
+	}
+	var refused transportReply
+	dialTransport(t, f, transportRequest{Op: "send", Channel: "C0LANE", Text: "Top level", Broadcast: true}).read(t, &refused)
+	if refused.OK || !strings.Contains(refused.Error, "broadcast needs thread_ts") {
+		t.Fatalf("broadcast without thread answered %+v", refused)
+	}
+	if replyCmd, _, err := transportCmd().Find([]string{"reply"}); err != nil || replyCmd.Flags().Lookup("broadcast") == nil {
+		t.Fatalf("transport reply missing --broadcast flag: err=%v", err)
+	}
+}

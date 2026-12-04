@@ -307,19 +307,20 @@ func threadOf(threadTS, ts string) string {
 }
 
 type transportRequest struct {
-	Op       string            `json:"op"`
-	URL      string            `json:"url"`
-	Channel  string            `json:"channel"`
-	ThreadTS string            `json:"thread_ts"`
-	TS       string            `json:"ts"`
-	Text     string            `json:"text"`
-	Blocks   []json.RawMessage `json:"blocks"`
-	Sender   string            `json:"sender"`
-	Key      string            `json:"key"`
-	DryRun   bool              `json:"dry_run"`
-	Status   string            `json:"status"`
-	Reaction string            `json:"reaction"`
-	Remove   bool              `json:"remove"`
+	Op        string            `json:"op"`
+	URL       string            `json:"url"`
+	Channel   string            `json:"channel"`
+	ThreadTS  string            `json:"thread_ts"`
+	TS        string            `json:"ts"`
+	Text      string            `json:"text"`
+	Blocks    []json.RawMessage `json:"blocks"`
+	Sender    string            `json:"sender"`
+	Key       string            `json:"key"`
+	Broadcast bool              `json:"broadcast"`
+	DryRun    bool              `json:"dry_run"`
+	Status    string            `json:"status"`
+	Reaction  string            `json:"reaction"`
+	Remove    bool              `json:"remove"`
 }
 
 type transportReply struct {
@@ -332,6 +333,7 @@ type transportReply struct {
 	Sender    string          `json:"sender,omitempty"`
 	Text      string          `json:"text,omitempty"`
 	Blocks    json.RawMessage `json:"blocks,omitempty"`
+	Broadcast bool            `json:"broadcast,omitempty"`
 	DryRun    bool            `json:"dry_run,omitempty"`
 	Replayed  bool            `json:"replayed,omitempty"`
 }
@@ -422,6 +424,10 @@ func (a *app) transportOp(ctx context.Context, id identity, req transportRequest
 		if req.Op == "reply" && req.ThreadTS == "" {
 			return transportReply{}, errors.New("reply needs thread_ts")
 		}
+		if req.Broadcast && req.ThreadTS == "" {
+			return transportReply{}, errors.New("broadcast needs thread_ts")
+		}
+		target.Broadcast = req.Broadcast
 		return a.transportPost(ctx, api, id, channelID, req, target)
 	case "edit":
 		if req.TS == "" {
@@ -481,6 +487,9 @@ func (a *app) transportPost(ctx context.Context, api slackAPI, id identity, chan
 	}
 	if req.ThreadTS != "" {
 		opts = append(opts, slack.MsgOptionTS(req.ThreadTS))
+	}
+	if req.Broadcast {
+		opts = append(opts, slack.MsgOptionBroadcast())
 	}
 	ch, ts, err := api.PostMessageContext(ctx, channelID, opts...)
 	if err != nil {
