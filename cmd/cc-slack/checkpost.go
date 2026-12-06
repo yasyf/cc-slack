@@ -44,8 +44,8 @@ func checkPostCmd() *cobra.Command {
 		Long: `Run the plugin's bundled check-post on a post's text, read from a file or
 from stdin with -, then check that no paragraph of prose, as cc-slack draws the
 post, holds more than three sentences, where a table, heading, picture, chart or
-code block is never prose, that a line saying something waits on the reader
-links the open card it means, and that no link to a message in your DM with the
+code block is never prose, that a line saying something waits on the reader or
+at a gate links the open card it means, and that no link to a message in your DM with the
 app shows as a raw URL, bare or labeled with its own URL, where words naming it
 would show the words and Slack would draw the message under them, and that no
 one line links more than five Slack messages, since Slack draws five a message
