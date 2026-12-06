@@ -18,6 +18,7 @@ const (
 
 const (
 	waitsNeedsCard = "a line that says something waits on the reader links the open card it means: link the card's permalink from its line in `cc-slack drive-cards --drive <drive>`, or `--waits <its waits id>`, under words that name it, as <permalink|the lock card>, and Slack draws the card under the line, or, on a line waiting on his tap or approval of a PR, link the URL of the PR he taps, and cc-slack draws its tap card with the post; a line waiting on his pick, answer, call or decision links its open question card, which no PR's tap card stands in for; outside your DM with the app, name who decides with a <@U…> mention instead"
+	gateNeedsCard  = "a line that names a gate as the wait links the open card it means: link the open card's permalink from `cc-slack drive-cards --drive <drive>`, or `--waits <its waits id>`, under words that name it, as <permalink|the lock card>, and Slack draws the card under the line, or say the gate is done, passed or unblocked; a linked PR does not stand in for a gate's card"
 	cardLinkNamed  = "link a card under words that name it, as <permalink|the lock card>, and Slack draws the card under the line; a bare permalink, or one labeled with its own URL, shows him a raw URL"
 )
 
@@ -31,6 +32,8 @@ var (
 	waitsThankYou = regexp.MustCompile(`\bthank(?:s| you)\b`)
 	waitsLinking  = regexp.MustCompile(`(?i)\b(?:is|are|was|were|am|be|been|being|stays?|remains?)\b`)
 	waitsStates   = regexp.MustCompile(`(?i)(?:\b[a-z-]+(?: [a-z-]+){0,2}, )+[a-z-]+(?: [a-z-]+){0,2},? or waiting on you([^\w\s'’]|\s*$)`)
+	gateWait      = regexp.MustCompile(`(?i)\b(?:(?:waits|blocked|stuck)\s+at|approval\s+(?:gate|step)|sign-off|(?:cannot|can['’]t|i\s+do\s+not)\s+approve)\b`)
+	gateCleared   = regexp.MustCompile(`(?i)\b(?:done|passed|unblocked)\b`)
 	dmCardLink    = regexp.MustCompile(`^D[A-Z0-9]+$`)
 	slackCardLink = regexp.MustCompile(`^[CDG][A-Z0-9]+$`)
 )
@@ -72,9 +75,13 @@ type waitsLine struct {
 	line     int
 	sentence string
 	pick     bool
+	gate     bool
 }
 
 func (w waitsLine) String() string {
+	if w.gate {
+		return fmt.Sprintf("%d:1 waits-without-card %q: %s", w.line, w.sentence, gateNeedsCard)
+	}
 	return fmt.Sprintf("%d:1 waits-without-card %q: %s", w.line, w.sentence, waitsNeedsCard)
 }
 
@@ -85,12 +92,21 @@ func waitsWithoutCard(text string, card func(permalinkRef) bool, prs bool) (wait
 	}) {
 		return waitsLine{}, false
 	}
+	var first waitsLine
+	found := false
+	if gates := waitsAtGate(text); len(gates) > 0 {
+		first, found = gates[0], true
+	}
 	for _, said := range waitsOnReader(text) {
-		if !prs || said.pick {
+		if prs && !said.pick {
+			continue
+		}
+		if !found || said.line < first.line {
 			return said, true
 		}
+		break
 	}
-	return waitsLine{}, false
+	return first, found
 }
 
 func dmCard(ref permalinkRef) bool { return dmCardLink.MatchString(ref.channelID) }
@@ -98,6 +114,9 @@ func dmCard(ref permalinkRef) bool { return dmCardLink.MatchString(ref.channelID
 func slackCard(ref permalinkRef) bool { return slackCardLink.MatchString(ref.channelID) }
 
 func (w waitsLine) refusal() string {
+	if w.gate {
+		return fmt.Sprintf("this post says %q, which names a gate as the wait, and links no open card in your DM with the app: link the open card's permalink from `cc-slack drive-cards --drive <drive>`, or `--waits <its waits id>`, under words that name it, as <permalink|the lock card>, and Slack draws the card under the line, or say the gate is done, passed or unblocked; a linked PR does not stand in for a gate's card", w.sentence)
+	}
 	return fmt.Sprintf("this post says %q, which waits on him, and links no open card in your DM with the app: link the card's permalink from its line in `cc-slack drive-cards --drive <drive>`, or `--waits <its waits id>`, under words that name it, as <permalink|the lock card>, and Slack draws the card under the line, or, on a line waiting on his tap or approval of a PR, link the URL of the PR he taps, and cc-slack draws its tap card with the post; a line waiting on his pick, answer, call or decision links its open question card, which no PR's tap card stands in for", w.sentence)
 }
 
@@ -197,6 +216,19 @@ func (a *app) refuseWaitsWithoutCard(id identity, channelID string, b opBody) er
 	return nil
 }
 
+func waitsAtGate(text string) []waitsLine {
+	var found []waitsLine
+	for number, line := range strings.Split(text, "\n") {
+		unwrapped := waitsLabel.ReplaceAllString(line, "$1")
+		masked := waitsUnread.ReplaceAllString(unwrapped, " "+linksAState+" ")
+		if gateWait.MatchString(masked) && !gateCleared.MatchString(masked) {
+			shown := strings.TrimSpace(waitsUnread.ReplaceAllString(unwrapped, " "))
+			found = append(found, waitsLine{line: number + 1, sentence: shown, gate: true})
+		}
+	}
+	return found
+}
+
 func waitsOnReader(text string) []waitsLine {
 	var found []waitsLine
 	for number, line := range strings.Split(text, "\n") {
@@ -208,7 +240,7 @@ func waitsOnReader(text string) []waitsLine {
 			for _, clause := range waitsClause.Split(sentence, -1) {
 				words := waitsWord.FindAllString(strings.ReplaceAll(waitsThankYou.ReplaceAllString(strings.ToLower(clause), "thanks"), "’", "'"), -1)
 				if at, waits := waitsOn(words); waits {
-					found = append(found, waitsLine{number + 1, strings.TrimSpace(sentence), slices.ContainsFunc(words[max(0, at-3):min(len(words), at+6)], func(w string) bool { return readerPicks[w] })})
+					found = append(found, waitsLine{line: number + 1, sentence: strings.TrimSpace(sentence), pick: slices.ContainsFunc(words[max(0, at-3):min(len(words), at+6)], func(w string) bool { return readerPicks[w] })})
 					break
 				}
 			}

@@ -117,6 +117,66 @@ func TestAPRsTapCardCarriesOnlyALineWaitingOnHisTapAndAPickLineNeedsItsQuestionC
 	l.do(opDMStatus, map[string]any{"text": linked + " waits on your pick: <" + question.url() + "|the merge card>", "tap_prs": tapPR41})
 }
 
+func TestWaitsAtGateMatchesEachGatePhraseAndAllowsClearedOrCardedLines(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		prs  bool
+		want bool
+	}{
+		{"build waits at approval gate", "Its build waits at the eng approval gate: <build 22900>", false, true},
+		{"waits on CI without PR exemption", "#63091 waits on CI (build 151546, about 20 min)", false, false},
+		{"passed clears gate", "The eng approval gate passed for build 22900", false, false},
+		{"unblocked clears gate", "The approval step is unblocked for build 22900.", false, false},
+		{"done clears gate", "Security sign-off is done.", false, false},
+		{"open card allows gate line", "Its build waits at the eng approval gate: <https://acme.slack.com/archives/D0C4HQWPLCC/p1794277125284779|the deploy card>", false, false},
+		{"PR URL alone does not exempt gate", "Its build waits at the eng approval gate: <https://github.com/acme/app/pull/41|#41>", true, true},
+		{"phrase waits at", "The deploy waits at prod.", false, true},
+		{"phrase blocked at", "The deploy is blocked at staging.", false, true},
+		{"phrase stuck at", "The release is stuck at prod.", false, true},
+		{"phrase approval gate", "Build 22900 hit the eng approval gate.", false, true},
+		{"phrase approval step", "The deploy stopped on the approval step.", false, true},
+		{"phrase sign-off", "Security sign-off is still open.", false, true},
+		{"phrase cannot approve", "I cannot approve this deploy.", false, true},
+		{"phrase can't approve", "I can't approve this build.", false, true},
+		{"phrase curly can’t approve", "I can’t approve this build.", false, true},
+		{"phrase I do not approve", "I do not approve production deploys.", false, true},
+		{"case insensitive", "Blocked At the prod step.", false, true},
+		{"word boundary awaits at", "The job awaits at the queue.", false, false},
+		{"code span ignored", "`approval gate` is a phrase.", false, false},
+		{"done on earlier line does not clear later gate", "Tests are done.\nThe deploy is blocked at staging.", false, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			said, got := waitsWithoutCard(tc.text, dmCard, tc.prs)
+			if got != tc.want {
+				t.Fatalf("waitsWithoutCard(%q, prs=%v) = (%+v, %v), want %v", tc.text, tc.prs, said, got, tc.want)
+			}
+			if tc.want && (!said.gate || !strings.Contains(said.String(), "cc-slack drive-cards") || !strings.Contains(said.String(), "done, passed or unblocked")) {
+				t.Fatalf("gate finding = %+v (%q), want gate finding naming drive-cards and done, passed or unblocked", said, said.String())
+			}
+		})
+	}
+}
+
+func TestAGateLineLinksAnOpenCardAndNotAPRsTapCard(t *testing.T) {
+	cmd := fakeCardCommand(t, []string{"acme/app#41"}, mergeRowCard())
+	l, _ := cardingDaemon(t, cmd.argv, "acme/app#41")
+	question := postWaiting(t, l, mergeCard())
+	linked := "<" + tapPR41[0] + "|#41>"
+	for _, body := range []map[string]any{
+		{"text": "Its build waits at the eng approval gate: <build 22900>"},
+		{"text": "Its build waits at the eng approval gate: " + linked},
+		{"text": "Its build waits at the eng approval gate.", "tap_prs": tapPR41},
+	} {
+		l.refused(opDMStatus, body, "names a gate as the wait")
+	}
+	l.do(opDMStatus, map[string]any{"text": "Its build waits at the eng approval gate: <" + question.url() + "|the merge card>"})
+	l.do(opDMStatus, map[string]any{"text": "The eng approval gate passed for build 22900"})
+	l.do(opDMStatus, map[string]any{"text": "The approval step is unblocked."})
+	l.do(opDMStatus, map[string]any{"text": "#63091 waits on CI (build 151546, about 20 min)"})
+}
+
 func TestAListOfStatesEndingInWaitingOnYouWaitsOnNothing(t *testing.T) {
 	cases := map[string]bool{
 		"I'm gathering where each order stands, merged, open or waiting on you, and the list goes in this thread.": false,
