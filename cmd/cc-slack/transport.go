@@ -321,12 +321,17 @@ type transportRequest struct {
 	Status    string            `json:"status"`
 	Reaction  string            `json:"reaction"`
 	Remove    bool              `json:"remove"`
+	Name      string            `json:"name"`
+	Users     []string          `json:"users"`
+	Private   bool              `json:"private"`
 }
 
 type transportReply struct {
 	OK        bool            `json:"ok"`
 	Error     string          `json:"error,omitempty"`
 	Channel   string          `json:"channel,omitempty"`
+	Name      string          `json:"name,omitempty"`
+	Private   bool            `json:"private,omitempty"`
 	TS        string          `json:"ts,omitempty"`
 	ThreadTS  string          `json:"thread_ts,omitempty"`
 	Permalink string          `json:"permalink,omitempty"`
@@ -405,16 +410,24 @@ func (a *app) transportConn(ctx context.Context, conn net.Conn) {
 	reply(r)
 }
 
-func (a *app) transportOp(ctx context.Context, id identity, req transportRequest) (transportReply, error) {
+func transportTarget(ctx context.Context, api slackAPI, id identity, req transportRequest) (string, transportRequest, error) {
 	if req.URL != "" {
 		ref, err := parsePermalink(req.URL)
 		if err != nil {
-			return transportReply{}, err
+			return "", req, err
 		}
 		req.Channel, req.TS, req.ThreadTS = ref.channelID, cmp.Or(req.TS, ref.ts), cmp.Or(req.ThreadTS, ref.threadTS)
 	}
-	api := a.newAPI(id.Token)
 	channelID, err := conversationID(ctx, api, id, req.Channel)
+	return channelID, req, err
+}
+
+func (a *app) transportOp(ctx context.Context, id identity, req transportRequest) (transportReply, error) {
+	api := a.newAPI(id.Token)
+	if req.Op == "channel-create" {
+		return a.transportChannelCreate(ctx, api, id, req)
+	}
+	channelID, req, err := transportTarget(ctx, api, id, req)
 	if err != nil {
 		return transportReply{}, err
 	}
@@ -455,7 +468,50 @@ func (a *app) transportOp(ctx context.Context, id identity, req transportRequest
 	case "react":
 		return target, transportReact(ctx, api, channelID, req)
 	}
-	return transportReply{}, fmt.Errorf("transport has no op %q: subscribe, send, reply, edit, delete, status or react", req.Op)
+	return transportReply{}, fmt.Errorf("transport has no op %q: subscribe, send, reply, edit, delete, status, react or channel-create", req.Op)
+}
+
+func (a *app) transportChannelCreate(ctx context.Context, api slackAPI, id identity, req transportRequest) (transportReply, error) {
+	if req.Name == "" {
+		return transportReply{}, errors.New("channel-create needs name")
+	}
+	target := transportReply{Name: req.Name, Private: req.Private, DryRun: req.DryRun}
+	if req.DryRun {
+		return target, nil
+	}
+	channelID, private, err := ensureChannel(ctx, api, id, req.Name, req.Private)
+	if err != nil {
+		return transportReply{}, err
+	}
+	for _, user := range req.Users {
+		if _, err := a.inviteToChannel(ctx, api, id, write{channelID: channelID, users: []string{user}}); err != nil {
+			return transportReply{}, err
+		}
+	}
+	target.Channel, target.Private, target.Permalink = channelID, private, id.channelLink(channelID)
+	return target, nil
+}
+
+func ensureChannel(ctx context.Context, api slackAPI, id identity, name string, private bool) (string, bool, error) {
+	channelID, err := createChannel(ctx, api, id, write{text: name, private: private})
+	if err == nil || errorCode(err) != "name_taken" {
+		return channelID, private, err
+	}
+	channels, listErr := fetchChannels(ctx, api)
+	if listErr != nil {
+		return "", false, listErr
+	}
+	i := slices.IndexFunc(channels, func(c slack.Channel) bool { return c.Name == name })
+	if i < 0 {
+		return "", false, err
+	}
+	if channels[i].IsPrivate != private {
+		if channels[i].IsPrivate {
+			return "", false, fmt.Errorf("channel %s exists and is private", name)
+		}
+		return "", false, fmt.Errorf("channel %s exists and is public", name)
+	}
+	return channels[i].ID, channels[i].IsPrivate, nil
 }
 
 func (a *app) transportPost(ctx context.Context, api slackAPI, id identity, channelID string, req transportRequest, target transportReply) (transportReply, error) {

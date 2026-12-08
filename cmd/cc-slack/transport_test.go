@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -314,5 +315,127 @@ func TestTransportReplyBroadcastsToChannelWhenRequestedAndRefusesWithoutAThread(
 	}
 	if replyCmd, _, err := transportCmd().Find([]string{"reply"}); err != nil || replyCmd.Flags().Lookup("broadcast") == nil {
 		t.Fatalf("transport reply missing --broadcast flag: err=%v", err)
+	}
+}
+
+func TestTransportChannelCreateCreatesInvitesAndIsIdempotent(t *testing.T) {
+	t.Parallel()
+	f := transportFixture(t, true)
+	other1 := slack.Channel{}
+	other1.ID, other1.Name = "C0OTHER1", "general"
+	other2 := slack.Channel{}
+	other2.ID, other2.Name = "C0OTHER2", "random"
+	f.slack.list(other1, other2)
+
+	var first transportReply
+	dialTransport(t, f, transportRequest{Op: "channel-create", Name: "ccu-alerts", Users: []string{"U0FIRST", "U0SECOND"}}).read(t, &first)
+	if !first.OK || first.Private || first.Channel != "CNEW1" || first.Name != "ccu-alerts" || first.Permalink != "https://acme.slack.com/archives/CNEW1" {
+		t.Fatalf("first channel-create answered %+v", first)
+	}
+	created, _, invites, _ := f.slack.channelChanges()
+	if !slices.Equal(created, []string{"ccu-alerts"}) || len(f.slack.createdPrivate()) != 0 || !slices.Equal(invites["CNEW1"], []string{"U0FIRST", "U0SECOND"}) {
+		t.Fatalf("created=%v private=%v invites=%v, want public ccu-alerts with both users invited", created, f.slack.createdPrivate(), invites)
+	}
+
+	f.slack.fail("conversations.invite", slack.SlackErrorResponse{Err: "already_in_channel"})
+	var again transportReply
+	dialTransport(t, f, transportRequest{Op: "channel-create", Name: "ccu-alerts", Users: []string{"U0FIRST", "U0THIRD"}}).read(t, &again)
+	if !again.OK || again.Private || again.Channel != first.Channel || again.Name != "ccu-alerts" || again.Permalink != first.Permalink {
+		t.Fatalf("idempotent channel-create answered %+v, want existing %+v", again, first)
+	}
+	created, _, invites, _ = f.slack.channelChanges()
+	if !slices.Equal(created, []string{"ccu-alerts"}) || !slices.Equal(invites["CNEW1"], []string{"U0FIRST", "U0SECOND", "U0THIRD"}) {
+		t.Fatalf("after idempotent create, created=%v invites=%v", created, invites)
+	}
+
+	var dry transportReply
+	dialTransport(t, f, transportRequest{Op: "channel-create", Name: "ccu-dry", Users: []string{"U0FIRST"}, DryRun: true}).read(t, &dry)
+	if !dry.OK || !dry.DryRun || dry.Name != "ccu-dry" || dry.Channel != "" {
+		t.Fatalf("dry channel-create answered %+v", dry)
+	}
+	if created, _, _, _ = f.slack.channelChanges(); len(created) != 1 {
+		t.Fatalf("dry run created %v, want still 1 channel", created)
+	}
+
+	var refused transportReply
+	dialTransport(t, f, transportRequest{Op: "channel-create", Users: []string{"U0FIRST"}}).read(t, &refused)
+	if refused.OK || !strings.Contains(refused.Error, "channel-create needs name") {
+		t.Fatalf("channel-create without name answered %+v", refused)
+	}
+
+	createCmd, _, err := transportCmd().Find([]string{"channel-create"})
+	if err != nil {
+		t.Fatalf("transport missing channel-create: %v", err)
+	}
+	if err := createCmd.ParseFlags([]string{"--name", "ccu-alerts", "--private", "--user", "U0FIRST", "--user", "U0SECOND"}); err != nil {
+		t.Fatalf("parse channel-create flags: %v", err)
+	}
+}
+
+func TestTransportChannelCreatePrivateCreatesInvitesAndIsIdempotent(t *testing.T) {
+	t.Parallel()
+	f := transportFixture(t, true)
+	other1 := slack.Channel{}
+	other1.ID, other1.Name = "C0OTHER1", "general"
+	other2 := slack.Channel{}
+	other2.ID, other2.Name = "C0OTHER2", "random"
+	existing := slack.Channel{}
+	existing.ID, existing.Name, existing.IsPrivate = "G0PRIV1", "ccu-existing-private", true
+	f.slack.list(other1, other2, existing)
+
+	var first transportReply
+	dialTransport(t, f, transportRequest{Op: "channel-create", Name: "ccu-private", Private: true, Users: []string{"U0FIRST", "U0SECOND"}}).read(t, &first)
+	if !first.OK || !first.Private || first.Channel != "CNEW1" || first.Name != "ccu-private" || first.Permalink != "https://acme.slack.com/archives/CNEW1" {
+		t.Fatalf("first private channel-create answered %+v", first)
+	}
+	created, _, invites, _ := f.slack.channelChanges()
+	if !slices.Equal(created, []string{"ccu-private"}) || !slices.Equal(f.slack.createdPrivate(), []string{"ccu-private"}) || !slices.Equal(invites["CNEW1"], []string{"U0FIRST", "U0SECOND"}) {
+		t.Fatalf("created=%v private=%v invites=%v, want private ccu-private with both users invited", created, f.slack.createdPrivate(), invites)
+	}
+
+	f.slack.fail("conversations.invite", slack.SlackErrorResponse{Err: "already_in_channel"})
+	var again transportReply
+	dialTransport(t, f, transportRequest{Op: "channel-create", Name: "ccu-private", Private: true, Users: []string{"U0FIRST", "U0THIRD"}}).read(t, &again)
+	if !again.OK || !again.Private || again.Channel != first.Channel || again.Name != "ccu-private" || again.Permalink != first.Permalink {
+		t.Fatalf("idempotent private channel-create answered %+v, want existing %+v", again, first)
+	}
+	created, _, invites, _ = f.slack.channelChanges()
+	if !slices.Equal(created, []string{"ccu-private"}) || !slices.Equal(f.slack.createdPrivate(), []string{"ccu-private"}) || !slices.Equal(invites["CNEW1"], []string{"U0FIRST", "U0SECOND", "U0THIRD"}) {
+		t.Fatalf("after idempotent private create, created=%v private=%v invites=%v", created, f.slack.createdPrivate(), invites)
+	}
+
+	var preExisting transportReply
+	dialTransport(t, f, transportRequest{Op: "channel-create", Name: "ccu-existing-private", Private: true, Users: []string{"U0FIRST"}}).read(t, &preExisting)
+	if !preExisting.OK || !preExisting.Private || preExisting.Channel != "G0PRIV1" || preExisting.Name != "ccu-existing-private" || preExisting.Permalink != "https://acme.slack.com/archives/G0PRIV1" {
+		t.Fatalf("existing private channel-create answered %+v, want G0PRIV1", preExisting)
+	}
+	created, _, invites, _ = f.slack.channelChanges()
+	if !slices.Equal(created, []string{"ccu-private"}) || !slices.Equal(invites["G0PRIV1"], []string{"U0FIRST"}) {
+		t.Fatalf("after existing private create, created=%v invites=%v", created, invites)
+	}
+
+	var dry transportReply
+	dialTransport(t, f, transportRequest{Op: "channel-create", Name: "ccu-dry-private", Private: true, Users: []string{"U0FIRST"}, DryRun: true}).read(t, &dry)
+	if !dry.OK || !dry.DryRun || !dry.Private || dry.Name != "ccu-dry-private" || dry.Channel != "" {
+		t.Fatalf("dry private channel-create answered %+v", dry)
+	}
+	if created, _, _, _ = f.slack.channelChanges(); len(created) != 1 {
+		t.Fatalf("dry run created %v, want still 1 channel", created)
+	}
+
+	var publicAsPrivate transportReply
+	dialTransport(t, f, transportRequest{Op: "channel-create", Name: "general", Private: true, Users: []string{"U0FOURTH"}}).read(t, &publicAsPrivate)
+	if publicAsPrivate.OK || publicAsPrivate.Error != "channel general exists and is public" || publicAsPrivate.Channel != "" {
+		t.Fatalf("private create on existing public channel answered %+v", publicAsPrivate)
+	}
+
+	var privateAsPublic transportReply
+	dialTransport(t, f, transportRequest{Op: "channel-create", Name: "ccu-existing-private", Users: []string{"U0FOURTH"}}).read(t, &privateAsPublic)
+	if privateAsPublic.OK || privateAsPublic.Error != "channel ccu-existing-private exists and is private" || privateAsPublic.Channel != "" {
+		t.Fatalf("public create on existing private channel answered %+v", privateAsPublic)
+	}
+	_, _, invites, _ = f.slack.channelChanges()
+	if len(invites["C0OTHER1"]) != 0 || !slices.Equal(invites["G0PRIV1"], []string{"U0FIRST"}) {
+		t.Fatalf("privacy mismatch invited users: invites=%v", invites)
 	}
 }
