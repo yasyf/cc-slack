@@ -199,16 +199,18 @@ func (p *poller) nudged(n messageNudge) {
 		return
 	}
 	p.mu.Lock()
-	threaded := n.ThreadTS != "" && n.ThreadTS != n.TS
-	if threaded {
-		key := cursorKey{n.Channel, n.ThreadTS}
-		if floor, ok := p.since[key]; !ok || tsLess(justBefore(n.TS), floor) {
+	floor := func(key cursorKey) {
+		if at, ok := p.since[key]; !ok || tsLess(justBefore(n.TS), at) {
 			p.since[key] = justBefore(n.TS)
 		}
 		p.markLocked(key)
 	}
+	threaded := n.ThreadTS != "" && n.ThreadTS != n.TS
+	if threaded {
+		floor(cursorKey{n.Channel, n.ThreadTS})
+	}
 	if !threaded || n.Subtype == "thread_broadcast" {
-		p.markLocked(cursorKey{n.Channel, ""})
+		floor(cursorKey{n.Channel, ""})
 	}
 	p.mu.Unlock()
 	p.wake()
@@ -417,7 +419,7 @@ func (p *poller) tick(ctx context.Context) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, err
 	}
-	groups := groupWatches(watches, id, since, bound, mates)
+	groups := groupWatches(watches, id, since, bound, mates, p.transport.heard(id))
 	p.keepWatched(groups, seen)
 	settled, done := drainable(ctx, drainGrace)
 	defer done()
@@ -585,7 +587,7 @@ func dmThreadKeys(dmChannelID string, pending map[cursorKey]uint64) []string {
 	return threads
 }
 
-func groupWatches(watches []watch, id identity, since map[cursorKey]string, bound map[string][]string, mates driveMates) []cursorGroup {
+func groupWatches(watches []watch, id identity, since map[cursorKey]string, bound map[string][]string, mates driveMates, heard []string) []cursorGroup {
 	var groups []cursorGroup
 	dmChannelID, operators := id.DMChannelID, id.operatorChannelIDs()
 	holder, held := dmHolderIn(watches, dmChannelID), channelHolders(watches, id)
@@ -628,7 +630,7 @@ func groupWatches(watches []watch, id identity, since map[cursorKey]string, boun
 	}
 	for _, key := range slices.SortedFunc(maps.Keys(since), compareKeys) {
 		_, own := index[key]
-		if !own && len(channels[key.channelID]) == 0 && !slices.Contains(operators, key.channelID) {
+		if !sinceGrouped(key, own, len(channels[key.channelID]) > 0, slices.Contains(operators, key.channelID), slices.Contains(heard, key.channelID)) {
 			continue
 		}
 		g := group(key)
@@ -644,6 +646,13 @@ func groupWatches(watches []watch, id identity, since map[cursorKey]string, boun
 	}
 	group(cursorKey{dmChannelID, ""}).sessions = sessions
 	return groups
+}
+
+func sinceGrouped(key cursorKey, own, channelWatched, operator, heard bool) bool {
+	if key.threadTS == "" {
+		return heard && !own && !operator
+	}
+	return own || channelWatched || operator || heard
 }
 
 func dmHolderIn(watches []watch, dmChannelID string) watch {
@@ -789,8 +798,10 @@ func (p *poller) take(ctx context.Context, db *sql.DB, api slackAPI, id identity
 		if err := p.recordOwnerMessage(ctx, db, id, g, m); err != nil {
 			p.log.Printf("route %s/%s with no delivery record: %v", g.key.channelID, m.Timestamp, err)
 		}
-	} else if err := p.trackOwed(ctx, id, g.key.channelID, g.key.threadTS, m); err != nil {
-		return err
+	} else if !p.transport.hears(id, g.key.channelID) {
+		if err := p.trackOwed(ctx, id, g.key.channelID, g.key.threadTS, m); err != nil {
+			return err
+		}
 	}
 	if g.idle() {
 		return nil

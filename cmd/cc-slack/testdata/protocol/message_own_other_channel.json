@@ -1,0 +1,1 @@
+{"event_type":"cc_slack_message","event_payload":{"channel":"C0ELSE","ts":"1800000012.000100","seq":"001800000012000-e6f7a8","message":{"type":"message","user":"U0123ABCDE","text":"lunch?","ts":"1800000012.000100","client_msg_id":"7d2e3b8f-9c4e-4f7b-a021-3c8d5e9fab12","team":"T0123ABCDE","channel":"C0ELSE","event_ts":"1800000012.000100","channel_type":"channel"}}}
