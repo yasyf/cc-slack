@@ -377,7 +377,7 @@ func (c *apiClient) TabCanvasContext(ctx context.Context, channelID, title strin
 
 // ChannelCanvasIDsContext reads conversations.info itself because slack-go drops a canvas tab's data.file_id, the only place a paid workspace names a channel's canvases.
 func (c *apiClient) ChannelCanvasIDsContext(ctx context.Context, channelID string) ([]string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpoint+"conversations.info?"+url.Values{"channel": {channelID}}.Encode(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpoint+"conversations.info?"+url.Values{"channel": {channelID}}.Encode(), http.NoBody)
 	if err != nil {
 		return nil, err
 	}
