@@ -479,7 +479,7 @@ func (a *app) transportChannelCreate(ctx context.Context, api slackAPI, id ident
 	if req.DryRun {
 		return target, nil
 	}
-	channelID, err := ensureChannel(ctx, api, id, req.Name, req.Private)
+	channelID, private, err := ensureChannel(ctx, api, id, req.Name, req.Private)
 	if err != nil {
 		return transportReply{}, err
 	}
@@ -488,24 +488,30 @@ func (a *app) transportChannelCreate(ctx context.Context, api slackAPI, id ident
 			return transportReply{}, err
 		}
 	}
-	target.Channel, target.Permalink = channelID, id.channelLink(channelID)
+	target.Channel, target.Private, target.Permalink = channelID, private, id.channelLink(channelID)
 	return target, nil
 }
 
-func ensureChannel(ctx context.Context, api slackAPI, id identity, name string, private bool) (string, error) {
+func ensureChannel(ctx context.Context, api slackAPI, id identity, name string, private bool) (string, bool, error) {
 	channelID, err := createChannel(ctx, api, id, write{text: name, private: private})
 	if err == nil || errorCode(err) != "name_taken" {
-		return channelID, err
+		return channelID, private, err
 	}
 	channels, listErr := fetchChannels(ctx, api)
 	if listErr != nil {
-		return "", listErr
+		return "", false, listErr
 	}
 	i := slices.IndexFunc(channels, func(c slack.Channel) bool { return c.Name == name })
 	if i < 0 {
-		return "", err
+		return "", false, err
 	}
-	return channels[i].ID, nil
+	if channels[i].IsPrivate != private {
+		if channels[i].IsPrivate {
+			return "", false, fmt.Errorf("channel %s exists and is private", name)
+		}
+		return "", false, fmt.Errorf("channel %s exists and is public", name)
+	}
+	return channels[i].ID, channels[i].IsPrivate, nil
 }
 
 func (a *app) transportPost(ctx context.Context, api slackAPI, id identity, channelID string, req transportRequest, target transportReply) (transportReply, error) {

@@ -422,4 +422,20 @@ func TestTransportChannelCreatePrivateCreatesInvitesAndIsIdempotent(t *testing.T
 	if created, _, _, _ = f.slack.channelChanges(); len(created) != 1 {
 		t.Fatalf("dry run created %v, want still 1 channel", created)
 	}
+
+	var publicAsPrivate transportReply
+	dialTransport(t, f, transportRequest{Op: "channel-create", Name: "general", Private: true, Users: []string{"U0FOURTH"}}).read(t, &publicAsPrivate)
+	if publicAsPrivate.OK || publicAsPrivate.Error != "channel general exists and is public" || publicAsPrivate.Channel != "" {
+		t.Fatalf("private create on existing public channel answered %+v", publicAsPrivate)
+	}
+
+	var privateAsPublic transportReply
+	dialTransport(t, f, transportRequest{Op: "channel-create", Name: "ccu-existing-private", Users: []string{"U0FOURTH"}}).read(t, &privateAsPublic)
+	if privateAsPublic.OK || privateAsPublic.Error != "channel ccu-existing-private exists and is private" || privateAsPublic.Channel != "" {
+		t.Fatalf("public create on existing private channel answered %+v", privateAsPublic)
+	}
+	_, _, invites, _ = f.slack.channelChanges()
+	if len(invites["C0OTHER1"]) != 0 || !slices.Equal(invites["G0PRIV1"], []string{"U0FIRST"}) {
+		t.Fatalf("privacy mismatch invited users: invites=%v", invites)
+	}
 }
