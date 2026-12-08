@@ -50,12 +50,12 @@ type slackAPI interface {
 	GetFileContext(ctx context.Context, downloadURL string, writer io.Writer) error
 	CreateConversationContext(ctx context.Context, params slack.CreateConversationParams) (*slack.Channel, error)
 	RenameConversationContext(ctx context.Context, channelID, channelName string) (*slack.Channel, error)
-	CreateChannelCanvasContext(ctx context.Context, channel string, documentContent slack.DocumentContent, options ...slack.CreateChannelCanvasOption) (string, error)
 	ArchiveConversationContext(ctx context.Context, channelID string) error
 	InviteUsersToConversationContext(ctx context.Context, channelID string, users ...string) (*slack.Channel, error)
 	SetTopicOfConversationContext(ctx context.Context, channelID, topic string) (*slack.Channel, error)
 	SetPurposeOfConversationContext(ctx context.Context, channelID, purpose string) (*slack.Channel, error)
 	TabCanvasContext(ctx context.Context, channelID, title string, page slack.DocumentContent) (string, error)
+	ChannelCanvasIDsContext(ctx context.Context, channelID string) ([]string, error)
 	EditCanvasContext(ctx context.Context, params slack.EditCanvasParams) error
 	DeleteCanvasContext(ctx context.Context, canvasID string) error
 	ShareFilesContext(ctx context.Context, share fileShare) error

@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"io"
 	"slices"
@@ -374,8 +375,8 @@ func TestCanvasDrawsAChannelsOwnCanvasOnceAndRedrawsItAfter(t *testing.T) {
 	recordPlatformChannel(t)
 
 	made := drawCanvas(t, l, map[string]any{"name": "platform", "text": "# Platform", "channel_id": platformChannel})
-	if page := l.slack.canvasPages()[made.CanvasID]; !made.Created || page.tab != platformChannel || page.page != "# Platform" || l.slack.callCount("canvases.create") != 0 {
-		t.Fatalf("made %+v drawing %+v, want the operator channel's own canvas", made, page)
+	if page := l.slack.canvasPages()[made.CanvasID]; !made.Created || page.tab != platformChannel || page.title != "platform" || page.page != "# Platform" {
+		t.Fatalf("made %+v drawing %+v, want a canvas tab in the operator channel", made, page)
 	}
 	again := drawCanvas(t, l, map[string]any{"name": "platform", "text": "# Again", "channel_id": platformChannel})
 	if again.Created || again.CanvasID != made.CanvasID || l.slack.canvasPages()[made.CanvasID].page != "# Again" {
@@ -388,5 +389,12 @@ func TestCanvasDrawsAChannelsOwnCanvasOnceAndRedrawsItAfter(t *testing.T) {
 	team := drawCanvas(t, l, map[string]any{"name": "team", "text": "# Team", "channel_id": testChannel})
 	if page := l.slack.canvasPages()[team.CanvasID]; !team.Created || page.tab != testChannel || page.page != "# Team" {
 		t.Fatalf("made %+v drawing %+v, want the canvas of a channel the bot is in, as transport send posts there", team, page)
+	}
+	twin, _ := l.slack.TabCanvasContext(context.Background(), testChannel, "team", slack.DocumentContent{Markdown: "# Twin"})
+	other, _ := l.slack.TabCanvasContext(context.Background(), testChannel, "notes", slack.DocumentContent{Markdown: "# Notes"})
+	kept := drawCanvas(t, l, map[string]any{"name": "team", "text": "# Team again", "channel_id": testChannel})
+	pages := l.slack.canvasPages()
+	if _, twinLeft := pages[twin]; kept.Created || kept.CanvasID != team.CanvasID || pages[team.CanvasID].page != "# Team again" || twinLeft || pages[other].page != "# Notes" {
+		t.Fatalf("drawn %+v over %+v, want the first same-titled tab redrawn, its twin deleted, and another title's tab kept", kept, pages)
 	}
 }
