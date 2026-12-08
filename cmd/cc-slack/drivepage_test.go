@@ -368,7 +368,7 @@ func TestAMovedCardAsksInItsOperatorChannelAndItsDMCardLinksThere(t *testing.T) 
 	l.refused(opMoveCard, map[string]any{"url": c.url(), "channel_id": platformChannel}, "no open card")
 }
 
-func TestCanvasDrawsAnOperatorChannelsOwnCanvasOnceAndRedrawsItAfter(t *testing.T) {
+func TestCanvasDrawsAChannelsOwnCanvasOnceAndRedrawsItAfter(t *testing.T) {
 	l := startDaemon(t)
 	loggedIn(t, l)
 	recordPlatformChannel(t)
@@ -385,5 +385,8 @@ func TestCanvasDrawsAnOperatorChannelsOwnCanvasOnceAndRedrawsItAfter(t *testing.
 	if redrawn.Created || redrawn.CanvasID != made.CanvasID || l.slack.canvasPages()[made.CanvasID].page != "# Status" {
 		t.Fatalf("redrawn %+v, want the same canvas redrawn by its id", redrawn)
 	}
-	l.refused(opCanvas, map[string]any{"name": "team", "text": "# Team", "channel_id": testChannel}, "not one of your operator channels")
+	team := drawCanvas(t, l, map[string]any{"name": "team", "text": "# Team", "channel_id": testChannel})
+	if page := l.slack.canvasPages()[team.CanvasID]; !team.Created || page.tab != testChannel || page.page != "# Team" {
+		t.Fatalf("made %+v drawing %+v, want the canvas of a channel the bot is in, as transport send posts there", team, page)
+	}
 }
