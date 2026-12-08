@@ -224,21 +224,6 @@ func (t *transport) subscribe(ctx context.Context, conn net.Conn, in *bufio.Read
 	}
 }
 
-func (t *transport) pushed(ctx context.Context, id identity, push socketPush) (string, error) {
-	if push.EventType == reactionEventType {
-		var r reactionPush
-		if err := json.Unmarshal(push.EventPayload, &r); err != nil {
-			return "", err
-		}
-		return r.Seq, t.keep(ctx, id, reactionEvent(id, r))
-	}
-	var a cardActionPush
-	if err := json.Unmarshal(push.EventPayload, &a); err != nil {
-		return "", err
-	}
-	return a.Seq, t.keep(ctx, id, tapEvent(id, a))
-}
-
 func (e transportEvent) linked(id identity) transportEvent {
 	e.Link = id.permalink(e.Channel, e.TS, e.ThreadTS)
 	return e

@@ -148,6 +148,33 @@ func TestTransportHandsEveryTapEditDeleteAndReactionOfHisToTheSubscriberUntilAck
 	}
 }
 
+func TestATransportTapChecksItsCardAtOnceAndItsUndoTakesTheCheckAway(t *testing.T) {
+	t.Parallel()
+	f := transportFixture(t, true)
+	pushFixture(t, f, "tap.json")
+	f.app.poller.taps.busy.Wait()
+	if got := f.slack.reactedTo("1800000000.000300"); !slices.Equal(got, []string{cardAnsweredReaction}) {
+		t.Fatalf("reactions on the tapped card = %q, want the answered one", got)
+	}
+	undo := `{"event_type":"cc_slack_tap","event_payload":{"user":"` + testUser + `","channel":"C0123ABCDE","message_ts":"1800000000.000300","thread_ts":"1800000000.000100","action_id":"lane:dec-7:undo","value":"Undo","action_ts":"1800000003.000000","seq":"001800000003000-b1c2d4"}}`
+	if err := f.app.socket.onFrame(f.ctx, f.id, []byte(undo)); err != nil {
+		t.Fatal(err)
+	}
+	f.app.poller.taps.busy.Wait()
+	if got := f.slack.reactedTo("1800000000.000300"); len(got) != 0 {
+		t.Fatalf("reactions after the undo = %q, want none", got)
+	}
+	teammate := strings.Replace(undo, testUser, "UOTHER", 1)
+	teammate = strings.Replace(teammate, "lane:dec-7:undo", "lane:answer:dec-7:1", 1)
+	if err := f.app.socket.onFrame(f.ctx, f.id, []byte(teammate)); err != nil {
+		t.Fatal(err)
+	}
+	f.app.poller.taps.busy.Wait()
+	if got := f.slack.reactedTo("1800000000.000300"); len(got) != 0 {
+		t.Fatalf("reactions after a teammate's tap = %q, want none", got)
+	}
+}
+
 func TestTransportKeepsATeammatesMessageButNoneOfTheirTapsOrReactionsAndNothingWithTheSwitchOff(t *testing.T) {
 	t.Parallel()
 	on := transportFixture(t, true)
