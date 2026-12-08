@@ -762,9 +762,13 @@ func (f *fakeSlack) CreateConversationContext(_ context.Context, params slack.Cr
 	if params.IsPrivate {
 		return nil, fmt.Errorf("conversations.create made %q private", params.ChannelName)
 	}
+	if slices.ContainsFunc(f.listed, func(c slack.Channel) bool { return c.Name == params.ChannelName }) {
+		return nil, slack.SlackErrorResponse{Err: "name_taken"}
+	}
 	f.created = append(f.created, params.ChannelName)
 	ch := &slack.Channel{}
 	ch.ID, ch.Name = fmt.Sprintf("CNEW%d", len(f.created)), params.ChannelName
+	f.listed = append(f.listed, *ch)
 	return ch, nil
 }
 

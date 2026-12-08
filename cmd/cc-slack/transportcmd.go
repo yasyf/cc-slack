@@ -23,6 +23,34 @@ final text and blocks.`,
 	for _, op := range []string{"send", "reply", "edit", "delete", "react", "status"} {
 		c.AddCommand(transportOpCmd(op))
 	}
+	c.AddCommand(transportChannelCreateCmd())
+	return c
+}
+
+func runTransport(c *cobra.Command, req transportRequest) error {
+	reply, err := callTransport(c.Context(), req)
+	if err != nil {
+		return err
+	}
+	if !reply.OK {
+		return errors.New(reply.Error)
+	}
+	return json.NewEncoder(c.OutOrStdout()).Encode(reply)
+}
+
+func transportChannelCreateCmd() *cobra.Command {
+	req := transportRequest{Op: "channel-create"}
+	c := &cobra.Command{
+		Use:  "channel-create",
+		Args: cobra.NoArgs,
+		RunE: func(c *cobra.Command, _ []string) error {
+			return runTransport(c, req)
+		},
+	}
+	f := c.Flags()
+	f.StringVar(&req.Name, "name", "", "name of the channel to create")
+	f.StringArrayVar(&req.Users, "user", nil, "Slack user id to invite (repeatable)")
+	f.BoolVar(&req.DryRun, "dry-run", false, "write nothing; print what would be sent")
 	return c
 }
 
@@ -45,14 +73,7 @@ func transportOpCmd(op string) *cobra.Command {
 					return fmt.Errorf("--blocks takes a JSON array of Block Kit blocks: %w", err)
 				}
 			}
-			reply, err := callTransport(c.Context(), req)
-			if err != nil {
-				return err
-			}
-			if !reply.OK {
-				return errors.New(reply.Error)
-			}
-			return json.NewEncoder(c.OutOrStdout()).Encode(reply)
+			return runTransport(c, req)
 		},
 	}
 	f := c.Flags()
