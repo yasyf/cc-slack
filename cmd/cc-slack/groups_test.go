@@ -301,8 +301,9 @@ func TestCardDeleteTakesEveryPageTheCardWasSplitIntoAndNoOtherCard(t *testing.T)
 	if err := json.Unmarshal(l.do(opCardDelete, map[string]any{"waits": "triage", "url": first.url()}).Body, &res); err != nil || res.Deleted != 3 {
 		t.Fatalf("card-delete = %+v, %v; want its three pages deleted", res, err)
 	}
-	var gone []string
-	for _, d := range l.slack.deleted() {
+	deletes := l.slack.deleted()
+	gone := make([]string, 0, len(deletes))
+	for _, d := range deletes {
 		gone = append(gone, d.ts)
 	}
 	if want := []string{first.ts, second.ts, third.ts}; !slices.Equal(slices.Sorted(slices.Values(gone)), slices.Sorted(slices.Values(want))) {
