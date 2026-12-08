@@ -33,8 +33,6 @@ var goneCanvasCodes = map[string]bool{"canvas_not_found": true, "canvas_deleted"
 
 const fullCanvasCode = "canvas_too_large"
 
-const channelCanvasCode = "channel_canvas_already_exists"
-
 type driveQuestion struct {
 	Question    string     `json:"question"`
 	Options     []string   `json:"options"`
@@ -292,25 +290,36 @@ func (a *app) handleCanvas(hc daemon.HandlerCtx) daemon.Reply {
 }
 
 func channelCanvas(ctx context.Context, api slackAPI, id identity, channelID, title string, page slack.DocumentContent, replaced string) daemon.Reply {
-	canvasID, err := api.CreateChannelCanvasContext(ctx, channelID, page, slack.CreateChannelCanvasOptionTitle(title))
-	if err == nil {
-		return ok(canvasResult{CanvasID: canvasID, URL: canvasURL(id, canvasID), Created: true, Replaced: replaced})
-	}
-	if errorCode(err) != channelCanvasCode {
-		return fail(fallback(actionWrite, err))
-	}
-	ch, err := api.GetConversationInfoContext(ctx, &slack.GetConversationInfoInput{ChannelID: channelID})
+	ids, err := api.ChannelCanvasIDsContext(ctx, channelID)
 	if err != nil {
 		return fail(fallback(actionWrite, err))
 	}
-	if ch.Properties == nil || ch.Properties.Canvas.FileId == "" {
-		return fail(fmt.Sprintf("Slack says %s already has a canvas but names none, so pass it as --canvas", channelID))
+	var own []string
+	for _, canvasID := range ids {
+		file, _, _, err := api.GetFileInfoContext(ctx, canvasID, 0, 0)
+		if err != nil {
+			return fail(fallback(actionWrite, err))
+		}
+		if file.Title == title && file.User == id.BotUserID {
+			own = append(own, canvasID)
+		}
 	}
-	canvasID = ch.Properties.Canvas.FileId
-	if err := api.EditCanvasContext(ctx, slack.EditCanvasParams{CanvasID: canvasID, Changes: []slack.CanvasChange{{Operation: "replace", DocumentContent: page}}}); err != nil {
+	if len(own) == 0 {
+		canvasID, err := api.TabCanvasContext(ctx, channelID, title, page)
+		if err != nil {
+			return fail(fallback(actionWrite, err))
+		}
+		return ok(canvasResult{CanvasID: canvasID, URL: canvasURL(id, canvasID), Created: true, Replaced: replaced})
+	}
+	if err := api.EditCanvasContext(ctx, slack.EditCanvasParams{CanvasID: own[0], Changes: []slack.CanvasChange{{Operation: "replace", DocumentContent: page}}}); err != nil {
 		return fail(fallback(actionWrite, err))
 	}
-	return ok(canvasResult{CanvasID: canvasID, URL: canvasURL(id, canvasID)})
+	for _, extra := range own[1:] {
+		if err := api.DeleteCanvasContext(ctx, extra); err != nil {
+			return fail(fallback(actionWrite, err))
+		}
+	}
+	return ok(canvasResult{CanvasID: own[0], URL: canvasURL(id, own[0])})
 }
 
 func deleteFullCanvas(ctx context.Context, api slackAPI, id identity, canvasID, title string) error {
@@ -364,6 +373,56 @@ func (c *apiClient) TabCanvasContext(ctx context.Context, channelID, title strin
 		return "", slack.SlackErrorResponse{Err: answer.Error, Errors: answer.Errors, ResponseMetadata: answer.ResponseMetadata}
 	}
 	return answer.CanvasID, nil
+}
+
+// ChannelCanvasIDsContext reads conversations.info itself because slack-go drops a canvas tab's data.file_id, the only place a paid workspace names a channel's canvases.
+func (c *apiClient) ChannelCanvasIDsContext(ctx context.Context, channelID string) ([]string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpoint+"conversations.info?"+url.Values{"channel": {channelID}}.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	resp, err := c.http.Do(req) //nolint:gosec // G704: the request goes to the Slack API endpoint
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusTooManyRequests {
+		retry, _ := strconv.Atoi(resp.Header.Get("Retry-After"))
+		return nil, &slack.RateLimitedError{RetryAfter: time.Duration(retry) * time.Second}
+	}
+	var answer struct {
+		slack.SlackResponse
+		Channel struct {
+			Properties struct {
+				Canvas struct {
+					FileID string `json:"file_id"`
+				} `json:"canvas"`
+				Tabs []struct {
+					Type string `json:"type"`
+					Data struct {
+						FileID string `json:"file_id"`
+					} `json:"data"`
+				} `json:"tabs"`
+			} `json:"properties"`
+		} `json:"channel"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&answer); err != nil {
+		return nil, fmt.Errorf("conversations.info: %s: %w", resp.Status, err)
+	}
+	if !answer.Ok {
+		return nil, slack.SlackErrorResponse{Err: answer.Error, Errors: answer.Errors, ResponseMetadata: answer.ResponseMetadata}
+	}
+	ids := []string{}
+	if canvas := answer.Channel.Properties.Canvas.FileID; canvas != "" {
+		ids = append(ids, canvas)
+	}
+	for _, tab := range answer.Channel.Properties.Tabs {
+		if tab.Type == "canvas" && tab.Data.FileID != "" && !slices.Contains(ids, tab.Data.FileID) {
+			ids = append(ids, tab.Data.FileID)
+		}
+	}
+	return ids, nil
 }
 
 func driveCardsCmd(d cmd.Deps) *cobra.Command {

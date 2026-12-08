@@ -97,7 +97,6 @@ type fakeSlack struct {
 	matches   []slack.SearchMessage
 	clock     int64
 	canvases  map[string]fakeCanvas
-	boards    map[string]string
 	renamed   map[string]string
 	purposes  map[string]string
 	gone      []string
@@ -123,7 +122,6 @@ func newFakeSlack() *fakeSlack {
 		invites:   map[string][]string{},
 		topics:    map[string]string{},
 		canvases:  map[string]fakeCanvas{},
-		boards:    map[string]string{},
 		renamed:   map[string]string{},
 		purposes:  map[string]string{},
 		elsewhere: map[string]bool{},
@@ -293,9 +291,6 @@ func (f *fakeSlack) GetConversationInfoContext(_ context.Context, input *slack.G
 	ch := &slack.Channel{}
 	ch.ID = input.ChannelID
 	ch.Name = strings.ToLower(input.ChannelID)
-	if canvasID, found := f.boards[input.ChannelID]; found {
-		ch.Properties = &slack.Properties{Canvas: slack.Canvas{FileId: canvasID}}
-	}
 	if users, found := f.dms[input.ChannelID]; found {
 		ch.IsIM, ch.IsMpIM = len(users) == 1, len(users) > 1
 		if ch.IsIM {
@@ -818,19 +813,20 @@ func (f *fakeSlack) TabCanvasContext(_ context.Context, channelID, title string,
 	return id, nil
 }
 
-func (f *fakeSlack) CreateChannelCanvasContext(_ context.Context, channel string, page slack.DocumentContent, options ...slack.CreateChannelCanvasOption) (string, error) {
+func (f *fakeSlack) ChannelCanvasIDsContext(_ context.Context, channelID string) ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err := f.call("conversations.canvases.create"); err != nil {
-		return "", err
+	if err := f.call("conversations.info"); err != nil {
+		return nil, err
 	}
-	if _, found := f.boards[channel]; found {
-		return "", slack.SlackErrorResponse{Err: channelCanvasCode}
+	ids := []string{}
+	for id, canvas := range f.canvases {
+		if canvas.tab == channelID {
+			ids = append(ids, id)
+		}
 	}
-	id := fmt.Sprintf("FCANVAS%d", len(f.canvases)+1)
-	f.canvases[id] = fakeCanvas{channel, "", page.Markdown}
-	f.boards[channel] = id
-	return id, nil
+	slices.Sort(ids)
+	return ids, nil
 }
 
 func (f *fakeSlack) SetPurposeOfConversationContext(_ context.Context, channelID, purpose string) (*slack.Channel, error) {
@@ -885,11 +881,6 @@ func (f *fakeSlack) DeleteCanvasContext(_ context.Context, canvasID string) erro
 		return err
 	}
 	delete(f.canvases, canvasID)
-	for channel, id := range f.boards {
-		if id == canvasID {
-			delete(f.boards, channel)
-		}
-	}
 	f.gone = append(f.gone, canvasID)
 	return nil
 }
