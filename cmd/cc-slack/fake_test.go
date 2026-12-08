@@ -551,10 +551,16 @@ func (f *fakeSlack) deleted() []fakeEdit {
 	return append([]fakeEdit(nil), f.deletes...)
 }
 
-func (f *fakeSlack) RemoveReactionContext(_ context.Context, _ string, _ slack.ItemRef) error {
+func (f *fakeSlack) RemoveReactionContext(_ context.Context, name string, item slack.ItemRef) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.call("reactions.remove")
+	if err := f.call("reactions.remove"); err != nil {
+		return err
+	}
+	f.reactions = slices.DeleteFunc(f.reactions, func(r fakeEdit) bool {
+		return r.channelID == item.Channel && r.ts == item.Timestamp && r.text == name
+	})
+	return nil
 }
 
 func (f *fakeSlack) GetConversationRepliesContext(_ context.Context, params *slack.GetConversationRepliesParameters) ([]slack.Message, bool, string, error) {

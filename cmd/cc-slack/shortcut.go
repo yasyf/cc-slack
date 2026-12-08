@@ -168,12 +168,28 @@ func socketFrames(h *shortcutHandler, p *poller, r *replayCursor) func(ctx conte
 				return fmt.Errorf("decode shortcut %q: %w", clip(string(frame)), err)
 			}
 			return h.accept(ctx, id, payload, sourceSocket)
-		case tapEventType, reactionEventType:
-			seq, err := p.transport.pushed(ctx, id, push)
-			if err != nil {
-				return fmt.Errorf("%s %q: %w", push.EventType, clip(string(frame)), err)
+		case reactionEventType:
+			var reaction reactionPush
+			if err := json.Unmarshal(push.EventPayload, &reaction); err != nil {
+				return fmt.Errorf("decode reaction %q: %w", clip(string(frame)), err)
 			}
-			r.nudged(seq)
+			if err := p.transport.keep(ctx, id, reactionEvent(id, reaction)); err != nil {
+				return err
+			}
+			r.nudged(reaction.Seq)
+			return nil
+		case tapEventType:
+			var tap cardActionPush
+			if err := json.Unmarshal(push.EventPayload, &tap); err != nil {
+				return fmt.Errorf("decode tap %q: %w", clip(string(frame)), err)
+			}
+			if err := p.transport.keep(ctx, id, tapEvent(id, tap)); err != nil {
+				return err
+			}
+			r.nudged(tap.Seq)
+			if tap.User == id.UserID {
+				p.taps.run(context.WithoutCancel(ctx), tap.Channel+"/"+tap.MessageTS, func(ctx context.Context) { p.markTapped(ctx, id, tap) })
+			}
 			return nil
 		case cardActionEventType:
 			var action cardActionPush
