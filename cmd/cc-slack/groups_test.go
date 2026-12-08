@@ -285,3 +285,30 @@ func TestAPRCardRowNeedsAPR(t *testing.T) {
 		t.Fatal("a row answering as a PR card with no PR was accepted")
 	}
 }
+
+func TestCardDeleteTakesEveryPageTheCardWasSplitIntoAndNoOtherCard(t *testing.T) {
+	l := startDaemon(t)
+	loggedIn(t, l)
+	page := func(group string) postedCard {
+		card := groupCard(prRow(41))
+		card.Group = group
+		return postWaiting(t, l, card)
+	}
+	first, second, third, other := page("triage"), page("triage:2"), page("triage:3"), page("triage-b")
+	var res struct {
+		Deleted int `json:"deleted"`
+	}
+	if err := json.Unmarshal(l.do(opCardDelete, map[string]any{"waits": "triage", "url": first.url()}).Body, &res); err != nil || res.Deleted != 3 {
+		t.Fatalf("card-delete = %+v, %v; want its three pages deleted", res, err)
+	}
+	var gone []string
+	for _, d := range l.slack.deleted() {
+		gone = append(gone, d.ts)
+	}
+	if want := []string{first.ts, second.ts, third.ts}; !slices.Equal(slices.Sorted(slices.Values(gone)), slices.Sorted(slices.Values(want))) {
+		t.Fatalf("deleted %q, want the card's pages %q and never %s", gone, want, other.ts)
+	}
+	if again := l.do(opCardDelete, map[string]any{"waits": "triage", "url": first.url()}); again.OK {
+		t.Fatal("a deleted card was found again: cc-slack kept it after deleting it")
+	}
+}

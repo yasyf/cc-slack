@@ -215,4 +215,5 @@ The user answers on whichever surface is in front of them. Whichever
 answer lands first wins. The other surface shows it, and the session gets
 one `slack.action` capture either way. A board answer's capture names the
 board, and its `via` carries the board's URL. `cc-slack card-answer` is
-the verb cc-present runs for a board answer; a session never needs it.
+the verb cc-present runs for a board answer, and `cc-slack card-delete` the
+one it runs when a card leaves the board; a session never needs either.

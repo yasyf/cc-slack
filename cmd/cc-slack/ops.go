@@ -61,6 +61,7 @@ const (
 	opDMStatus      daemon.Op = "dm-status"
 	opOperatorChan  daemon.Op = "operator-channel"
 	opCardAnswer    daemon.Op = "card-answer"
+	opCardDelete    daemon.Op = "card-delete"
 	opCardReopen    daemon.Op = "card-reopen"
 	opDMRelay       daemon.Op = "dm-relay"
 	opRevoke        daemon.Op = "revoke"
@@ -365,6 +366,7 @@ func (a *app) register(s *daemon.Server) {
 	register(opDMStatus, a.handleDMStatus)
 	register(opOperatorChan, a.handleOperatorChannel)
 	register(opCardAnswer, a.handleCardAnswer)
+	register(opCardDelete, a.handleCardDelete)
 	register(opCardReopen, a.handleCardReopen)
 	register(opDMRelay, a.handleDMRelay)
 	register(opWithdrawPRCard, a.handleWithdrawPRCard)
@@ -3309,6 +3311,29 @@ func (a *app) dmStatusReply(hc daemon.HandlerCtx, subjectID string, id identity,
 		res["warning"] = strings.TrimSpace(res["warning"] + " " + refusal)
 	}
 	return res
+}
+
+func (a *app) handleCardDelete(hc daemon.HandlerCtx) daemon.Reply {
+	b, err := decodeBody(hc)
+	if err != nil {
+		return fail(err.Error())
+	}
+	if b.URL == "" || b.Waits == "" {
+		return fail("card-delete needs url, the card's Slack permalink, and waits, the id it was posted under")
+	}
+	ref, err := parsePermalink(b.URL)
+	if err != nil {
+		return fail(err.Error())
+	}
+	id, err := loadIdentity(hc.Ctx, hc.DB)
+	if err != nil {
+		return fail(err.Error())
+	}
+	deleted, err := a.cards.deleteCard(hc.Ctx, a.newAPI(id.Token), id.DMChannelID, ref.ts, b.Waits)
+	if err != nil {
+		return fail(err.Error())
+	}
+	return ok(map[string]int{"deleted": deleted})
 }
 
 func (a *app) handleCardAnswer(hc daemon.HandlerCtx) daemon.Reply {

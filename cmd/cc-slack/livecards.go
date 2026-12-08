@@ -1004,6 +1004,30 @@ func (l *liveCards) forget(t *liveThread, ts string) {
 	}
 }
 
+func (l *liveCards) deleteCard(ctx context.Context, api slackAPI, channel, ts, waits string) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	t, first := l.liveMessage(channel, ts)
+	if first == nil {
+		return 0, fmt.Errorf("no card cc-slack keeps at %s in your DM", ts)
+	}
+	gone := []string{first.TS}
+	for key, m := range t.Groups {
+		page, paged := strings.CutPrefix(key, waits+":")
+		if _, err := strconv.Atoi(page); paged && err == nil && m.TS != first.TS {
+			gone = append(gone, m.TS)
+		}
+	}
+	defer l.save([]string{threadKey(t.Channel, t.Thread)}, nil)
+	for _, page := range gone {
+		if _, _, err := api.DeleteMessageContext(ctx, channel, page); err != nil && !goneCardCodes[errorCode(err)] {
+			return 0, fmt.Errorf("delete card %s: %w", page, err)
+		}
+		l.forget(t, page)
+	}
+	return len(gone), nil
+}
+
 func (l *liveCards) dropReplaced(into *liveThread, replaces string, placed *liveMessage) []string {
 	var changed []string
 	if placed.TS != replaces {

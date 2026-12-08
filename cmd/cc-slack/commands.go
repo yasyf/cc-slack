@@ -1309,6 +1309,25 @@ func dmStatusCmd(d cmd.Deps) *cobra.Command {
 	return c
 }
 
+func cardDeleteCmd(d cmd.Deps) *cobra.Command {
+	var (
+		f           sessionFlags
+		waits, card string
+	)
+	c := &cobra.Command{
+		Use:   "card-delete",
+		Short: "Delete a card cc-slack posted in your DM, with every page it was split into, once the surface it mirrors, such as a cc-present board, drops it",
+		Args:  cobra.NoArgs,
+		RunE: func(c *cobra.Command, _ []string) error {
+			return runOp(c, d, f, opCardDelete, map[string]any{"waits": waits, "url": card})
+		},
+	}
+	f.bind(c)
+	c.Flags().StringVar(&waits, "waits", "", "the id the card was posted under; each page split off it, posted under <waits>:<n>, goes too")
+	c.Flags().StringVar(&card, "card", "", "the card's Slack permalink, its first page's for a split card")
+	return c
+}
+
 func cardAnswerCmd(d cmd.Deps) *cobra.Command {
 	var (
 		f                                          sessionFlags
