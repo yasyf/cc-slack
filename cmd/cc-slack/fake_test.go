@@ -413,12 +413,6 @@ func (f *fakeSlack) SetAssistantThreadsStatusContext(_ context.Context, params s
 	return nil
 }
 
-func (f *fakeSlack) SetAgentSessionStatusContext(_ context.Context, _, _, _ string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.call("agents.sessions.setStatus")
-}
-
 func (f *fakeSlack) StartStreamContext(_ context.Context, channelID string, options ...slack.MsgOption) (string, string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

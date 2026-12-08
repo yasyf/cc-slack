@@ -1352,7 +1352,7 @@ type voiceStatus struct {
 	Status    string `json:"status"`
 }
 
-// serveStatus sets the working status under his thread, where a status update belongs rather than a whole message ("these kind of status iupdates should just be in the spinner/loader slack agent thing"); an empty status clears it. His DM takes the loader line with its words; a channel thread takes the agent session's processing status.
+// serveStatus sets the working status under his thread, where a status update belongs rather than a whole message ("these kind of status iupdates should just be in the spinner/loader slack agent thing"); an empty status clears it. Every thread, in his DM or a channel, takes the loader line with its words.
 func (v *voiceSender) serveStatus(w http.ResponseWriter, r *http.Request) {
 	var s voiceStatus
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, voiceBodyBytes)).Decode(&s); err != nil || s.ChannelID == "" || !slackTSPattern.MatchString(s.ThreadTS) {
@@ -1371,16 +1371,8 @@ func (v *voiceSender) serveStatus(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), voicePostLimit)
 	defer cancel()
 	api := v.app.newAPI(id.Token)
-	if s.ChannelID == id.dm() {
-		if failed := setWorkingLine(ctx, api, id, s.ChannelID, s.ThreadTS, s.Status, nil); failed != "" {
-			http.Error(w, "Slack drew no loader: "+failed, http.StatusUnprocessableEntity)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	if err := agentSessionStatus(ctx, api, s.ChannelID, s.ThreadTS, s.Status); err != nil {
-		http.Error(w, "Slack drew no working status: "+err.Error(), http.StatusUnprocessableEntity)
+	if failed := setWorkingLine(ctx, api, id, s.ChannelID, s.ThreadTS, s.Status, nil); failed != "" {
+		http.Error(w, "Slack drew no loader: "+failed, http.StatusUnprocessableEntity)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
