@@ -307,7 +307,7 @@ func TestATapOnACopyThisDaemonDidNotPostRedrawsThatCopyAnswered(t *testing.T) {
 
 func TestARowShowsItsPickBeforeTheBoardAnswers(t *testing.T) {
 	failingPresent(t, "the board is slow and then says no")
-	l := startDaemon(t)
+	l := startDaemon(t, noBoardRetries)
 	loggedIn(t, l)
 	row := prRow(41)
 	c := postWaiting(t, l, groupCard(row))

@@ -57,6 +57,7 @@ type poller struct {
 	newAPI        func(token string) slackAPI
 	alive         func(pid int) bool
 	now           func() time.Time
+	boardRetries  []time.Duration
 	cache         *readCache
 	owed          *owedReplies
 	holds         *deliveryHolds
