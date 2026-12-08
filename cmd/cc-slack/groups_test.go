@@ -164,19 +164,45 @@ func TestRowTapDecidesOnTheBoardInsteadOfSteeringTheSession(t *testing.T) {
 	}
 }
 
+func noBoardRetries(a *app) { a.poller.boardRetries = nil }
+
 func TestRowTapTheBoardRefusesShowsWhyAndLeavesTheRowOpen(t *testing.T) {
 	failingPresent(t, `verdict head "abc1234" is not the row's head "def5678"`)
-	l := startDaemon(t)
+	l := startDaemon(t, noBoardRetries)
 	loggedIn(t, l)
 	row := prRow(41)
 	c := postWaiting(t, l, groupCard(row))
 	l.tap(c.id, rowTap(c, row, 0, 510))
 	if edits := editsOf(l.slack.edited(), c.ts); len(edits) == 0 || !strings.Contains(edits[len(edits)-1], "did not reach the board") ||
-		!strings.Contains(edits[len(edits)-1], "is not the row's head") {
-		t.Fatalf("card edits %v, want the refusal shown on the row", edits)
+		!strings.Contains(edits[len(edits)-1], "is not the row's head") || !strings.Contains(edits[len(edits)-1], cardRowAction+"0:"+row.ID) {
+		t.Fatalf("card edits %v, want the refusal shown above the row's buttons, still tappable", edits)
 	}
 	if _, done := l.app.cards.answer(c.id.DMChannelID, c.thread, row.ID); done {
 		t.Fatal("a row the board refused reads as answered")
+	}
+}
+
+func TestRowTapRetriesTheBoardUntilItTakesTheVerdict(t *testing.T) {
+	bin := t.TempDir()
+	calls, failed := filepath.Join(bin, "calls"), filepath.Join(bin, "failed")
+	body := "#!/bin/sh\nif [ ! -e '" + failed + "' ]; then touch '" + failed + "'; cat > /dev/null; echo 'no cc-present artifact for session' >&2; exit 1; fi\n{ echo \"$*\"; cat; echo; } >> '" + calls + "'\n"
+	if err := os.WriteFile(filepath.Join(bin, presentBinary), []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	l := startDaemon(t, func(a *app) { a.poller.boardRetries = []time.Duration{time.Millisecond} })
+	loggedIn(t, l)
+	row := prRow(41)
+	c := postWaiting(t, l, groupCard(row))
+	l.tap(c.id, rowTap(c, row, 0, 530))
+	if got := presentCalls(t, calls); !strings.Contains(got, "slack-sync decided") || !strings.Contains(got, `"row":"pg:41:abc1234"`) {
+		t.Fatalf("cc-present calls %q, want the retry to carry the tap to the board", got)
+	}
+	if _, done := l.app.cards.answer(c.id.DMChannelID, c.thread, row.ID); !done {
+		t.Fatal("a tap the board took on its retry reads as unanswered")
+	}
+	if edits := editsOf(l.slack.edited(), c.ts); len(edits) == 0 || strings.Contains(edits[len(edits)-1], "did not reach the board") || !strings.Contains(edits[len(edits)-1], "✓ *Approve* · answered") {
+		t.Fatalf("card edits %v, want the row answered with no warning", edits)
 	}
 }
 

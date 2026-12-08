@@ -1077,16 +1077,32 @@ func (p *poller) tapRow(ctx context.Context, id identity, a cardActionPush, k as
 	if err := p.tapDrawn(a.ref(), at, p.drawTap(ctx, id, a.ref(), cardRowBlock+k.ID, "✓ *"+mrkdwnEscapes.Replace(k.Label)+"* · answered "+clock(at, p.now()), true)); err != nil {
 		p.log.Printf("row %s on %s: %q taken, but the card still shows its buttons: %v", k.ID, a.MessageTS, k.Label, err)
 	}
-	if err := p.decideOnBoard(ctx, db, watches, boardDecision{Row: k.ID, Label: k.Label, At: at, Permalink: permalink}); err != nil {
-		p.cards.release(a.Channel, a.ThreadTS, k.ID)
-		p.log.Printf("row %s on %s: %q did not reach the board: %v", k.ID, a.MessageTS, k.Label, err)
-		if _, err := p.cards.redraw(ctx, p.newAPI(id.Token), a.Channel, a.ThreadTS, a.MessageTS, p.now()); err != nil {
-			p.log.Printf("row %s: the card still shows %q: %v", k.ID, k.Label, err)
+	decision := boardDecision{Row: k.ID, Label: k.Label, At: at, Permalink: permalink}
+	err = p.decideOnBoard(ctx, db, watches, decision)
+	for _, wait := range p.boardRetries {
+		if err == nil {
+			return nil
 		}
-		return p.confirmTap(ctx, id, a.ref(), cardRowBlock+k.ID,
-			"⚠️ *"+mrkdwnEscapes.Replace(k.Label)+"* did not reach the board: "+mrkdwnEscapes.Replace(clipRunes(err.Error(), cardMaxDetailLen)))
+		p.log.Printf("row %s on %s: %q not on the board yet, trying again in %s: %v", k.ID, a.MessageTS, k.Label, wait, err)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(wait):
+		}
+		err = p.decideOnBoard(ctx, db, watches, decision)
 	}
-	return nil
+	if err == nil {
+		return nil
+	}
+	p.cards.release(a.Channel, a.ThreadTS, k.ID)
+	p.log.Printf("row %s on %s: %q did not reach the board: %v", k.ID, a.MessageTS, k.Label, err)
+	if _, err := p.cards.redraw(ctx, p.newAPI(id.Token), a.Channel, a.ThreadTS, a.MessageTS, p.now()); err != nil {
+		p.log.Printf("row %s: the card still shows %q: %v", k.ID, k.Label, err)
+	}
+	return p.editTapped(ctx, id, a.ref(), func(text string, blocks []slack.Block) (string, []slack.Block) {
+		return text, warnedBlocks(blocks, cardRowBlock+k.ID,
+			"⚠️ *"+mrkdwnEscapes.Replace(k.Label)+"* did not reach the board, so tap it again: "+mrkdwnEscapes.Replace(clipRunes(err.Error(), cardMaxDetailLen)))
+	})
 }
 
 func (p *poller) tapPRRow(ctx context.Context, id identity, a cardActionPush, k askTap, pr refID, at time.Time) error {
@@ -1905,6 +1921,17 @@ func (p *poller) markAsk(ctx context.Context, id identity, a cardActionPush, k a
 
 func (p *poller) confirmTap(ctx context.Context, id identity, r cardRef, blockID, line string) error {
 	p.cards.forgetDrawn(r.channel, r.ts)
+	return p.editTapped(ctx, id, r, func(text string, blocks []slack.Block) (string, []slack.Block) {
+		if blockID == cardActionsBlock {
+			if title, settled := settledMessage(blocks, line); settled != nil {
+				return title, settled
+			}
+		}
+		return text, tappedBlocks(blocks, blockID, line)
+	})
+}
+
+func (p *poller) editTapped(ctx context.Context, id identity, r cardRef, edit func(text string, blocks []slack.Block) (string, []slack.Block)) error {
 	api := p.newAPI(id.Token)
 	msgs, _, _, err := api.GetConversationRepliesContext(ctx, &slack.GetConversationRepliesParameters{
 		ChannelID: r.channel, Timestamp: r.thread, Oldest: r.ts, Latest: r.ts, Inclusive: true,
@@ -1916,12 +1943,7 @@ func (p *poller) confirmTap(ctx context.Context, id identity, r cardRef, blockID
 		if m.Timestamp != r.ts {
 			continue
 		}
-		text, blocks := m.Text, tappedBlocks(m.Blocks.BlockSet, blockID, line)
-		if blockID == cardActionsBlock {
-			if title, settled := settledMessage(m.Blocks.BlockSet, line); settled != nil {
-				text, blocks = title, settled
-			}
-		}
+		text, blocks := edit(m.Text, m.Blocks.BlockSet)
 		if blocks == nil {
 			return nil
 		}
@@ -1955,6 +1977,25 @@ func outcomeLine(blocks []slack.Block) string {
 		return ""
 	}
 	return strings.Join(blockTexts(slack.Blocks{BlockSet: blocks[at : at+1]}), "")
+}
+
+func warnedBlocks(blocks []slack.Block, blockID, line string) []slack.Block {
+	out := make([]slack.Block, 0, len(blocks)+1)
+	warned := false
+	for _, b := range blocks {
+		switch b.ID() {
+		case cardTappedBlock + blockID:
+			continue
+		case blockID:
+			out = append(out, mrkdwn(cardTappedBlock+blockID, line))
+			warned = true
+		}
+		out = append(out, b)
+	}
+	if !warned {
+		return nil
+	}
+	return out
 }
 
 func tappedBlocks(blocks []slack.Block, blockID, line string) []slack.Block {
