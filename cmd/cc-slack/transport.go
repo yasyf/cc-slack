@@ -323,6 +323,7 @@ type transportRequest struct {
 	Remove    bool              `json:"remove"`
 	Name      string            `json:"name"`
 	Users     []string          `json:"users"`
+	Private   bool              `json:"private"`
 }
 
 type transportReply struct {
@@ -330,6 +331,7 @@ type transportReply struct {
 	Error     string          `json:"error,omitempty"`
 	Channel   string          `json:"channel,omitempty"`
 	Name      string          `json:"name,omitempty"`
+	Private   bool            `json:"private,omitempty"`
 	TS        string          `json:"ts,omitempty"`
 	ThreadTS  string          `json:"thread_ts,omitempty"`
 	Permalink string          `json:"permalink,omitempty"`
@@ -473,11 +475,11 @@ func (a *app) transportChannelCreate(ctx context.Context, api slackAPI, id ident
 	if req.Name == "" {
 		return transportReply{}, errors.New("channel-create needs name")
 	}
-	target := transportReply{Name: req.Name, DryRun: req.DryRun}
+	target := transportReply{Name: req.Name, Private: req.Private, DryRun: req.DryRun}
 	if req.DryRun {
 		return target, nil
 	}
-	channelID, err := ensureChannel(ctx, api, id, req.Name)
+	channelID, err := ensureChannel(ctx, api, id, req.Name, req.Private)
 	if err != nil {
 		return transportReply{}, err
 	}
@@ -490,8 +492,8 @@ func (a *app) transportChannelCreate(ctx context.Context, api slackAPI, id ident
 	return target, nil
 }
 
-func ensureChannel(ctx context.Context, api slackAPI, id identity, name string) (string, error) {
-	channelID, err := createChannel(ctx, api, id, write{text: name})
+func ensureChannel(ctx context.Context, api slackAPI, id identity, name string, private bool) (string, error) {
+	channelID, err := createChannel(ctx, api, id, write{text: name, private: private})
 	if err == nil || errorCode(err) != "name_taken" {
 		return channelID, err
 	}

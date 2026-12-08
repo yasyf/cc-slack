@@ -1329,7 +1329,7 @@ func (a *app) handleChannel(action string, call channelCall) daemon.HandlerFunc 
 }
 
 func createChannel(ctx context.Context, api slackAPI, _ identity, w write) (string, error) {
-	ch, err := api.CreateConversationContext(ctx, slack.CreateConversationParams{ChannelName: w.text})
+	ch, err := api.CreateConversationContext(ctx, slack.CreateConversationParams{ChannelName: w.text, IsPrivate: w.private})
 	if err != nil {
 		return "", err
 	}

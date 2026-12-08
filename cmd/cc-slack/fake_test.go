@@ -87,6 +87,7 @@ type fakeSlack struct {
 	sequence  []string
 	joined    []string
 	created   []string
+	private   []string
 	archived  []string
 	invites   map[string][]string
 	topics    map[string]string
@@ -759,15 +760,15 @@ func (f *fakeSlack) CreateConversationContext(_ context.Context, params slack.Cr
 	if err := f.call("conversations.create"); err != nil {
 		return nil, err
 	}
-	if params.IsPrivate {
-		return nil, fmt.Errorf("conversations.create made %q private", params.ChannelName)
-	}
 	if slices.ContainsFunc(f.listed, func(c slack.Channel) bool { return c.Name == params.ChannelName }) {
 		return nil, slack.SlackErrorResponse{Err: "name_taken"}
 	}
 	f.created = append(f.created, params.ChannelName)
+	if params.IsPrivate {
+		f.private = append(f.private, params.ChannelName)
+	}
 	ch := &slack.Channel{}
-	ch.ID, ch.Name = fmt.Sprintf("CNEW%d", len(f.created)), params.ChannelName
+	ch.ID, ch.Name, ch.IsPrivate = fmt.Sprintf("CNEW%d", len(f.created)), params.ChannelName, params.IsPrivate
 	f.listed = append(f.listed, *ch)
 	return ch, nil
 }
@@ -915,6 +916,12 @@ func (f *fakeSlack) channelChanges() ([]string, []string, map[string][]string, m
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.created), slices.Clone(f.archived), maps.Clone(f.invites), maps.Clone(f.topics)
+}
+
+func (f *fakeSlack) createdPrivate() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.private)
 }
 
 func (f *fakeSlack) completed() [][]slack.FileSummary {

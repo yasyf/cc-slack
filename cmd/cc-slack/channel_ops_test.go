@@ -40,8 +40,8 @@ func TestChannelChangesRunUnderTheirOwnTicket(t *testing.T) {
 	l.post(opChannelArchive, map[string]any{"url": made.Permalink})
 
 	created, archived, invites, topics := l.slack.channelChanges()
-	if !slices.Equal(created, []string{"incident-2026-10-03"}) || !slices.Equal(archived, []string{made.ChannelID}) {
-		t.Fatalf("created %v, archived %v, want one channel created once and archived", created, archived)
+	if !slices.Equal(created, []string{"incident-2026-10-03"}) || len(l.slack.createdPrivate()) != 0 || !slices.Equal(archived, []string{made.ChannelID}) {
+		t.Fatalf("created %v (private %v), archived %v, want one public channel created once and archived", created, l.slack.createdPrivate(), archived)
 	}
 	if invited.ChannelID != made.ChannelID || !slices.Equal(invites[made.ChannelID], []string{"U0FIRST", "U0SECOND"}) || topics[made.ChannelID] != topic {
 		t.Fatalf("invites %v, topics %v, want both people invited and the topic set", invites, topics)

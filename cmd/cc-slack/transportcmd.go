@@ -50,6 +50,7 @@ func transportChannelCreateCmd() *cobra.Command {
 	f := c.Flags()
 	f.StringVar(&req.Name, "name", "", "name of the channel to create")
 	f.StringArrayVar(&req.Users, "user", nil, "Slack user id to invite (repeatable)")
+	f.BoolVar(&req.Private, "private", false, "create a private channel")
 	f.BoolVar(&req.DryRun, "dry-run", false, "write nothing; print what would be sent")
 	return c
 }

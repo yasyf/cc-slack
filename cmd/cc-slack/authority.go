@@ -54,6 +54,7 @@ type write struct {
 	threadTS  string
 	text      string
 	users     []string
+	private   bool
 }
 
 type hookTicket struct {
