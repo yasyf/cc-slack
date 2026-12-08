@@ -196,29 +196,33 @@ func socketFrames(h *shortcutHandler, p *poller, r *replayCursor) func(ctx conte
 			if err := json.Unmarshal(push.EventPayload, &action); err != nil {
 				return fmt.Errorf("decode card action %q: %w", clip(string(frame)), err)
 			}
-			if err := p.transport.keep(ctx, id, tapEvent(id, action)); err != nil {
-				return err
-			}
-			card := action.Channel + "/" + action.MessageTS
-			press := card + "/" + action.ActionID + "/" + action.Value
-			if !p.startApplying(press) {
-				p.log.Printf("card action %s on %s: dropped: a tap on the card is still applying", action.ActionID, action.MessageTS)
-				r.nudged(action.Seq)
-				return nil
-			}
-			p.taps.run(context.WithoutCancel(ctx), card, func(ctx context.Context) {
-				defer p.doneApplying(press)
-				if err := p.cardAction(ctx, id, action); err != nil {
-					p.log.Printf("card action %s on %s: %v", action.ActionID, action.MessageTS, err)
-					return
-				}
-				r.nudged(action.Seq)
-			})
-			return nil
+			return p.pressed(ctx, id, r, action)
 		}
 		h.log.Printf("socket frame: ignoring event_type %q", push.EventType)
 		return nil
 	}
+}
+
+func (p *poller) pressed(ctx context.Context, id identity, r *replayCursor, action cardActionPush) error {
+	if err := p.transport.keep(ctx, id, tapEvent(id, action)); err != nil {
+		return err
+	}
+	card := action.Channel + "/" + action.MessageTS
+	press := card + "/" + action.ActionID + "/" + action.Value
+	if !p.startApplying(press) {
+		p.log.Printf("card action %s on %s: dropped: a tap on the card is still applying", action.ActionID, action.MessageTS)
+		r.nudged(action.Seq)
+		return nil
+	}
+	p.taps.run(context.WithoutCancel(ctx), card, func(ctx context.Context) {
+		defer p.doneApplying(press)
+		if err := p.cardAction(ctx, id, action); err != nil {
+			p.log.Printf("card action %s on %s: %v", action.ActionID, action.MessageTS, err)
+			return
+		}
+		r.nudged(action.Seq)
+	})
+	return nil
 }
 
 func (h *shortcutHandler) accept(ctx context.Context, id identity, p shortcutPayload, source string) error {

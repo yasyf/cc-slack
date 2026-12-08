@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -83,9 +84,10 @@ type transport struct {
 	now func() time.Time
 	log *log.Logger
 
-	mu   sync.Mutex
-	wake chan struct{}
-	drop context.CancelFunc
+	mu    sync.Mutex
+	wake  chan struct{}
+	drop  context.CancelFunc
+	spoke map[string]bool
 }
 
 func transportPath() string { return filepath.Join(appPaths().StateDir(), "transport.db") }
@@ -100,10 +102,44 @@ func openTransport(ctx context.Context, path string) (*transport, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open transport %s: %w", path, err)
 	}
-	return &transport{st: st, now: time.Now, log: log.New(os.Stderr, "["+binaryName+" transport] ", log.LstdFlags)}, nil
+	rows, err := st.DB().QueryContext(ctx, `SELECT DISTINCT channel_id FROM transport_keys`)
+	if err != nil {
+		return nil, fmt.Errorf("transport: read the channels it posted in: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	spoke := map[string]bool{}
+	for rows.Next() {
+		var channelID string
+		if err := rows.Scan(&channelID); err != nil {
+			return nil, err
+		}
+		spoke[channelID] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return &transport{st: st, now: time.Now, log: log.New(os.Stderr, "["+binaryName+" transport] ", log.LstdFlags), spoke: spoke}, nil
 }
 
 func (t *transport) Close() error { return t.st.Close() }
+
+func (t *transport) hears(id identity, channelID string) bool {
+	if !id.Config.Transport.Subscriber {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.spoke[channelID]
+}
+
+func (t *transport) heard(id identity) []string {
+	if !id.Config.Transport.Subscriber {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return slices.Sorted(maps.Keys(t.spoke))
+}
 
 func (t *transport) keep(ctx context.Context, id identity, e transportEvent) error {
 	if !id.Config.Transport.Subscriber || e.Kind != "message" && e.User != id.UserID {
@@ -543,6 +579,9 @@ func (a *app) transportPost(ctx context.Context, api slackAPI, id identity, chan
 		if _, err := db.ExecContext(ctx, `INSERT OR IGNORE INTO transport_keys(key, channel_id, ts, thread_ts) VALUES (?, ?, ?, ?)`, req.Key, ch, ts, target.ThreadTS); err != nil {
 			return target, fmt.Errorf("posted %s but did not keep its key, so a resend with %q posts again: %w", target.Permalink, req.Key, err)
 		}
+		a.transport.mu.Lock()
+		a.transport.spoke[ch] = true
+		a.transport.mu.Unlock()
 	}
 	return target, nil
 }

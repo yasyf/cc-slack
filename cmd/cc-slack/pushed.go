@@ -30,7 +30,7 @@ func (p *poller) takeAllPushed(ctx context.Context, db *sql.DB, api slackAPI, id
 	for _, pm := range pushed {
 		i := slices.IndexFunc(groups, func(g cursorGroup) bool { return g.key == pm.key })
 		at := id.at(pm.key.channelID)
-		if i < 0 || pm.key.channelID != at.DMChannelID || !at.fromOperator(pm.m) {
+		if i < 0 || pm.key.channelID != at.DMChannelID && !p.transport.hears(at, pm.key.channelID) || !at.fromOperator(pm.m) {
 			continue
 		}
 		if err := p.take(ctx, db, api, at, groups[i], pm.m); err != nil {

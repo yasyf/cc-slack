@@ -49,8 +49,11 @@ func TestALookWithNoWorkMarksItDoneAndTakesTheLineAwayWithNoSteps(t *testing.T) 
 	loginAs(t, l, "yasyf")
 	l.do(opPickup, map[string]string{"channel_id": testChannel, "ts": "1.1"})
 	l.do(opPickup, map[string]any{"channel_id": testChannel, "ts": "1.1", "done": true})
-	if got := l.slack.reactedTo("1.1"); !slices.Equal(got, []string{workingReaction, doneReaction}) {
-		t.Fatalf("reactions added = %v, want %s then %s", got, workingReaction, doneReaction)
+	if got := l.slack.reactedTo("1.1"); !slices.Equal(got, []string{doneReaction}) {
+		t.Fatalf("reactions left = %v, want %s alone", got, doneReaction)
+	}
+	if n := l.slack.callCount("reactions.add"); n != 2 {
+		t.Fatalf("reactions.add calls = %d, want %s then %s", n, workingReaction, doneReaction)
 	}
 	if n := l.slack.callCount("reactions.remove"); n != 4 {
 		t.Fatalf("reactions.remove calls = %d, want eyes off at pickup, then eyes, %s and %s off when done", n, workingReaction, inFlightReaction)

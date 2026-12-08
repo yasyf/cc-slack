@@ -205,6 +205,63 @@ func TestTransportKeepsATeammatesMessageButNoneOfTheirTapsOrReactionsAndNothingW
 	}
 }
 
+func TestTransportHearsHisRepliesAndMessagesInEveryChannelItPostedInAcrossARestart(t *testing.T) {
+	t.Parallel()
+	f := transportFixture(t, true)
+	path := filepath.Join(t.TempDir(), "transport.db")
+	reopen := func() {
+		if err := f.app.transport.Close(); err != nil {
+			t.Fatal(err)
+		}
+		tr, err := openTransport(f.ctx, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tr.Close() })
+		f.app.transport, f.poller.transport = tr, tr
+	}
+	reopen()
+	var sent transportReply
+	dialTransport(t, f, transportRequest{Op: "send", Channel: "C0LANE", Text: "Prior art is read", Key: "post-1"}).read(t, &sent)
+	if !sent.OK {
+		t.Fatalf("send answered %+v", sent)
+	}
+	reopen()
+
+	reply := "Other products not using something doesn't disqualify it. Are we looking at newer consensus protocols than raft?"
+	f.slack.add("C0LANE", slack.Message{Msg: slack.Msg{BotID: "B0BOT", Timestamp: "1800000010.000100", Text: "Prior art is read"}})
+	f.slack.add("C0LANE", slack.Message{Msg: slack.Msg{User: testUser, Timestamp: "1800000010.000200", ThreadTimestamp: "1800000010.000100", Text: reply}})
+	f.slack.add("C0LANE", slack.Message{Msg: slack.Msg{User: testUser, Timestamp: "1800000011.000100", Text: "what about consensus?"}})
+	f.slack.fail(methodReplies, &slack.RateLimitedError{RetryAfter: 30 * time.Second})
+	for _, name := range []string{"message_own_channel_reply.json", "message_channel.json", "message_own_other_channel.json"} {
+		pushFixture(t, f, name)
+	}
+	f.tick()
+
+	want := []transportEvent{
+		{ID: "message:C0LANE/1800000010.000200", Kind: "message", User: testUser, Channel: "C0LANE", TS: "1800000010.000200", ThreadTS: "1800000010.000100", Text: reply},
+		{ID: "message:C0LANE/1800000011.000100", Kind: "message", User: testUser, Channel: "C0LANE", TS: "1800000011.000100", Text: "what about consensus?"},
+	}
+	c := subscribed(t, f)
+	if err := c.conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	for i, w := range want {
+		var got transportEvent
+		c.read(t, &got)
+		w.Link = f.id.permalink(w.Channel, w.TS, w.ThreadTS)
+		if got != w {
+			t.Fatalf("event %d = %+v, want %+v", i, got, w)
+		}
+	}
+	if rows, bodies, err := f.app.transport.unacked(f.ctx, 0); err != nil || len(rows) != len(want) {
+		t.Fatalf("kept %v (%v), want only his two messages in the channel the transport posted in", bodies, err)
+	}
+	if owed, err := f.app.owed.list(f.ctx); err != nil || len(owed) != 0 {
+		t.Fatalf("owed replies %+v (%v), want none: the subscriber answers in its own channels", owed, err)
+	}
+}
+
 const transportButtons = `{"type":"actions","block_id":"dec-7","elements":[{"type":"button","action_id":"lane:answer:dec-7:1","text":{"type":"plain_text","text":"Merge"},"value":"Merge"}]}`
 
 func TestTransportDryRunReturnsTheFinalBlocksSenderAndTargetAndPostsNothing(t *testing.T) {
