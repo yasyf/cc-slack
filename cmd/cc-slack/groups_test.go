@@ -309,7 +309,7 @@ func TestCardDeleteTakesEveryPageTheCardWasSplitIntoAndNoOtherCard(t *testing.T)
 	if want := []string{first.ts, second.ts, third.ts}; !slices.Equal(slices.Sorted(slices.Values(gone)), slices.Sorted(slices.Values(want))) {
 		t.Fatalf("deleted %q, want the card's pages %q and never %s", gone, want, other.ts)
 	}
-	if again := l.do(opCardDelete, map[string]any{"waits": "triage", "url": first.url()}); again.OK {
+	if _, err := invoke(l.ctx, l.deps, testSession, "/any/cwd", opCardDelete, mustJSON(map[string]any{"waits": "triage", "url": first.url()})); err == nil {
 		t.Fatal("a deleted card was found again: cc-slack kept it after deleting it")
 	}
 }
