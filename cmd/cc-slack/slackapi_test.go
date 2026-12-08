@@ -119,30 +119,17 @@ func TestRawMessageFollowsSlacksCursorToTheMessage(t *testing.T) {
 	}
 }
 
-func TestAgentSessionStatusReachesSlackThroughTheCachedClient(t *testing.T) {
-	type call struct {
-		method string
-		path   string
-		auth   string
-		form   url.Values
-	}
+func TestTransportStatusDrawsTheWordedLoaderOutsideTheDM(t *testing.T) {
 	var (
 		mu  sync.Mutex
-		got []call
+		got []url.Values
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if err := r.ParseForm(); err != nil {
-			t.Errorf("parse form: %v", err)
-			w.WriteHeader(http.StatusBadRequest)
-			return
+		if err := r.ParseForm(); err != nil || r.URL.Path != "/assistant.threads.setStatus" {
+			t.Errorf("request %s: form error %v, want /assistant.threads.setStatus", r.URL.Path, err)
 		}
 		mu.Lock()
-		got = append(got, call{
-			method: r.Method,
-			path:   r.URL.Path,
-			auth:   r.Header.Get("Authorization"),
-			form:   r.PostForm,
-		})
+		got = append(got, r.PostForm)
 		mu.Unlock()
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
@@ -151,28 +138,23 @@ func TestAgentSessionStatusReachesSlackThroughTheCachedClient(t *testing.T) {
 	api := openTestCache(t).expiring(func(token string) slackAPI {
 		return newSlackClient(token, srv.URL+"/", srv.Client())
 	})("xoxb-test")
+	owner := identity{DMChannelID: "D0OWNER01"}
 
 	for _, status := range []string{"Working out a reply", ""} {
-		if err := agentSessionStatus(context.Background(), api, testChannel, testThread, status); err != nil {
-			t.Fatalf("agentSessionStatus(%q) = %v", status, err)
+		if err := transportStatus(context.Background(), api, owner, testChannel, transportRequest{ThreadTS: testThread, Status: status}); err != nil {
+			t.Fatalf("transportStatus(%q) = %v", status, err)
 		}
-	}
-	if err := transportStatus(context.Background(), api, identity{DMChannelID: "D0OWNER01"}, testChannel, transportRequest{ThreadTS: testThread, Status: "Working out a reply"}); err != nil {
-		t.Fatalf("transportStatus = %v", err)
 	}
 
 	mu.Lock()
 	defer mu.Unlock()
-	wantStatus := []string{"processing", "active", "processing"}
-	if len(got) != len(wantStatus) {
-		t.Fatalf("calls = %d, want %d", len(got), len(wantStatus))
+	want := []string{"Working out a reply", ""}
+	if len(got) != len(want) {
+		t.Fatalf("calls = %d, want %d", len(got), len(want))
 	}
-	for i, c := range got {
-		if c.method != http.MethodPost || c.path != "/agents.sessions.setStatus" || c.auth != "Bearer xoxb-test" {
-			t.Fatalf("call %d = %s %s auth=%q, want POST /agents.sessions.setStatus with bearer token", i, c.method, c.path, c.auth)
-		}
-		if c.form.Get("channel_id") != testChannel || c.form.Get("thread_ts") != testThread || c.form.Get("status") != wantStatus[i] {
-			t.Fatalf("call %d form = %v, want channel_id=%s thread_ts=%s status=%s", i, c.form, testChannel, testThread, wantStatus[i])
+	for i, form := range got {
+		if form.Get("channel_id") != testChannel || form.Get("thread_ts") != testThread || form.Get("status") != want[i] {
+			t.Fatalf("call %d form = %v, want channel_id=%s thread_ts=%s status=%q", i, form, testChannel, testThread, want[i])
 		}
 	}
 }
