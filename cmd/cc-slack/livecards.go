@@ -1011,21 +1011,28 @@ func (l *liveCards) deleteCard(ctx context.Context, api slackAPI, channel, ts, w
 	if first == nil {
 		return 0, fmt.Errorf("no card cc-slack keeps at %s in your DM", ts)
 	}
-	gone := []string{first.TS}
-	for key, m := range t.Groups {
-		page, paged := strings.CutPrefix(key, waits+":")
-		if _, err := strconv.Atoi(page); paged && err == nil && m.TS != first.TS {
-			gone = append(gone, m.TS)
+	pages := map[*liveThread][]string{t: {first.TS}}
+	for _, other := range l.threads {
+		for key, m := range other.Groups {
+			page, paged := strings.CutPrefix(key, waits+":")
+			if _, err := strconv.Atoi(page); other.Channel == channel && paged && err == nil {
+				pages[other] = append(pages[other], m.TS)
+			}
 		}
 	}
-	defer l.save([]string{threadKey(t.Channel, t.Thread)}, nil)
-	for _, page := range gone {
-		if _, _, err := api.DeleteMessageContext(ctx, channel, page); err != nil && !goneCardCodes[errorCode(err)] {
-			return 0, fmt.Errorf("delete card %s: %w", page, err)
+	keys, deleted := make([]string, 0, len(pages)), 0
+	defer func() { l.save(keys, nil) }()
+	for thread, posts := range pages {
+		keys = append(keys, threadKey(thread.Channel, thread.Thread))
+		for _, post := range posts {
+			if _, _, err := api.DeleteMessageContext(ctx, channel, post); err != nil && !goneCardCodes[errorCode(err)] {
+				return deleted, fmt.Errorf("delete card %s: %w", post, err)
+			}
+			l.forget(thread, post)
+			deleted++
 		}
-		l.forget(t, page)
 	}
-	return len(gone), nil
+	return deleted, nil
 }
 
 func (l *liveCards) dropReplaced(into *liveThread, replaces string, placed *liveMessage) []string {
