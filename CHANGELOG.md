@@ -6,6 +6,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `cc-slack card-delete --waits <id> --card <permalink>` deletes a card cc-slack posted in your DM, with every page it was split into (each posted under `<id>:<n>`, such as a triage card's "2 of 3" and "3 of 3"), and forgets them. cc-present runs it when a card leaves the board, so the DM no longer keeps cards the board dropped. Like `card-answer`, it acts only on cards cc-slack posted and still tracks, so it needs no permission-hook ticket; a page already deleted by hand counts as deleted.
+
 ### Fixed
 
 - A row tap the board does not take keeps its buttons. cc-slack tries `cc-present slack-sync decided` again after 1, 4 and 15 seconds, with the row showing the pick meanwhile. If the board still refuses, the row shows why above its Approve and Reject buttons, so the human can tap it again. The refusal used to replace the buttons, which left a row with no verdict on the board and no way to answer it in Slack.
