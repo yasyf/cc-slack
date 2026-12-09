@@ -85,7 +85,7 @@ func TestGrantCacheCachesByStoreAndInvalidatesOnChange(t *testing.T) {
 	if calls.Load() != 2 {
 		t.Fatalf("ccn calls = %d, want 2 (grant + revoke)", calls.Load())
 	}
-	var ids []string
+	ids := make([]string, 0, len(got))
 	for _, raw := range got {
 		var meta grantAnswerMeta
 		if err := json.Unmarshal(raw, &meta); err != nil {
