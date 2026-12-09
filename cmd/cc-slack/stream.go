@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/slack-go/slack"
@@ -30,7 +31,7 @@ const (
 )
 
 var (
-	pickupLoading  = []string{"Reading the thread…", "Looking at this…"}
+	pickupLoading  = []string{"Reading the thread…"}
 	arrivalLoading = []string{"Picked up…"}
 )
 
@@ -70,14 +71,13 @@ func streamChunks(plan string, tasks []task) []slack.StreamChunk {
 	return chunks
 }
 
-func inProgress(tasks []task) []string {
-	var titles []string
-	for _, t := range tasks {
+func currentStep(tasks []task) []string {
+	for _, t := range slices.Backward(tasks) {
 		if t.Status == taskInProgress {
-			titles = append(titles, t.Title+"…")
+			return []string{t.Title + "…"}
 		}
 	}
-	return titles
+	return nil
 }
 
 func streamWords(plan string, tasks []task) string {
@@ -90,7 +90,12 @@ func streamWords(plan string, tasks []task) string {
 }
 
 func setWorkingLine(ctx context.Context, api slackAPI, id identity, channelID, threadTS, status string, loading []string) string {
-	params := slack.AssistantThreadsSetStatusParameters{ChannelID: channelID, ThreadTS: threadTS, Status: status, LoadingMessages: loading, Username: id.username(), IconURL: id.AvatarURL}
+	// slack-go sends loading_messages comma-joined, so a comma inside a line would split it into lines Slack rotates.
+	lines := make([]string, len(loading))
+	for i, line := range loading {
+		lines[i] = strings.ReplaceAll(line, ",", "\u201a")
+	}
+	params := slack.AssistantThreadsSetStatusParameters{ChannelID: channelID, ThreadTS: threadTS, Status: status, LoadingMessages: lines, Username: id.username(), IconURL: id.AvatarURL}
 	if err := api.SetAssistantThreadsStatusContext(ctx, params); err != nil {
 		return err.Error()
 	}
@@ -196,7 +201,7 @@ func (a *app) startStream(hc daemon.HandlerCtx, api slackAPI, id identity, chann
 	}
 	return ok(streamResult{
 		postResult: postResult{ChannelID: channelID, TS: ts, ThreadTS: b.ThreadTS, TicketID: ticket.ID, Posted: true},
-		LineError:  setWorkingLine(hc.Ctx, api, id, channelID, b.ThreadTS, workingStatus, inProgress(b.Tasks)),
+		LineError:  setWorkingLine(hc.Ctx, api, id, channelID, b.ThreadTS, workingStatus, currentStep(b.Tasks)),
 	})
 }
 
@@ -239,7 +244,7 @@ func (a *app) handleStream(hc daemon.HandlerCtx) daemon.Reply {
 	if _, _, err := api.AppendStreamContext(hc.Ctx, channelID, b.TS, chunks...); err != nil {
 		return fail(err.Error())
 	}
-	res.LineError = setWorkingLine(hc.Ctx, api, id, channelID, b.ThreadTS, workingStatus, inProgress(b.Tasks))
+	res.LineError = setWorkingLine(hc.Ctx, api, id, channelID, b.ThreadTS, workingStatus, currentStep(b.Tasks))
 	return ok(res)
 }
 

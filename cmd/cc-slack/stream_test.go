@@ -168,3 +168,16 @@ func TestParseTaskKeepsPipesInDetails(t *testing.T) {
 		t.Fatal("parseTask accepted a task with no title")
 	}
 }
+
+func TestTheWorkingLineIsTheCurrentStepAloneNeverARotationOfEveryOpenStep(t *testing.T) {
+	l := startDaemon(t)
+	dm := loginAs(t, l, "yasyf").DMChannelID
+	read := map[string]string{"id": "1", "status": taskInProgress, "title": "Reading the thread"}
+	logs := map[string]string{"id": "2", "status": taskInProgress, "title": "Checking the logs, then the diff"}
+	l.do(opStream, map[string]any{"channel_id": dm, "thread_ts": "1.1", "tasks": []any{read, logs}})
+	l.slack.mu.Lock()
+	defer l.slack.mu.Unlock()
+	if got := l.slack.statuses[0].LoadingMessages; !slices.Equal(got, []string{"Checking the logs‚ then the diff…"}) {
+		t.Fatalf("working line = %q, want the newest open step alone, with no comma for Slack to split it on", got)
+	}
+}
