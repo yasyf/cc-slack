@@ -49,7 +49,7 @@ CHANNELS = {f"{CC_SLACK} channel-info --channel {channel['id']}": json.dumps(cha
 def posts(evt: PreToolUseEvent) -> list[tuple[Write, str]]:
     found = []
     for write in pending(evt):
-        if write.verb in ("post", "edit"):
+        if write.verb in ("post", "edit") and in_proof_channel(write):
             blocks = write.fields.get("blocks")
             found.append((write, "\n".join([write.text, *block_text(blocks if isinstance(blocks, list) else [blocks] if blocks else [])])))
     return found
@@ -78,7 +78,7 @@ def proven(line: str, owner: str | None) -> bool:
 
 def unproven(write: Write, text: str) -> bool:
     claims = [line for line in text.splitlines() if FIXED_CLAIM.search(line)]
-    if not claims or RELEASE_NOTE.search(text) or not in_proof_channel(write):
+    if not claims or RELEASE_NOTE.search(text):
         return False
     root = thread_root(write)
     return not posted_by_us(root) and not all(proven(line, root.user if root else None) for line in claims)
@@ -117,7 +117,7 @@ def send(text: str, channel: str = THREAD["channel_id"]) -> Input:
     },
 )
 def comms_never_asks_for_evidence(evt: PreToolUseEvent) -> HookResult | None:
-    asks = [write for write, text in posts(evt) if EVIDENCE_ASK.search(text) and in_proof_channel(write) and not posted_by_us(thread_root(write))]
+    asks = [write for write, text in posts(evt) if EVIDENCE_ASK.search(text) and not posted_by_us(thread_root(write))]
     return evt.block(NO_EVIDENCE_ASKS, confirm=EVIDENCE_JUDGE) if asks else None
 
 
@@ -141,6 +141,13 @@ def comms_never_asks_for_evidence(evt: PreToolUseEvent) -> HookResult | None:
         send("The upload errors are fixed."): Block(),
         Input(env=ENABLED, command=f"cc-slack send --channel {OUTAGE} --text-file fixed_status.txt", cwd=str(FIXTURES), commands=CHANNELS, decide=CONFIRMED): Block(),
         Input(env=ENABLED, command=f"cc-slack send --channel {OUTAGE} --text-file page_reply.txt", cwd=str(FIXTURES), commands=CHANNELS, decide=CONFIRMED): Allow(),
+        Input(
+            env=ENABLED,
+            command=f"python3 -c 'open(\"drafted_now.md\", \"w\").write(\"Fixed.\")' && cc-slack send --channel {DM} --text-file drafted_now.md",
+            cwd=str(FIXTURES),
+            commands=CHANNELS,
+            decide=CONFIRMED,
+        ): Allow(),
         send("usr_8f2k1 uploads are fixed: https://acme.sentry.io/issues/42/"): Allow(),
         reply("Dana, this is fixed now.", OUTAGE, decide=CONFIRMED): Block(),
         send("The upload errors are fixed.", OUTAGE): Block(),
