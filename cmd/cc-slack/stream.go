@@ -22,12 +22,14 @@ type task struct {
 }
 
 const (
-	pickupReaction  = "eyes"
-	workingReaction = "construction"
-	doneReaction    = "white_check_mark"
-	workingStatus   = "is working…"
-	timelineMode    = "timeline"
-	taskInProgress  = "in_progress"
+	pickupReaction         = "eyes"
+	workingReaction        = "construction"
+	doneReaction           = "white_check_mark"
+	workingStatus          = "is working…"
+	timelineMode           = "timeline"
+	taskInProgress         = "in_progress"
+	workingLineMaxRunes    = 50
+	workingLineMaxMessages = 10
 )
 
 var (
@@ -89,11 +91,55 @@ func streamWords(plan string, tasks []task) string {
 	return strings.TrimSpace(strings.Join(words, "\n"))
 }
 
-func setWorkingLine(ctx context.Context, api slackAPI, id identity, channelID, threadTS, status string, loading []string) string {
+func fitWorkingLine(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	r := []rune(s)
+	if len(r) <= workingLineMaxRunes {
+		return s
+	}
+	cut := workingLineMaxRunes - 1
+	if r[cut] != ' ' {
+		for i := cut - 1; i >= workingLineMaxRunes/2; i-- {
+			if r[i] == ' ' {
+				cut = i
+				break
+			}
+		}
+	}
+	head := strings.TrimRight(string(r[:cut]), " ,;:-–—…")
+	if head == "" {
+		head = string(r[:workingLineMaxRunes-1])
+	}
+	return head + "…"
+}
+
+func workingLoadingMessages(loading []string) []string {
+	if len(loading) == 0 {
+		return nil
+	}
 	// slack-go sends loading_messages comma-joined, so a comma inside a line would split it into lines Slack rotates.
-	lines := make([]string, len(loading))
-	for i, line := range loading {
-		lines[i] = strings.ReplaceAll(line, ",", "\u201a")
+	lines := make([]string, 0, min(len(loading), workingLineMaxMessages))
+	for _, line := range loading {
+		fitted := fitWorkingLine(line)
+		if fitted == "" {
+			continue
+		}
+		lines = append(lines, strings.ReplaceAll(fitted, ",", "\u201a"))
+		if len(lines) == workingLineMaxMessages {
+			break
+		}
+	}
+	if len(lines) == 0 {
+		return nil
+	}
+	return lines
+}
+
+func setWorkingLine(ctx context.Context, api slackAPI, id identity, channelID, threadTS, status string, loading []string) string {
+	status = fitWorkingLine(status)
+	var lines []string
+	if status != "" {
+		lines = workingLoadingMessages(loading)
 	}
 	params := slack.AssistantThreadsSetStatusParameters{ChannelID: channelID, ThreadTS: threadTS, Status: status, LoadingMessages: lines, Username: id.username(), IconURL: id.AvatarURL}
 	if err := api.SetAssistantThreadsStatusContext(ctx, params); err != nil {

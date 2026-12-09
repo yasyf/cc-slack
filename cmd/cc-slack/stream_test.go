@@ -3,7 +3,9 @@ package main
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/slack-go/slack"
 )
@@ -179,5 +181,75 @@ func TestTheWorkingLineIsTheCurrentStepAloneNeverARotationOfEveryOpenStep(t *tes
 	defer l.slack.mu.Unlock()
 	if got := l.slack.statuses[0].LoadingMessages; !slices.Equal(got, []string{"Checking the logs‚ then the diff…"}) {
 		t.Fatalf("working line = %q, want the newest open step alone, with no comma for Slack to split it on", got)
+	}
+}
+
+func TestFitWorkingLineBoundsLengthAndPreservesReadableUnicodeAndClear(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"empty clear", "", ""},
+		{"whitespace clear", "  \t\n  ", ""},
+		{"40 runes kept verbatim", strings.Repeat("b", 40), strings.Repeat("b", 40)},
+		{"49 runes kept verbatim", strings.Repeat("a", 49), strings.Repeat("a", 49)},
+		{"50 rune boundary kept verbatim", strings.Repeat("a", workingLineMaxRunes), strings.Repeat("a", workingLineMaxRunes)},
+		{"50 rune accented Unicode kept verbatim", strings.Repeat("é", workingLineMaxRunes), strings.Repeat("é", workingLineMaxRunes)},
+		{"50 rune CJK kept verbatim", strings.Repeat("漢", workingLineMaxRunes), strings.Repeat("漢", workingLineMaxRunes)},
+		{"50 rune emoji kept verbatim", strings.Repeat("🚀", workingLineMaxRunes), strings.Repeat("🚀", workingLineMaxRunes)},
+		{"51 rune no spaces cut to 50 with ellipsis", strings.Repeat("a", workingLineMaxRunes+1), strings.Repeat("a", workingLineMaxRunes-1) + "…"},
+		{"51 rune space at index 49 keeps full first word", strings.Repeat("a", workingLineMaxRunes-1) + " b", strings.Repeat("a", workingLineMaxRunes-1) + "…"},
+		{"51 rune accented Unicode cut safely", strings.Repeat("é", workingLineMaxRunes+1), strings.Repeat("é", workingLineMaxRunes-1) + "…"},
+		{"51 rune CJK cut safely", strings.Repeat("漢", workingLineMaxRunes+1), strings.Repeat("漢", workingLineMaxRunes-1) + "…"},
+		{"51 rune emoji cut safely", strings.Repeat("🚀", workingLineMaxRunes+1), strings.Repeat("🚀", workingLineMaxRunes-1) + "…"},
+		{"56 rune reported example snaps to word boundary", "Stop the benchmark run and read a ruling record template", "Stop the benchmark run and read a ruling record…"},
+		{"57 rune line snaps to word boundary", "Inspect the failed status calls and check the Slack limit", "Inspect the failed status calls and check the…"},
+		{"77 rune line snaps to word boundary", "Comparing the three rejected updates, checking Slack API docs, and adding fix", "Comparing the three rejected updates, checking…"},
+		{"trailing comma at snap boundary stripped before ellipsis", "Checking café metrics, reviewing résumé diffs, and verifying 🚀 deploys", "Checking café metrics, reviewing résumé diffs…"},
+		{"short prefix before long token keeps useful text", "Run " + strings.Repeat("x", 60), "Run " + strings.Repeat("x", workingLineMaxRunes-5) + "…"},
+		{"newlines and repeated spaces collapse before fitting", "Stop the benchmark run\n  and\tread a ruling record template", "Stop the benchmark run and read a ruling record…"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := fitWorkingLine(tt.in)
+			if got != tt.want {
+				t.Fatalf("fitWorkingLine(%q) = %q (%d runes), want %q (%d runes)", tt.in, got, runes(got), tt.want, runes(tt.want))
+			}
+			if !utf8.ValidString(got) {
+				t.Fatalf("fitWorkingLine(%q) produced invalid UTF-8: %q", tt.in, got)
+			}
+			if runes(got) > workingLineMaxRunes {
+				t.Fatalf("fitWorkingLine(%q) = %d runes, past Slack's %d", tt.in, runes(got), workingLineMaxRunes)
+			}
+		})
+	}
+}
+
+func TestSetWorkingLineFitsLongStreamStepsAndPickupStates(t *testing.T) {
+	l := startDaemon(t)
+	dm := loginAs(t, l, "yasyf").DMChannelID
+	long := "Stop the benchmark run and read a ruling record template"
+	l.do(opStream, map[string]any{
+		"channel_id": dm,
+		"thread_ts":  "1.1",
+		"tasks":      []any{map[string]string{"id": "1", "status": taskInProgress, "title": long}},
+	})
+	l.do(opPickup, map[string]string{
+		"channel_id": dm,
+		"ts":         "1.2",
+		"thread_ts":  "1.1",
+		"state":      long,
+	})
+	l.slack.mu.Lock()
+	defer l.slack.mu.Unlock()
+	if len(l.slack.statuses) != 2 {
+		t.Fatalf("statuses = %d, want 2", len(l.slack.statuses))
+	}
+	want := []string{"Stop the benchmark run and read a ruling record…"}
+	for i, s := range l.slack.statuses {
+		if !slices.Equal(s.LoadingMessages, want) {
+			t.Fatalf("status %d loading_messages = %q, want %q", i, s.LoadingMessages, want)
+		}
 	}
 }

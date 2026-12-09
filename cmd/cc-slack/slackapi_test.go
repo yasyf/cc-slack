@@ -140,7 +140,7 @@ func TestTransportStatusDrawsTheWordedLoaderOutsideTheDM(t *testing.T) {
 	})("xoxb-test")
 	owner := identity{DMChannelID: "D0OWNER01"}
 
-	for _, status := range []string{"Working out a reply", ""} {
+	for _, status := range []string{"Working out a reply", "Stop the benchmark run and read a ruling record template", ""} {
 		if err := transportStatus(context.Background(), api, owner, testChannel, transportRequest{ThreadTS: testThread, Status: status}); err != nil {
 			t.Fatalf("transportStatus(%q) = %v", status, err)
 		}
@@ -148,13 +148,21 @@ func TestTransportStatusDrawsTheWordedLoaderOutsideTheDM(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	want := []string{"Working out a reply", ""}
+	want := []struct {
+		status  string
+		loading string
+		hasLoad bool
+	}{
+		{"Working out a reply", "Working out a reply", true},
+		{"Stop the benchmark run and read a ruling record…", "Stop the benchmark run and read a ruling record…", true},
+		{"", "", false},
+	}
 	if len(got) != len(want) {
 		t.Fatalf("calls = %d, want %d", len(got), len(want))
 	}
 	for i, form := range got {
-		if form.Get("channel_id") != testChannel || form.Get("thread_ts") != testThread || form.Get("status") != want[i] {
-			t.Fatalf("call %d form = %v, want channel_id=%s thread_ts=%s status=%q", i, form, testChannel, testThread, want[i])
+		if form.Get("channel_id") != testChannel || form.Get("thread_ts") != testThread || form.Get("status") != want[i].status || form.Has("loading_messages") != want[i].hasLoad || form.Get("loading_messages") != want[i].loading {
+			t.Fatalf("call %d form = %v, want channel_id=%s thread_ts=%s status=%q loading_messages=%q (present=%t)", i, form, testChannel, testThread, want[i].status, want[i].loading, want[i].hasLoad)
 		}
 	}
 }

@@ -404,6 +404,14 @@ func (f *fakeSlack) SetAssistantThreadsStatusContext(_ context.Context, params s
 	if err := f.call("assistant.threads.setStatus"); err != nil {
 		return err
 	}
+	if runes(params.Status) > workingLineMaxRunes || len(params.LoadingMessages) > workingLineMaxMessages {
+		return slack.SlackErrorResponse{Err: "invalid_arguments"}
+	}
+	for _, line := range params.LoadingMessages {
+		if line == "" || runes(line) > workingLineMaxRunes {
+			return slack.SlackErrorResponse{Err: "invalid_arguments"}
+		}
+	}
 	f.statuses = append(f.statuses, params)
 	return nil
 }
