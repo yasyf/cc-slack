@@ -523,3 +523,120 @@ func TestTransportChannelCreatePrivateCreatesInvitesAndIsIdempotent(t *testing.T
 		t.Fatalf("privacy mismatch invited users: invites=%v", invites)
 	}
 }
+
+func TestTransportHearKeepsTheOperatorsMessagesInTheChannelsItNamesInPlaceOfTheOnesBeforeAcrossARestart(t *testing.T) {
+	t.Parallel()
+	f := transportFixture(t, true)
+	path := filepath.Join(t.TempDir(), "transport.db")
+	reopen := func() {
+		if err := f.app.transport.Close(); err != nil {
+			t.Fatal(err)
+		}
+		tr, err := openTransport(f.ctx, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tr.Close() })
+		f.app.transport, f.poller.transport = tr, tr
+	}
+	reopen()
+	hear := func(channels []string, dryRun bool) transportReply {
+		t.Helper()
+		var got transportReply
+		dialTransport(t, f, transportRequest{Op: "hear", Channels: channels, DryRun: dryRun}).read(t, &got)
+		if !got.OK || got.DryRun != dryRun {
+			t.Fatalf("hear %v answered %+v", channels, got)
+		}
+		return got
+	}
+	if dry := hear([]string{"C0LANE", "UOTHER", "C0LANE"}, true); !slices.Equal(dry.Channels, []string{"C0LANE", "GUOTHER" + testUser}) || len(f.app.transport.heard(f.id)) != 0 {
+		t.Fatalf("dry hear answered %v and hears %v, want both channels resolved and none heard", dry.Channels, f.app.transport.heard(f.id))
+	}
+	hear([]string{"C0LANE", "C0ELSE"}, false)
+	if got := hear([]string{"C0LANE"}, false); !slices.Equal(got.Channels, []string{"C0LANE"}) {
+		t.Fatalf("hear answered %v, want C0LANE", got.Channels)
+	}
+	reopen()
+	if got := f.app.transport.heard(f.id); !slices.Equal(got, []string{"C0LANE"}) {
+		t.Fatalf("after a restart the transport hears %v, want the last named C0LANE alone", got)
+	}
+
+	reply := "Is there newer prior art?"
+	f.slack.add("C0LANE", slack.Message{Msg: slack.Msg{BotID: "B0BOT", Timestamp: "1800000010.000100", Text: "Prior art is read"}})
+	f.slack.add("C0LANE", slack.Message{Msg: slack.Msg{User: testUser, Timestamp: "1800000010.000200", ThreadTimestamp: "1800000010.000100", Text: reply}})
+	f.slack.add("C0LANE", slack.Message{Msg: slack.Msg{User: testUser, Timestamp: "1800000011.000100", Text: "what about consensus?"}})
+	f.slack.fail(methodReplies, &slack.RateLimitedError{RetryAfter: 30 * time.Second})
+	for _, name := range []string{"message_own_channel_reply.json", "message_channel.json", "message_own_other_channel.json"} {
+		pushFixture(t, f, name)
+	}
+	f.tick()
+	if _, bodies, err := f.app.transport.unacked(f.ctx, 0); err != nil || len(bodies) != 2 || !strings.Contains(bodies[0], reply) || !strings.Contains(bodies[1], "what about consensus?") {
+		t.Fatalf("kept %v (%v), want the operator's two messages in the named channel the transport never posted in", bodies, err)
+	}
+	if len(f.slack.posts) != 0 {
+		t.Fatalf("%d posts, want none", len(f.slack.posts))
+	}
+
+	if got := hear([]string{}, false); len(got.Channels) != 0 || len(f.app.transport.heard(f.id)) != 0 {
+		t.Fatalf("an empty hear answered %v and hears %v, want none", got.Channels, f.app.transport.heard(f.id))
+	}
+	var refused transportReply
+	dialTransport(t, f, transportRequest{Op: "send", Channel: "C0LANE", Text: "Prior art is read", Key: "hear:C0LANE"}).read(t, &refused)
+	if refused.OK || len(f.slack.posts) != 0 {
+		t.Fatalf("a send keyed like a named channel answered %+v", refused)
+	}
+	hearCmd, _, err := transportCmd().Find([]string{"hear"})
+	if err != nil {
+		t.Fatalf("transport missing hear: %v", err)
+	}
+	if err := hearCmd.ParseFlags([]string{"--channel", "C1", "--channel", "C2", "--dry-run"}); err != nil {
+		t.Fatalf("parse hear flags: %v", err)
+	}
+}
+
+func TestTransportHearIsRefusedWithTheSubscriberOff(t *testing.T) {
+	t.Parallel()
+	f := transportFixture(t, false)
+	var refused transportReply
+	dialTransport(t, f, transportRequest{Op: "hear", Channels: []string{"C0LANE"}}).read(t, &refused)
+	if refused.OK || !strings.Contains(refused.Error, "subscriber is off") {
+		t.Fatalf("hear with the switch off answered %+v", refused)
+	}
+	if rows, _, err := f.app.transport.unacked(f.ctx, 0); err != nil || len(rows) != 0 || f.app.transport.hears(f.id, "C0LANE") {
+		t.Fatalf("hear with the switch off kept %d events (%v) or hears C0LANE", len(rows), err)
+	}
+}
+
+func TestTransportCanvasDrawsTheAppsOwnTabInAChannelOnceAndRedrawsItAfter(t *testing.T) {
+	t.Parallel()
+	f := transportFixture(t, true)
+	canvas := func(req transportRequest) transportReply {
+		t.Helper()
+		req.Op, req.Channel, req.Name = "canvas", "C0LANE", "ccu"
+		var got transportReply
+		dialTransport(t, f, req).read(t, &got)
+		return got
+	}
+	dry := canvas(transportRequest{Text: "# Plan", DryRun: true})
+	if !dry.OK || !dry.DryRun || dry.Channel != "C0LANE" || dry.Name != "ccu" || dry.CanvasID != "" || len(f.slack.canvasPages()) != 0 {
+		t.Fatalf("dry canvas answered %+v and drew %v", dry, f.slack.canvasPages())
+	}
+	made := canvas(transportRequest{Text: "# Plan"})
+	if page := f.slack.canvasPages()[made.CanvasID]; !made.OK || !made.Created || made.Permalink != canvasURL(f.id, made.CanvasID) || page.tab != "C0LANE" || page.title != "ccu" || page.page != "# Plan" {
+		t.Fatalf("canvas answered %+v drawing %+v, want a new ccu tab in C0LANE", made, page)
+	}
+	again := canvas(transportRequest{Text: "# Plan again"})
+	if pages := f.slack.canvasPages(); !again.OK || again.Created || again.CanvasID != made.CanvasID || len(pages) != 1 || pages[made.CanvasID].page != "# Plan again" {
+		t.Fatalf("canvas again answered %+v drawing %v, want the same tab redrawn", again, pages)
+	}
+	if refused := canvas(transportRequest{}); refused.OK || !strings.Contains(refused.Error, "canvas needs name") {
+		t.Fatalf("canvas without text answered %+v", refused)
+	}
+	canvasCmd, _, err := transportCmd().Find([]string{"canvas"})
+	if err != nil {
+		t.Fatalf("transport missing canvas: %v", err)
+	}
+	if err := canvasCmd.ParseFlags([]string{"--channel", "C0LANE", "--title", "ccu", "--text", "# Plan", "--dry-run"}); err != nil {
+		t.Fatalf("parse canvas flags: %v", err)
+	}
+}
