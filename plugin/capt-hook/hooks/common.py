@@ -17,6 +17,8 @@ from types import ModuleType
 from captain_hook import BaseHookEvent
 from captain_hook.util import reqenv
 
+from .writes import session_id_of
+
 __capt_hook_skip__ = True
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[2]
@@ -27,6 +29,11 @@ SCOPE = "cc-slack"
 PENDING_DIRECTIVE = (
     "SELECT EXISTS(SELECT 1 FROM directives JOIN subjects ON subjects.id = directives.subject_id "
     "WHERE directives.agent_id = ? AND directives.delivered_at IS NULL AND subjects.scope = ?)"
+)
+SESSION_SUBJECT = "SELECT id FROM subjects WHERE session_id = ? AND scope = ?"
+PENDING_FOR_SUBJECT = (
+    "SELECT EXISTS(SELECT 1 FROM directives "
+    "WHERE subject_id = ? AND agent_id = ? AND delivered_at IS NULL)"
 )
 SUBJECT_IN_SCOPE = "SELECT EXISTS(SELECT 1 FROM subjects WHERE scope = ?)"
 RECORD_NAME_ESCAPES = str.maketrans({"%": "%25", "/": "%2F"})
@@ -59,7 +66,16 @@ def plane_may_match(query: str, *params: str) -> bool:
 
 
 def directive_pending(evt: BaseHookEvent) -> bool:
-    return plane_may_match(PENDING_DIRECTIVE, evt._raw.get("agent_id") or "", SCOPE)
+    agent = evt._raw.get("agent_id") or ""
+    if not (session := session_id_of(evt)):
+        return plane_may_match(PENDING_DIRECTIVE, agent, SCOPE)
+    try:
+        with closing(sqlite3.connect(f"{state_db().as_uri()}?mode=ro", uri=True, timeout=0)) as conn:
+            if (row := conn.execute(SESSION_SUBJECT, (session, SCOPE)).fetchone()) is not None:
+                return bool(conn.execute(PENDING_FOR_SUBJECT, (row[0], agent)).fetchone()[0])
+            return bool(conn.execute(PENDING_DIRECTIVE, (agent, SCOPE)).fetchone()[0])
+    except sqlite3.DatabaseError:
+        return True
 
 
 def subject_in_scope() -> bool:
