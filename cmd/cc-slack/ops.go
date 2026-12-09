@@ -385,6 +385,7 @@ func (a *app) register(s *daemon.Server) {
 	register(opGrants, a.handleGrants)
 	register(opAnswers, a.handleAnswers)
 	register(opRooms, a.handleRooms)
+	register(opPermissionReads, a.handlePermissionReads)
 }
 
 func ok(v any) daemon.Reply {
@@ -2126,28 +2127,35 @@ func (a *app) unansweredByCards(ctx context.Context, replies []owedReply) ([]owe
 	return owed, nil
 }
 
+func (a *app) dmPeerFor(ctx context.Context, db *sql.DB, channelID string) (dmPeerResult, daemon.Reply) {
+	if channelID == "" {
+		return dmPeerResult{}, fail("dm-peer needs channel_id (or a Slack url)")
+	}
+	id, err := loadIdentity(ctx, db)
+	if err != nil {
+		return dmPeerResult{}, fail(fallback(actionRead, err))
+	}
+	api := a.newAPI(id.Token)
+	peer, err := a.dmPeer(ctx, api, id, channelID)
+	if err != nil {
+		return dmPeerResult{}, fail(fallback(actionRead, err))
+	}
+	if peer == "" {
+		res := dmPeerResult{ChannelID: channelID, OwnDM: id.DMChannelID}
+		return res, ok(res)
+	}
+	name := a.cache.name(ctx, api, slack.Message{Msg: slack.Msg{User: peer}})
+	res := dmPeerResult{ChannelID: channelID, Peer: peer, PeerName: name, PeerNames: peerNames(ctx, api, peer, name), Own: channelID == id.DMChannelID, OwnDM: id.DMChannelID}
+	return res, ok(res)
+}
+
 func (a *app) handleDMPeer(hc daemon.HandlerCtx) daemon.Reply {
 	b, err := decodeBody(hc)
 	if err != nil {
 		return fail(err.Error())
 	}
-	if b.ChannelID == "" {
-		return fail("dm-peer needs channel_id (or a Slack url)")
-	}
-	id, err := loadIdentity(hc.Ctx, hc.DB)
-	if err != nil {
-		return fail(fallback(actionRead, err))
-	}
-	api := a.newAPI(id.Token)
-	peer, err := a.dmPeer(hc.Ctx, api, id, b.ChannelID)
-	if err != nil {
-		return fail(fallback(actionRead, err))
-	}
-	if peer == "" {
-		return ok(dmPeerResult{ChannelID: b.ChannelID, OwnDM: id.DMChannelID})
-	}
-	name := a.cache.name(hc.Ctx, api, slack.Message{Msg: slack.Msg{User: peer}})
-	return ok(dmPeerResult{ChannelID: b.ChannelID, Peer: peer, PeerName: name, PeerNames: peerNames(hc.Ctx, api, peer, name), Own: b.ChannelID == id.DMChannelID, OwnDM: id.DMChannelID})
+	_, reply := a.dmPeerFor(hc.Ctx, hc.DB, b.ChannelID)
+	return reply
 }
 
 func (a *app) channelInfo(ctx context.Context, api slackAPI, id identity, channelID string) (channelInfo, error) {
@@ -2167,26 +2175,30 @@ func (a *app) channelInfo(ctx context.Context, api slackAPI, id identity, channe
 	return info, nil
 }
 
+func (a *app) channelInfoFor(ctx context.Context, db *sql.DB, channelID string) daemon.Reply {
+	if channelID == "" {
+		return fail("channel-info needs channel_id")
+	}
+	if held, found := a.channels.Load(channelID); found {
+		return ok(held)
+	}
+	id, err := loadIdentity(ctx, db)
+	if err != nil {
+		return fail(fallback(actionRead, err))
+	}
+	info, err := a.channelInfo(ctx, a.newAPI(id.Token), id, channelID)
+	if err != nil {
+		return fail(fallback(actionRead, err))
+	}
+	return ok(info)
+}
+
 func (a *app) handleChannelInfo(hc daemon.HandlerCtx) daemon.Reply {
 	b, err := decodeBody(hc)
 	if err != nil {
 		return fail(err.Error())
 	}
-	if b.ChannelID == "" {
-		return fail("channel-info needs channel_id")
-	}
-	if held, found := a.channels.Load(b.ChannelID); found {
-		return ok(held)
-	}
-	id, err := loadIdentity(hc.Ctx, hc.DB)
-	if err != nil {
-		return fail(fallback(actionRead, err))
-	}
-	info, err := a.channelInfo(hc.Ctx, a.newAPI(id.Token), id, b.ChannelID)
-	if err != nil {
-		return fail(fallback(actionRead, err))
-	}
-	return ok(info)
+	return a.channelInfoFor(hc.Ctx, hc.DB, b.ChannelID)
 }
 
 func peerNames(ctx context.Context, api slackAPI, peer, name string) []string {

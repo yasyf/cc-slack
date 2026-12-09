@@ -625,7 +625,7 @@ func storeStamp(storeDir string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func grantingChannels(answers []json.RawMessage) []string {
+func parseGrantCandidates(answers []json.RawMessage) ([]answerMeta, []string) {
 	metas := make([]answerMeta, 0, len(answers))
 	candSet := map[string]bool{}
 	for _, raw := range answers {
@@ -635,7 +635,7 @@ func grantingChannels(answers []json.RawMessage) []string {
 		}
 		metas = append(metas, meta)
 		for _, tag := range meta.Tags {
-			if ch, ok := strings.CutPrefix(tag, grantLabel); ok && roomChannelPattern.MatchString(ch) {
+			if ch, matched := strings.CutPrefix(tag, grantLabel); matched && roomChannelPattern.MatchString(ch) {
 				candSet[ch] = true
 			}
 		}
@@ -645,6 +645,11 @@ func grantingChannels(answers []json.RawMessage) []string {
 		candidates = append(candidates, ch)
 	}
 	slices.Sort(candidates)
+	return metas, candidates
+}
+
+func grantingChannels(answers []json.RawMessage) []string {
+	metas, candidates := parseGrantCandidates(answers)
 	out := make([]string, 0, len(candidates))
 	for _, ch := range candidates {
 		if topLevelGranted(metas, ch) {
@@ -690,13 +695,36 @@ func topLevelGranted(metas []answerMeta, channel string) bool {
 	return decided && grants
 }
 
+func (a *app) grantsFor(ctx context.Context, repo string) ([]json.RawMessage, daemon.Reply) {
+	answers, err := a.answers.grants(ctx, repo)
+	if err != nil {
+		return nil, fail(err.Error())
+	}
+	return answers, ok(grantsResult{Answers: answers})
+}
+
 func (a *app) handleGrants(hc daemon.HandlerCtx) daemon.Reply {
 	b, err := decodeBody(hc)
 	if err != nil {
 		return fail(err.Error())
 	}
-	repo := cmp.Or(b.RepoRoot, hc.Scope)
-	answers, err := a.answers.grants(hc.Ctx, repo)
+	_, reply := a.grantsFor(hc.Ctx, cmp.Or(b.RepoRoot, hc.Scope))
+	return reply
+}
+
+func (a *app) answersFor(ctx context.Context, repo, tag, channelID string) daemon.Reply {
+	if (tag == "") == (channelID == "") {
+		return fail("answers needs exactly one of tag or channel_id")
+	}
+	var (
+		answers []json.RawMessage
+		err     error
+	)
+	if tag != "" {
+		answers, err = a.answers.forTag(ctx, repo, tag)
+	} else {
+		answers, err = a.answers.forChannel(ctx, repo, channelID)
+	}
 	if err != nil {
 		return fail(err.Error())
 	}
@@ -708,20 +736,7 @@ func (a *app) handleAnswers(hc daemon.HandlerCtx) daemon.Reply {
 	if err != nil {
 		return fail(err.Error())
 	}
-	if (b.Tag == "") == (b.ChannelID == "") {
-		return fail("answers needs exactly one of tag or channel_id")
-	}
-	repo := cmp.Or(b.RepoRoot, hc.Scope)
-	var answers []json.RawMessage
-	if b.Tag != "" {
-		answers, err = a.answers.forTag(hc.Ctx, repo, b.Tag)
-	} else {
-		answers, err = a.answers.forChannel(hc.Ctx, repo, b.ChannelID)
-	}
-	if err != nil {
-		return fail(err.Error())
-	}
-	return ok(grantsResult{Answers: answers})
+	return a.answersFor(hc.Ctx, cmp.Or(b.RepoRoot, hc.Scope), b.Tag, b.ChannelID)
 }
 
 func grantsCmd(d cmd.Deps) *cobra.Command {

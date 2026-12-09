@@ -144,6 +144,7 @@ func root() *cobra.Command {
 		grantsCmd(d),
 		answersCmd(d),
 		roomsCmd(d),
+		permissionReadsCmd(d),
 		invokeCmd(d),
 		superviseCmd(),
 	)

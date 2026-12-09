@@ -1,0 +1,268 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/slack-go/slack"
+)
+
+func callPermissionReads(t *testing.T, l *liveDaemon, body map[string]any) map[string]permissionPart {
+	t.Helper()
+	reply := l.do(opPermissionReads, body)
+	var parts map[string]permissionPart
+	if err := json.Unmarshal(reply.Body, &parts); err != nil {
+		t.Fatalf("unmarshal permission-reads: %v (%s)", err, reply.Body)
+	}
+	return parts
+}
+
+func decodePart[T any](t *testing.T, parts map[string]permissionPart, name string) T {
+	t.Helper()
+	part, present := parts[name]
+	if !present {
+		t.Fatalf("part %q missing from %v", name, parts)
+	}
+	if part.Error != "" {
+		t.Fatalf("part %q failed: %s", name, part.Error)
+	}
+	var out T
+	if err := json.Unmarshal(part.OK, &out); err != nil {
+		t.Fatalf("unmarshal part %q: %v (%s)", name, err, part.OK)
+	}
+	return out
+}
+
+func TestPermissionReadsPartPresence(t *testing.T) {
+	repo := filepath.Join(t.TempDir(), "repo")
+	initFakeGitRepo(t, repo)
+	boardTag := "board-card:slack:" + roomTarget + "::abcd1234"
+	payload := []map[string]any{
+		{"id": "g1", "title": "Grant alert", "body": "ok", "updated_at": "2026-10-16T20:16:11Z", "tags": []string{"slack-grant:" + roomAlertChan}, "superseded_by": nil},
+		{"id": "c1", "title": "Room note", "body": "Use " + roomTarget, "updated_at": "2026-10-16T20:16:12Z", "tags": []string{"scope:durable"}, "superseded_by": nil},
+		{"id": "b1", "title": "Board", "body": "Yes", "updated_at": "2026-10-16T20:16:13Z", "tags": []string{boardTag}, "superseded_by": nil},
+	}
+
+	l := startDaemon(t, func(a *app) {
+		a.answers.run = func(_ context.Context, _ string) ([]byte, error) {
+			return json.Marshal(payload)
+		}
+	})
+	loggedIn(t, l)
+	l.slack.setUser(&slack.User{ID: "UPEER", Name: "alice", RealName: "Alice Example"})
+	l.slack.setDM("D0PEER00001", "UPEER")
+
+	parts := callPermissionReads(t, l, map[string]any{
+		"repo_root":  repo,
+		"channel_id": roomTarget,
+		"tag":        boardTag,
+	})
+	peer := decodePart[dmPeerResult](t, parts, "dm_peer")
+	if peer.ChannelID != roomTarget || peer.Peer != "" || peer.OwnDM != "D"+testUser {
+		t.Fatalf("dm_peer = %+v", peer)
+	}
+	info := decodePart[channelInfo](t, parts, "channel_info")
+	if info.ID != roomTarget || info.Name != "c0room00001" {
+		t.Fatalf("channel_info = %+v", info)
+	}
+	grants := decodePart[grantsResult](t, parts, "grants")
+	if ids := answerIDs(t, grants.Answers); !slices.Equal(ids, []string{"g1"}) {
+		t.Fatalf("grants = %v, want [g1]", ids)
+	}
+	answers := decodePart[grantsResult](t, parts, "answers")
+	if ids := answerIDs(t, answers.Answers); !slices.Equal(ids, []string{"c1"}) {
+		t.Fatalf("answers = %v, want [c1]", ids)
+	}
+	board := decodePart[grantsResult](t, parts, "board")
+	if ids := answerIDs(t, board.Answers); !slices.Equal(ids, []string{"b1"}) {
+		t.Fatalf("board = %v, want [b1]", ids)
+	}
+	rooms := decodePart[roomsAnnouncedResult](t, parts, "rooms")
+	if len(rooms.AnnouncedIn) != 0 || string(parts["rooms"].OK) != `{"announced_in":[]}` {
+		t.Fatalf("rooms = %+v (%s)", rooms, parts["rooms"].OK)
+	}
+
+	threaded := callPermissionReads(t, l, map[string]any{
+		"repo_root":  repo,
+		"channel_id": roomTarget,
+		"thread_ts":  "1800000000.000100",
+	})
+	if _, present := threaded["board"]; present {
+		t.Fatalf("board should be absent without tag, got %+v", threaded["board"])
+	}
+	if _, present := threaded["rooms"]; present {
+		t.Fatalf("rooms should be absent with thread, got %+v", threaded["rooms"])
+	}
+	if _, present := threaded["channel_info"]; !present {
+		t.Fatalf("channel_info missing for non-DM channel")
+	}
+
+	dm := callPermissionReads(t, l, map[string]any{
+		"repo_root":  repo,
+		"channel_id": "D0PEER00001",
+	})
+	dmPeer := decodePart[dmPeerResult](t, dm, "dm_peer")
+	if dmPeer.Peer != "UPEER" || dmPeer.PeerName != "alice" {
+		t.Fatalf("dm_peer for DM = %+v", dmPeer)
+	}
+	if _, present := dm["channel_info"]; present {
+		t.Fatalf("channel_info should be absent for DM with peer, got %+v", dm["channel_info"])
+	}
+	if _, present := dm["board"]; present {
+		t.Fatalf("board should be absent without tag, got %+v", dm["board"])
+	}
+	dmRooms := decodePart[roomsAnnouncedResult](t, dm, "rooms")
+	if len(dmRooms.AnnouncedIn) != 0 {
+		t.Fatalf("rooms for DM = %+v, want empty", dmRooms)
+	}
+
+	l.slack.fail("conversations.info", slack.SlackErrorResponse{Err: "ratelimited"})
+	failedPeer := callPermissionReads(t, l, map[string]any{
+		"repo_root":  repo,
+		"channel_id": "C0FAILPEER1",
+	})
+	if failedPeer["dm_peer"].Error == "" || len(failedPeer["dm_peer"].OK) != 0 {
+		t.Fatalf("dm_peer should fail on ratelimited, got %+v", failedPeer["dm_peer"])
+	}
+	if _, present := failedPeer["channel_info"]; present {
+		t.Fatalf("channel_info should be absent when dm_peer failed, got %+v", failedPeer["channel_info"])
+	}
+	decodePart[grantsResult](t, failedPeer, "grants")
+	decodePart[grantsResult](t, failedPeer, "answers")
+	decodePart[roomsAnnouncedResult](t, failedPeer, "rooms")
+}
+
+func TestPermissionReadsFailingPartLeavesOthersOK(t *testing.T) {
+	boardTag := "board-card:slack:" + roomTarget + "::abcd1234"
+	payload := []map[string]any{
+		{"id": "g1", "title": "Grant alert", "body": "ok", "updated_at": "2026-10-16T20:16:11Z", "tags": []string{"slack-grant:" + roomAlertChan}, "superseded_by": nil},
+		{"id": "c1", "title": "Room note", "body": "Use " + roomTarget, "updated_at": "2026-10-16T20:16:12Z", "tags": []string{"scope:durable"}, "superseded_by": nil},
+		{"id": "b1", "title": "Board", "body": "Yes", "updated_at": "2026-10-16T20:16:13Z", "tags": []string{boardTag}, "superseded_by": nil},
+	}
+
+	t.Run("channel-info-error", func(t *testing.T) {
+		repo := filepath.Join(t.TempDir(), "repo")
+		initFakeGitRepo(t, repo)
+		l := startDaemon(t, func(a *app) {
+			a.answers.run = func(_ context.Context, _ string) ([]byte, error) {
+				return json.Marshal(payload)
+			}
+		})
+		loggedIn(t, l)
+		l.slack.fail("conversations.info", slack.SlackErrorResponse{Err: "channel_not_found"})
+		l.slack.fail("conversations.info", slack.SlackErrorResponse{Err: "channel_not_found"})
+
+		parts := callPermissionReads(t, l, map[string]any{
+			"repo_root":  repo,
+			"channel_id": "C0PRIV00001",
+			"tag":        boardTag,
+		})
+		if parts["channel_info"].Error == "" || len(parts["channel_info"].OK) != 0 {
+			t.Fatalf("channel_info should fail, got %+v", parts["channel_info"])
+		}
+		decodePart[dmPeerResult](t, parts, "dm_peer")
+		decodePart[grantsResult](t, parts, "grants")
+		decodePart[grantsResult](t, parts, "answers")
+		decodePart[grantsResult](t, parts, "board")
+		decodePart[roomsAnnouncedResult](t, parts, "rooms")
+	})
+
+	t.Run("rooms-error", func(t *testing.T) {
+		repo := filepath.Join(t.TempDir(), "repo")
+		initFakeGitRepo(t, repo)
+		l := startDaemon(t, func(a *app) {
+			a.answers.run = func(_ context.Context, _ string) ([]byte, error) {
+				return json.Marshal(payload)
+			}
+		})
+		loggedIn(t, l)
+		l.slack.fail(historyOf(roomAlertChan), slack.SlackErrorResponse{Err: "ratelimited"})
+
+		parts := callPermissionReads(t, l, map[string]any{
+			"repo_root":  repo,
+			"channel_id": roomTarget,
+			"tag":        boardTag,
+		})
+		if parts["rooms"].Error == "" || len(parts["rooms"].OK) != 0 {
+			t.Fatalf("rooms should fail on history error, got %+v", parts["rooms"])
+		}
+		decodePart[dmPeerResult](t, parts, "dm_peer")
+		decodePart[channelInfo](t, parts, "channel_info")
+		decodePart[grantsResult](t, parts, "grants")
+		decodePart[grantsResult](t, parts, "answers")
+		decodePart[grantsResult](t, parts, "board")
+	})
+
+	t.Run("ccn-error", func(t *testing.T) {
+		repo := filepath.Join(t.TempDir(), "repo")
+		initFakeGitRepo(t, repo)
+		l := startDaemon(t, func(a *app) {
+			a.answers.run = func(_ context.Context, _ string) ([]byte, error) {
+				return nil, errors.New("ccn failed")
+			}
+		})
+		loggedIn(t, l)
+
+		parts := callPermissionReads(t, l, map[string]any{
+			"repo_root":  repo,
+			"channel_id": roomTarget,
+			"tag":        boardTag,
+		})
+		decodePart[dmPeerResult](t, parts, "dm_peer")
+		decodePart[channelInfo](t, parts, "channel_info")
+		for _, name := range []string{"grants", "answers", "board", "rooms"} {
+			if parts[name].Error == "" || len(parts[name].OK) != 0 {
+				t.Fatalf("%s should fail when ccn fails, got %+v", name, parts[name])
+			}
+		}
+	})
+}
+
+func TestPermissionReadsAnnouncedInCollectsAllSortedAndExcludesSelf(t *testing.T) {
+	repo := filepath.Join(t.TempDir(), "repo")
+	initFakeGitRepo(t, repo)
+	const (
+		alphaChan = "C0ALPHA0001"
+		zebraChan = "C0ZEBRA0001"
+		quietChan = "C0QUIET0001"
+	)
+	payload := []map[string]any{
+		{"id": "g1", "title": "Grant zebra", "body": "ok", "updated_at": "2026-10-16T20:16:11Z", "tags": []string{"slack-grant:" + zebraChan}, "superseded_by": nil},
+		{"id": "g2", "title": "Grant alpha", "body": "ok", "updated_at": "2026-10-16T20:16:12Z", "tags": []string{"slack-grant:" + alphaChan}, "superseded_by": nil},
+		{"id": "r2", "title": "Revoke alpha", "body": "stop", "updated_at": "2026-10-16T20:16:13Z", "tags": []string{"slack-revoke:" + alphaChan}, "superseded_by": nil},
+		{"id": "g3", "title": "Grant quiet", "body": "ok", "updated_at": "2026-10-16T20:16:14Z", "tags": []string{"slack-grant:" + quietChan}, "superseded_by": nil},
+		{"id": "g4", "title": "Grant self", "body": "ok", "updated_at": "2026-10-16T20:16:15Z", "tags": []string{"slack-grant:" + roomTarget}, "superseded_by": nil},
+	}
+
+	l := startDaemon(t, func(a *app) {
+		a.answers.run = func(_ context.Context, _ string) ([]byte, error) {
+			return json.Marshal(payload)
+		}
+	})
+	loggedIn(t, l)
+	bot := identity{BotID: "BBOT"}
+
+	addAnnouncement := func(ch, rootTS, room string) {
+		l.slack.add(ch, alertRoot(rootTS))
+		l.slack.add(ch, agentReply(bot, rootTS, rootTS[:10]+".000200"))
+		l.slack.add(ch, incidentOpened(rootTS, rootTS[:10]+".000300", room))
+	}
+	addAnnouncement(zebraChan, "1800000001.000100", roomTarget)
+	addAnnouncement(alphaChan, "1800000002.000100", roomTarget)
+	addAnnouncement(alphaChan, "1800000003.000100", roomTarget)
+	addAnnouncement(quietChan, "1800000004.000100", roomOther)
+	addAnnouncement(roomTarget, "1800000005.000100", roomTarget)
+
+	parts := callPermissionReads(t, l, map[string]any{
+		"repo_root":  repo,
+		"channel_id": roomTarget,
+	})
+	rooms := decodePart[roomsAnnouncedResult](t, parts, "rooms")
+	if !slices.Equal(rooms.AnnouncedIn, []string{alphaChan, zebraChan}) {
+		t.Fatalf("announced_in = %v, want [%s %s]", rooms.AnnouncedIn, alphaChan, zebraChan)
+	}
+}
