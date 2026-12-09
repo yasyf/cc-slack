@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import os
 import re
 import shlex
 import sqlite3
@@ -36,7 +37,7 @@ from captain_hook.types import And, Or, TCondition
 from captain_hook.util import reqenv
 from captain_hook.util.shell import safe_parse_command_line
 
-from .common import BIN, check_post
+from .common import BIN, PLUGIN_ROOT, check_post, recorded_artifact
 from .drives import drive_session
 from .writes import (
     CLI as CLI_SCHEMA,
@@ -62,7 +63,7 @@ from .writes import (
     shell_cmd,
 )
 
-CC_SLACK = str(BIN)
+CC_SLACK = recorded_artifact() or str(BIN)
 GATE = "slack_writes_need_permission"
 KIND = "slack.write"
 WINDOW = 240
@@ -278,7 +279,7 @@ class ChannelRead(dict[str, Any]):
 
 
 def cc_slack(*args: str) -> dict[str, Any]:
-    done = subprocess.run([CC_SLACK, *args], capture_output=True, text=True, timeout=5)
+    done = subprocess.run([CC_SLACK, *args], capture_output=True, text=True, timeout=5, env=os.environ | {"BINRUN_PLUGIN_ROOT": str(PLUGIN_ROOT)})
     if done.returncode or not done.stdout:
         raise RuntimeError(f"`cc-slack {args[0]}` exited {done.returncode}: {done.stderr.strip() or 'no output'}")
     return json.loads(done.stdout)
