@@ -9,7 +9,7 @@ import sqlite3
 import subprocess
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextvars import copy_context
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -63,6 +63,7 @@ REVOKE_LABEL = "slack-revoke:"
 NO_STORE = "open git repository"
 ROOM_OPENED = re.compile(r"Incident opened:\W*<#(C[A-Z0-9]+)")
 ROOM_PAGES = "10"
+ROOM_WORKERS = 6
 AGENT_POSTER = re.compile(r" \([^()]+\)$")
 OWNER = "from:owner"
 CITED_GRANT = re.compile(r"\bgrant=([0-9a-f]{7,40})\b")
@@ -395,10 +396,10 @@ class Standing:
     grants: bool = False
 
 
-def decided(ctx: Context, channel: str, thread: str) -> Standing:
+def decided(ctx: Context, channel: str, thread: str, *, answers: list[dict[str, Any]] | None = None) -> Standing:
     found = [
         Standing(answer, grants)
-        for answer in live_answers(ctx, channel)
+        for answer in (live_answers(ctx, channel) if answers is None else answers)
         if (grants := standing(answer, channel, thread)) is not None and (not grants or BOARD_ANSWER not in answer.get("tags", ()) or Named().matches(answer["title"], ctx))
     ]
     return found[-1] if found else Standing()
@@ -414,15 +415,29 @@ def announced(conv: Conversation) -> set[str]:
 def incident_room(ctx: Context, room: str) -> Standing:
     if not CHANNEL_ID.fullmatch(room):
         return Standing()
-    granted = {tag.removeprefix(GRANT_LABEL) for answer in live_answers(ctx, GRANT_LABEL) for tag in answer.get("tags", ()) if tag.startswith(GRANT_LABEL) and CHANNEL_ID.fullmatch(tag.removeprefix(GRANT_LABEL))}
-    for channel in sorted(granted - {room}):
-        found = decided(ctx, channel, "")
-        if not found.grants:
-            continue
-        pages = cc_slack("history", "--channel", channel, "--json", "--limit", ROOM_PAGES)["messages"]
-        if any(int(page.get("reply_count") or 0) and room in announced(Conversation(channel, page["ts"])) for page in pages):
-            return found
-    return Standing()
+    grants = live_answers(ctx, GRANT_LABEL)
+    candidates = sorted({tag.removeprefix(GRANT_LABEL) for answer in grants for tag in answer.get("tags", ()) if tag.startswith(GRANT_LABEL) and CHANNEL_ID.fullmatch(tag.removeprefix(GRANT_LABEL))} - {room})
+    if not candidates:
+        return Standing()
+    answers = sorted({answer["id"]: answer for answer in (*grants, *live_answers(ctx, REVOKE_LABEL))}.values(), key=written_at)
+    channels = {channel: found for channel in candidates if (found := decided(ctx, channel, "", answers=answers)).grants}
+    if not channels:
+        return Standing()
+    pool = ThreadPoolExecutor(max_workers=ROOM_WORKERS, thread_name_prefix=GATE)
+    try:
+        histories = {pool.submit(copy_context().run, cc_slack, "history", "--channel", channel, "--json", "--limit", ROOM_PAGES): channel for channel in channels}
+        threads = {
+            pool.submit(copy_context().run, announced, Conversation(histories[job], page["ts"])): channels[histories[job]]
+            for job in as_completed(histories)
+            for page in job.result()["messages"]
+            if int(page.get("reply_count") or 0)
+        }
+        for job in as_completed(threads):
+            if room in job.result():
+                return threads[job]
+        return Standing()
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 def standing_of(ctx: Context) -> Standing:
@@ -1082,9 +1097,21 @@ CLAIM_GRANT = LABELED_GRANT | {
 }
 KEPT_IN_CHANNEL = {"id": "f00df00df00df00d", "title": "Where do drive updates go?", "body": f"Keep posting in {FOLLOWERS}", "updated_at": "2026-10-01T00:00:00Z", "tags": ["from:owner", "scope:durable"], "superseded_by": None}
 REVOKED = LABELED_GRANT | {"id": "d0d0d0d0d0d0d0d0", "updated_at": "2026-10-17T01:00:00Z", "tags": ["owner-ruling", f"slack-revoke:{FOLLOWERS}"]}
+PETS_GRANT = LABELED_GRANT | {"id": "a1a1a1a1a1a1a1a1", "tags": ["owner-ruling", "scope:durable", f"slack-grant:{PETS}"]}
 ROOM = "C0ROOM00001"
 ROOM_POST = {"channel_id": ROOM, "text": "Mechanism: the monitor reads a snapshot taken before runs are assigned; the fix is releasing", "no_watch": True}
 PAGES_HISTORY = {f"{CC_SLACK} history": json.dumps({"channel_id": FOLLOWERS, "messages": [{"ts": "1793580376.381769", "user_name": "Wadsworth", "from_bot": True, "text": "Run queue backlog not draining", "reply_count": 6}]})}
+PETS_HISTORY = {
+    f"{CC_SLACK} history --channel {PETS}": json.dumps(
+        {
+            "channel_id": PETS,
+            "messages": [
+                {"ts": "1793580376.381769", "user_name": "Wadsworth", "from_bot": True, "text": "Unrelated alert", "reply_count": 2},
+                {"ts": "1793580399.000001", "user_name": "Wadsworth", "from_bot": True, "text": "Run queue backlog not draining", "reply_count": 6},
+            ],
+        }
+    )
+}
 
 
 DRIVE_ANSWERED = {"ts": "1793580741.495599", "user": "", "user_name": "Yasyf (agent)", "from_claude": True, "from_bot": True, "text": "Mechanism (4:52 PM): this reads as a signal defect, not a stuck queue"}
@@ -1101,6 +1128,15 @@ def jev(approval: str) -> dict[str, object]:
 
 def ruled(*answers: dict[str, Any]) -> dict[str, str]:
     return NOT_DM | {"ccn answer search": json.dumps(list(answers))}
+
+
+def room_searches(grants: list[dict[str, Any]], revokes: list[dict[str, Any]] | None = None) -> dict[str, str | tuple[int, str]]:
+    return NOT_DM | {
+        f"ccn answer search {GRANT_LABEL}": json.dumps(grants),
+        f"ccn answer search {REVOKE_LABEL}": json.dumps(revokes or []),
+        f"ccn answer search {FOLLOWERS}": (1, "incident_room must not search per channel"),
+        f"ccn answer search {PETS}": (1, "incident_room must not search per channel"),
+    }
 
 
 def thread_read(*messages: dict[str, Any]) -> dict[str, str]:
@@ -1649,6 +1685,25 @@ on(
             case(ROOM_POST, tool="slack_send", **said("status?"), commands=ruled(LABELED_GRANT) | PAGES_HISTORY | room_opened(ROOM, answered=False)) >> DENY,
             case(ROOM_POST, tool="slack_send", **said("status?"), commands=ruled(LABELED_GRANT) | PAGES_HISTORY | room_opened(ROOM, by="Alex (claude)")) >> DENY,
             case(ROOM_POST, tool="slack_send", **said("status?"), commands=ruled(LABELED_GRANT, EVERY_BUG_GRANT) | PAGES_HISTORY | room_opened("C0OTHER0001") | {f"{CC_SLACK} history --channel solved": (1, "channel_not_found")}) >> DENY,
+            case(ROOM_POST, tool="slack_send", **said("status?"), commands=room_searches([LABELED_GRANT], [REVOKED]) | {f"{CC_SLACK} history --channel {FOLLOWERS}": (1, "revoked channel must not read history")}) >> DENY,
+            case(ROOM_POST, tool="slack_send", **said("status?"), commands=room_searches([], [REVOKED]) | PAGES_HISTORY | room_opened(ROOM)) >> DENY,
+            case(
+                ROOM_POST,
+                tool="slack_send",
+                **said("status?"),
+                commands=room_searches([LABELED_GRANT, PETS_GRANT], [REVOKED])
+                | {f"{CC_SLACK} history --channel {FOLLOWERS}": (1, "revoked channel must not read history")}
+                | PETS_HISTORY
+                | {
+                    f"{CC_SLACK} thread --json --channel {PETS} --thread 1793580376.381769": room_opened("C0OTHER0001")[f"{CC_SLACK} thread --json"],
+                    f"{CC_SLACK} thread --json --channel {PETS} --thread 1793580399.000001": room_opened(ROOM)[f"{CC_SLACK} thread --json"],
+                },
+            )
+            >> ALLOW,
+            case(ROOM_POST, tool="slack_send", **said("status?"), commands=room_searches([LABELED_GRANT], [REVOKED | {"tags": []}]) | PAGES_HISTORY | room_opened(ROOM)) >> ALLOW,
+            case(ROOM_POST, tool="slack_send", **said("status?"), commands=room_searches([LABELED_GRANT | {"tags": ["owner-ruling", BOARD_ANSWER, f"slack-grant:{FOLLOWERS}"]}]) | PAGES_HISTORY | room_opened(ROOM)) >> DENY,
+            case(ROOM_POST, tool="slack_send", **said("status?"), commands=room_searches([LABELED_GRANT, PETS_GRANT]) | PAGES_HISTORY | PETS_HISTORY | room_opened("C0OTHER0001")) >> DENY,
+            case(ROOM_POST, tool="slack_send", **said(f"post that update in {ROOM}"), commands=room_searches([LABELED_GRANT]) | PAGES_HISTORY | room_opened("C0OTHER0001"), decide=jev(said_evidence(f"post that update in {ROOM}", PROMPTED_AT, "prompt").id)) >> ALLOW,
             case({"channel_id": "C0GROUPDM01", "thread_ts": PRIYA_THREAD["thread_ts"], "text": PRIYA_THREAD["text"]}, **said("status?"), commands=PRIYA_DM | {"ccn answer search slack-grant:": (1, "a DM write never sweeps the grants")}) >> DENY,
             case(DANA | {"text": "fix is out"}, tool="slack_reply", **said("status?"), commands=ruled(LABELED_GRANT) | thread_read(DANA_OPENED)) >> DENY,
             case(DANA | {"channel_id": ROOM, "text": "fix is out"}, **said("status?"), commands=ruled(LABELED_GRANT) | PAGE_REPLY_READ | {"ccn answer search slack-grant:": (1, "a thread write never sweeps the grants")}) >> DENY,
