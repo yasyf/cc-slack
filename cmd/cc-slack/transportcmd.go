@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 
 	"github.com/spf13/cobra"
@@ -23,7 +24,7 @@ final text and blocks.`,
 	for _, op := range []string{"send", "reply", "edit", "delete", "react", "status"} {
 		c.AddCommand(transportOpCmd(op))
 	}
-	c.AddCommand(transportChannelCreateCmd())
+	c.AddCommand(transportChannelCreateCmd(), transportHearCmd(), transportCanvasCmd())
 	return c
 }
 
@@ -52,6 +53,47 @@ func transportChannelCreateCmd() *cobra.Command {
 	f.StringArrayVar(&req.Users, "user", nil, "Slack user id to invite (repeatable)")
 	f.BoolVar(&req.Private, "private", false, "create a private channel")
 	f.BoolVar(&req.DryRun, "dry-run", false, "write nothing; print what would be sent")
+	return c
+}
+
+func transportHearCmd() *cobra.Command {
+	req := transportRequest{Op: "hear"}
+	c := &cobra.Command{
+		Use:   "hear",
+		Short: "Name every channel whose messages are kept for the subscriber, in place of the ones named before",
+		Args:  cobra.NoArgs,
+		RunE: func(c *cobra.Command, _ []string) error {
+			return runTransport(c, req)
+		},
+	}
+	f := c.Flags()
+	f.StringArrayVar(&req.Channels, "channel", []string{}, "a conversation id the subscriber hears (repeatable); none hears no named channel")
+	f.BoolVar(&req.DryRun, "dry-run", false, "write nothing; print the channels that would be heard")
+	return c
+}
+
+func transportCanvasCmd() *cobra.Command {
+	req := transportRequest{Op: "canvas"}
+	c := &cobra.Command{
+		Use:   "canvas",
+		Short: "Draw this app's own canvas tab of a title in a channel, created the first time and redrawn after",
+		Args:  cobra.NoArgs,
+		RunE: func(c *cobra.Command, _ []string) error {
+			if req.Text == "" {
+				page, err := io.ReadAll(c.InOrStdin())
+				if err != nil {
+					return err
+				}
+				req.Text = string(page)
+			}
+			return runTransport(c, req)
+		},
+	}
+	f := c.Flags()
+	f.StringVar(&req.Channel, "channel", "", "the conversation id whose canvas tab this draws")
+	f.StringVar(&req.Name, "title", "", "the tab's title")
+	f.StringVar(&req.Text, "text", "", "the page's markdown; read from stdin when left out")
+	f.BoolVar(&req.DryRun, "dry-run", false, "write nothing; print the target")
 	return c
 }
 

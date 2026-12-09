@@ -27,6 +27,7 @@ const (
 	reactionEventType = "cc_slack_reaction"
 	deletedSubtype    = "message_deleted"
 	transportKeep     = 3 * time.Hour
+	hearKey           = "hear:"
 )
 
 var transportSchema = store.Schema{DDL: `
@@ -87,6 +88,8 @@ type transport struct {
 	mu    sync.Mutex
 	wake  chan struct{}
 	drop  context.CancelFunc
+	named map[string]bool
+	// spoke hears each channel a keyed post went to, until subscribers name their channels with hear.
 	spoke map[string]bool
 }
 
@@ -102,23 +105,30 @@ func openTransport(ctx context.Context, path string) (*transport, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open transport %s: %w", path, err)
 	}
-	rows, err := st.DB().QueryContext(ctx, `SELECT DISTINCT channel_id FROM transport_keys`)
+	rows, err := st.DB().QueryContext(ctx, `SELECT DISTINCT key GLOB 'hear:*', channel_id FROM transport_keys`)
 	if err != nil {
-		return nil, fmt.Errorf("transport: read the channels it posted in: %w", err)
+		return nil, fmt.Errorf("transport: read the channels it hears: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	spoke := map[string]bool{}
+	named, spoke := map[string]bool{}, map[string]bool{}
 	for rows.Next() {
-		var channelID string
-		if err := rows.Scan(&channelID); err != nil {
+		var (
+			isNamed   bool
+			channelID string
+		)
+		if err := rows.Scan(&isNamed, &channelID); err != nil {
 			return nil, err
 		}
-		spoke[channelID] = true
+		set := spoke
+		if isNamed {
+			set = named
+		}
+		set[channelID] = true
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return &transport{st: st, now: time.Now, log: log.New(os.Stderr, "["+binaryName+" transport] ", log.LstdFlags), spoke: spoke}, nil
+	return &transport{st: st, now: time.Now, log: log.New(os.Stderr, "["+binaryName+" transport] ", log.LstdFlags), named: named, spoke: spoke}, nil
 }
 
 func (t *transport) Close() error { return t.st.Close() }
@@ -129,7 +139,7 @@ func (t *transport) hears(id identity, channelID string) bool {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.spoke[channelID]
+	return t.named[channelID] || t.spoke[channelID]
 }
 
 func (t *transport) heard(id identity) []string {
@@ -138,7 +148,34 @@ func (t *transport) heard(id identity) []string {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return slices.Sorted(maps.Keys(t.spoke))
+	heard := maps.Clone(t.spoke)
+	maps.Copy(heard, t.named)
+	return slices.Sorted(maps.Keys(heard))
+}
+
+func (t *transport) name(ctx context.Context, channels []string) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	tx, err := t.st.DB().BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("transport: begin naming channels: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM transport_keys WHERE key GLOB 'hear:*'`); err != nil {
+		return fmt.Errorf("transport: forget the named channels: %w", err)
+	}
+	named := map[string]bool{}
+	for _, channelID := range channels {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO transport_keys(key, channel_id, ts, thread_ts) VALUES (?, ?, '', '')`, hearKey+channelID, channelID); err != nil {
+			return fmt.Errorf("transport: name %s: %w", channelID, err)
+		}
+		named[channelID] = true
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("transport: commit the named channels: %w", err)
+	}
+	t.named = named
+	return nil
 }
 
 func (t *transport) keep(ctx context.Context, id identity, e transportEvent) error {
@@ -345,6 +382,7 @@ type transportRequest struct {
 	Name      string            `json:"name"`
 	Users     []string          `json:"users"`
 	Private   bool              `json:"private"`
+	Channels  []string          `json:"channels"`
 }
 
 type transportReply struct {
@@ -362,6 +400,9 @@ type transportReply struct {
 	Broadcast bool            `json:"broadcast,omitempty"`
 	DryRun    bool            `json:"dry_run,omitempty"`
 	Replayed  bool            `json:"replayed,omitempty"`
+	Channels  []string        `json:"channels,omitempty"`
+	CanvasID  string          `json:"canvas_id,omitempty"`
+	Created   bool            `json:"created,omitempty"`
 }
 
 func (a *app) serveTransport(ctx context.Context) {
@@ -445,8 +486,11 @@ func transportTarget(ctx context.Context, api slackAPI, id identity, req transpo
 
 func (a *app) transportOp(ctx context.Context, id identity, req transportRequest) (transportReply, error) {
 	api := a.newAPI(id.Token)
-	if req.Op == "channel-create" {
+	switch req.Op {
+	case "channel-create":
 		return a.transportChannelCreate(ctx, api, id, req)
+	case "hear":
+		return a.transportHear(ctx, api, id, req)
 	}
 	channelID, req, err := transportTarget(ctx, api, id, req)
 	if err != nil {
@@ -488,8 +532,51 @@ func (a *app) transportOp(ctx context.Context, id identity, req transportRequest
 		return target, transportStatus(ctx, api, id, channelID, req)
 	case "react":
 		return target, transportReact(ctx, api, channelID, req)
+	case "canvas":
+		return transportCanvas(ctx, api, id, channelID, req, target)
 	}
-	return transportReply{}, fmt.Errorf("transport has no op %q: subscribe, send, reply, edit, delete, status, react or channel-create", req.Op)
+	return transportReply{}, fmt.Errorf("transport has no op %q: subscribe, send, reply, edit, delete, status, react, hear, canvas or channel-create", req.Op)
+}
+
+func (a *app) transportHear(ctx context.Context, api slackAPI, id identity, req transportRequest) (transportReply, error) {
+	if !id.Config.Transport.Subscriber {
+		return transportReply{}, errors.New("[transport] subscriber is off in this login's config, so no channel is heard for a subscriber")
+	}
+	if req.Channels == nil {
+		return transportReply{}, errors.New("hear needs channels, every channel the subscriber hears, or [] to hear none")
+	}
+	channels := make([]string, 0, len(req.Channels))
+	for _, channel := range req.Channels {
+		channelID, err := conversationID(ctx, api, id, channel)
+		if err != nil {
+			return transportReply{}, fmt.Errorf("hear %s: %w", channel, err)
+		}
+		channels = append(channels, channelID)
+	}
+	slices.Sort(channels)
+	channels = slices.Compact(channels)
+	target := transportReply{Channels: channels, DryRun: req.DryRun}
+	if req.DryRun {
+		return target, nil
+	}
+	return target, a.transport.name(ctx, channels)
+}
+
+func transportCanvas(ctx context.Context, api slackAPI, id identity, channelID string, req transportRequest, target transportReply) (transportReply, error) {
+	if req.Name == "" || strings.TrimSpace(req.Text) == "" {
+		return transportReply{}, errors.New("canvas needs name, the tab's title, and text, its markdown")
+	}
+	target.Name = req.Name
+	if req.DryRun {
+		target.Text = req.Text
+		return target, nil
+	}
+	drawn, err := channelCanvas(ctx, api, id, channelID, req.Name, slack.DocumentContent{Type: "markdown", Markdown: req.Text}, "")
+	if err != nil {
+		return transportReply{}, err
+	}
+	target.CanvasID, target.Permalink, target.Created = drawn.CanvasID, drawn.URL, drawn.Created
+	return target, nil
 }
 
 func (a *app) transportChannelCreate(ctx context.Context, api slackAPI, id identity, req transportRequest) (transportReply, error) {
@@ -539,6 +626,9 @@ func (a *app) transportPost(ctx context.Context, api slackAPI, id identity, chan
 	text, blocks, err := transportMessage(ctx, id, req)
 	if err != nil {
 		return transportReply{}, err
+	}
+	if strings.HasPrefix(req.Key, hearKey) {
+		return transportReply{}, fmt.Errorf("a key cannot start with %q, which hear keeps its named channels under", hearKey)
 	}
 	target.Sender = cmp.Or(req.Sender, id.username())
 	if target, err = transportShown(target, text, blocks); err != nil || req.DryRun {

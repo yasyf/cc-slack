@@ -279,7 +279,11 @@ func (a *app) handleCanvas(hc daemon.HandlerCtx) daemon.Reply {
 		}
 	}
 	if b.ChannelID != "" {
-		return channelCanvas(hc.Ctx, api, id, b.ChannelID, b.Name, page, replaced)
+		drawn, err := channelCanvas(hc.Ctx, api, id, b.ChannelID, b.Name, page, replaced)
+		if err != nil {
+			return fail(fallback(actionWrite, err))
+		}
+		return ok(drawn)
 	}
 	canvasID, err := api.TabCanvasContext(hc.Ctx, id.DMChannelID, b.Name, page)
 	if err != nil {
@@ -288,16 +292,16 @@ func (a *app) handleCanvas(hc daemon.HandlerCtx) daemon.Reply {
 	return ok(canvasResult{CanvasID: canvasID, URL: canvasURL(id, canvasID), Created: true, Replaced: replaced})
 }
 
-func channelCanvas(ctx context.Context, api slackAPI, id identity, channelID, title string, page slack.DocumentContent, replaced string) daemon.Reply {
+func channelCanvas(ctx context.Context, api slackAPI, id identity, channelID, title string, page slack.DocumentContent, replaced string) (canvasResult, error) {
 	ids, err := api.ChannelCanvasIDsContext(ctx, channelID)
 	if err != nil {
-		return fail(fallback(actionWrite, err))
+		return canvasResult{}, err
 	}
 	var own []string
 	for _, canvasID := range ids {
 		file, _, _, err := api.GetFileInfoContext(ctx, canvasID, 0, 0)
 		if err != nil {
-			return fail(fallback(actionWrite, err))
+			return canvasResult{}, err
 		}
 		if ownTab(file, id, title) {
 			own = append(own, canvasID)
@@ -306,19 +310,19 @@ func channelCanvas(ctx context.Context, api slackAPI, id identity, channelID, ti
 	if len(own) == 0 {
 		canvasID, err := api.TabCanvasContext(ctx, channelID, title, page)
 		if err != nil {
-			return fail(fallback(actionWrite, err))
+			return canvasResult{}, err
 		}
-		return ok(canvasResult{CanvasID: canvasID, URL: canvasURL(id, canvasID), Created: true, Replaced: replaced})
+		return canvasResult{CanvasID: canvasID, URL: canvasURL(id, canvasID), Created: true, Replaced: replaced}, nil
 	}
 	if err := api.EditCanvasContext(ctx, slack.EditCanvasParams{CanvasID: own[0], Changes: []slack.CanvasChange{{Operation: "replace", DocumentContent: page}}}); err != nil {
-		return fail(fallback(actionWrite, err))
+		return canvasResult{}, err
 	}
 	for _, extra := range own[1:] {
 		if err := api.DeleteCanvasContext(ctx, extra); err != nil {
-			return fail(fallback(actionWrite, err))
+			return canvasResult{}, err
 		}
 	}
-	return ok(canvasResult{CanvasID: own[0], URL: canvasURL(id, own[0])})
+	return canvasResult{CanvasID: own[0], URL: canvasURL(id, own[0])}, nil
 }
 
 func deleteFullCanvas(ctx context.Context, api slackAPI, id identity, canvasID, title string) error {
