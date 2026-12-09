@@ -106,7 +106,7 @@ func TestPermissionReadsPartPresence(t *testing.T) {
 		"channel_id": "D0PEER00001",
 	})
 	dmPeer := decodePart[dmPeerResult](t, dm, "dm_peer")
-	if dmPeer.Peer != "UPEER" || dmPeer.PeerName != "alice" {
+	if dmPeer.Peer != "UPEER" || dmPeer.PeerName != "Alice Example" {
 		t.Fatalf("dm_peer for DM = %+v", dmPeer)
 	}
 	if _, present := dm["channel_info"]; present {
