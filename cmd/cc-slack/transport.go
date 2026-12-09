@@ -14,8 +14,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/slack-go/slack"
@@ -88,8 +90,62 @@ type transport struct {
 	mu   sync.Mutex
 	wake chan struct{}
 	drop context.CancelFunc
-	// named is the set of channels the subscriber hears: the last hear's channels, and nothing else.
-	named map[string]bool
+	// named maps each subscribing process pid (0 for pre-upgrade rows with no owner) to the channels it hears.
+	named map[int]map[string]bool
+}
+
+type hearRow struct {
+	key       string
+	channelID string
+}
+
+type rowQuerier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+func hearRowKey(owner int, channelID string) string {
+	return fmt.Sprintf("%s%d:%s", hearKey, owner, channelID)
+}
+
+func hearKeyOwner(key string) int {
+	raw, _, ok := strings.Cut(strings.TrimPrefix(key, hearKey), ":")
+	if !ok {
+		return 0
+	}
+	pid, _ := strconv.Atoi(raw)
+	return pid
+}
+
+func processRunning(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	err := syscall.Kill(pid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
+func addHeard(named map[int]map[string]bool, owner int, channelID string) {
+	if named[owner] == nil {
+		named[owner] = map[string]bool{}
+	}
+	named[owner][channelID] = true
+}
+
+func loadHearRows(ctx context.Context, q rowQuerier) ([]hearRow, error) {
+	rows, err := q.QueryContext(ctx, `SELECT key, channel_id FROM transport_keys WHERE key GLOB 'hear:*'`)
+	if err != nil {
+		return nil, fmt.Errorf("transport: read the channels it hears: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []hearRow
+	for rows.Next() {
+		var r hearRow
+		if err := rows.Scan(&r.key, &r.channelID); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }
 
 func transportPath() string { return filepath.Join(appPaths().StateDir(), "transport.db") }
@@ -104,21 +160,13 @@ func openTransport(ctx context.Context, path string) (*transport, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open transport %s: %w", path, err)
 	}
-	rows, err := st.DB().QueryContext(ctx, `SELECT channel_id FROM transport_keys WHERE key GLOB 'hear:*'`)
+	rows, err := loadHearRows(ctx, st.DB())
 	if err != nil {
-		return nil, fmt.Errorf("transport: read the channels it hears: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	named := map[string]bool{}
-	for rows.Next() {
-		var channelID string
-		if err := rows.Scan(&channelID); err != nil {
-			return nil, err
-		}
-		named[channelID] = true
-	}
-	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	named := map[int]map[string]bool{}
+	for _, r := range rows {
+		addHeard(named, hearKeyOwner(r.key), r.channelID)
 	}
 	return &transport{st: st, now: time.Now, log: log.New(os.Stderr, "["+binaryName+" transport] ", log.LstdFlags), named: named}, nil
 }
@@ -131,7 +179,12 @@ func (t *transport) hears(id identity, channelID string) bool {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.named[channelID]
+	for _, channels := range t.named {
+		if channels[channelID] {
+			return true
+		}
+	}
+	return false
 }
 
 func (t *transport) heard(id identity) []string {
@@ -140,10 +193,14 @@ func (t *transport) heard(id identity) []string {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return slices.Sorted(maps.Keys(t.named))
+	union := map[string]bool{}
+	for _, channels := range t.named {
+		maps.Copy(union, channels)
+	}
+	return slices.Sorted(maps.Keys(union))
 }
 
-func (t *transport) name(ctx context.Context, channels []string) error {
+func (t *transport) name(ctx context.Context, owner int, channels []string) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	tx, err := t.st.DB().BeginTx(ctx, nil)
@@ -151,15 +208,40 @@ func (t *transport) name(ctx context.Context, channels []string) error {
 		return fmt.Errorf("transport: begin naming channels: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `DELETE FROM transport_keys WHERE key GLOB 'hear:*'`); err != nil {
-		return fmt.Errorf("transport: forget the named channels: %w", err)
+	existing, err := loadHearRows(ctx, tx)
+	if err != nil {
+		return err
 	}
-	named := map[string]bool{}
+	alive := map[int]bool{}
+	named := map[int]map[string]bool{}
+	var stale []string
+	for _, r := range existing {
+		rowOwner := hearKeyOwner(r.key)
+		if rowOwner == owner {
+			stale = append(stale, r.key)
+			continue
+		}
+		running, checked := alive[rowOwner]
+		if !checked {
+			running = processRunning(rowOwner)
+			alive[rowOwner] = running
+		}
+		if !running {
+			stale = append(stale, r.key)
+			continue
+		}
+		addHeard(named, rowOwner, r.channelID)
+	}
+	for _, key := range stale {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM transport_keys WHERE key = ?`, key); err != nil {
+			return fmt.Errorf("transport: forget %s: %w", key, err)
+		}
+	}
 	for _, channelID := range channels {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO transport_keys(key, channel_id, ts, thread_ts) VALUES (?, ?, '', '')`, hearKey+channelID, channelID); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO transport_keys(key, channel_id, ts, thread_ts) VALUES (?, ?, '', '')`, hearRowKey(owner, channelID), channelID); err != nil {
 			return fmt.Errorf("transport: name %s: %w", channelID, err)
 		}
-		named[channelID] = true
+		addHeard(named, owner, channelID)
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("transport: commit the named channels: %w", err)
@@ -373,6 +455,7 @@ type transportRequest struct {
 	Users     []string          `json:"users"`
 	Private   bool              `json:"private"`
 	Channels  []string          `json:"channels"`
+	Owner     int               `json:"owner"`
 }
 
 type transportReply struct {
@@ -532,6 +615,9 @@ func (a *app) transportHear(ctx context.Context, api slackAPI, id identity, req 
 	if !id.Config.Transport.Subscriber {
 		return transportReply{}, errors.New("[transport] subscriber is off in this login's config, so no channel is heard for a subscriber")
 	}
+	if req.Owner <= 0 {
+		return transportReply{}, errors.New("hear needs owner, the pid of the subscribing process")
+	}
 	if req.Channels == nil {
 		return transportReply{}, errors.New("hear needs channels, every channel the subscriber hears, or [] to hear none")
 	}
@@ -549,7 +635,7 @@ func (a *app) transportHear(ctx context.Context, api slackAPI, id identity, req 
 	if req.DryRun {
 		return target, nil
 	}
-	return target, a.transport.name(ctx, channels)
+	return target, a.transport.name(ctx, req.Owner, channels)
 }
 
 func transportCanvas(ctx context.Context, api slackAPI, id identity, channelID string, req transportRequest, target transportReply) (transportReply, error) {
