@@ -187,8 +187,9 @@ func TestPermissionReadsFailingPartLeavesOthersOK(t *testing.T) {
 			"channel_id": roomTarget,
 			"tag":        boardTag,
 		})
-		if parts["rooms"].Error == "" || len(parts["rooms"].OK) != 0 {
-			t.Fatalf("rooms should fail on history error, got %+v", parts["rooms"])
+		rooms := decodePart[roomsAnnouncedResult](t, parts, "rooms")
+		if len(rooms.AnnouncedIn) != 0 || rooms.Failed[roomAlertChan] == "" || len(rooms.Failed) != 1 {
+			t.Fatalf("rooms should name %s as failed, got %+v", roomAlertChan, rooms)
 		}
 		decodePart[dmPeerResult](t, parts, "dm_peer")
 		decodePart[channelInfo](t, parts, "channel_info")
@@ -222,13 +223,14 @@ func TestPermissionReadsFailingPartLeavesOthersOK(t *testing.T) {
 	})
 }
 
-func TestPermissionReadsAnnouncedInCollectsAllSortedAndExcludesSelf(t *testing.T) {
+func TestPermissionReadsAnnouncedInReadsGrantedChannelsOnly(t *testing.T) {
 	repo := filepath.Join(t.TempDir(), "repo")
 	initFakeGitRepo(t, repo)
 	const (
 		alphaChan = "C0ALPHA0001"
 		zebraChan = "C0ZEBRA0001"
 		quietChan = "C0QUIET0001"
+		boardChan = "C0BOARD0001"
 	)
 	payload := []map[string]any{
 		{"id": "g1", "title": "Grant zebra", "body": "ok", "updated_at": "2026-10-16T20:16:11Z", "tags": []string{"slack-grant:" + zebraChan}, "superseded_by": nil},
@@ -236,6 +238,7 @@ func TestPermissionReadsAnnouncedInCollectsAllSortedAndExcludesSelf(t *testing.T
 		{"id": "r2", "title": "Revoke alpha", "body": "stop", "updated_at": "2026-10-16T20:16:13Z", "tags": []string{"slack-revoke:" + alphaChan}, "superseded_by": nil},
 		{"id": "g3", "title": "Grant quiet", "body": "ok", "updated_at": "2026-10-16T20:16:14Z", "tags": []string{"slack-grant:" + quietChan}, "superseded_by": nil},
 		{"id": "g4", "title": "Grant self", "body": "ok", "updated_at": "2026-10-16T20:16:15Z", "tags": []string{"slack-grant:" + roomTarget}, "superseded_by": nil},
+		{"id": "g5", "title": "Grant board", "body": "ok", "updated_at": "2026-10-16T20:16:16Z", "tags": []string{"slack-grant:" + boardChan, boardLabel}, "superseded_by": nil},
 	}
 
 	l := startDaemon(t, func(a *app) {
@@ -256,13 +259,15 @@ func TestPermissionReadsAnnouncedInCollectsAllSortedAndExcludesSelf(t *testing.T
 	addAnnouncement(alphaChan, "1800000003.000100", roomTarget)
 	addAnnouncement(quietChan, "1800000004.000100", roomOther)
 	addAnnouncement(roomTarget, "1800000005.000100", roomTarget)
+	addAnnouncement(boardChan, "1800000006.000100", roomTarget)
+	l.slack.fail(historyOf(alphaChan), slack.SlackErrorResponse{Err: "not_in_channel"})
 
 	parts := callPermissionReads(t, l, map[string]any{
 		"repo_root":  repo,
 		"channel_id": roomTarget,
 	})
 	rooms := decodePart[roomsAnnouncedResult](t, parts, "rooms")
-	if !slices.Equal(rooms.AnnouncedIn, []string{alphaChan, zebraChan}) {
-		t.Fatalf("announced_in = %v, want [%s %s]", rooms.AnnouncedIn, alphaChan, zebraChan)
+	if !slices.Equal(rooms.AnnouncedIn, []string{boardChan, zebraChan}) || len(rooms.Failed) != 0 {
+		t.Fatalf("rooms = %+v, want announced_in [%s %s] and no failures: a revoked channel is never read", rooms, boardChan, zebraChan)
 	}
 }
