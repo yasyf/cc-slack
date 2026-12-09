@@ -141,6 +141,8 @@ func root() *cobra.Command {
 		channelCmd(d, opChannelTopic, approveTopic, "Set a Slack channel's topic as the Claude app"),
 		channelCmd(d, opChannelJoin, approveJoin, "Add the Claude app to a Slack channel, inviting it as you when the channel is private"),
 		revokeCmd(d),
+		grantsCmd(d),
+		roomsCmd(d),
 		invokeCmd(d),
 		superviseCmd(),
 	)

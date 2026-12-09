@@ -9,7 +9,7 @@ import sqlite3
 import subprocess
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -61,9 +61,6 @@ ASKS = re.compile(r"\?|\b(?:please|pls|could you|can you|would you|let (?:me|us)
 BARE_URL = re.compile(r"https?://\S+")
 REVOKE_LABEL = "slack-revoke:"
 NO_STORE = "open git repository"
-ROOM_OPENED = re.compile(r"Incident opened:\W*<#(C[A-Z0-9]+)")
-ROOM_PAGES = "10"
-ROOM_WORKERS = 6
 AGENT_POSTER = re.compile(r" \([^()]+\)$")
 OWNER = "from:owner"
 CITED_GRANT = re.compile(r"\bgrant=([0-9a-f]{7,40})\b")
@@ -368,11 +365,24 @@ class StoreReads(dict[str, list[dict[str, Any]]]):
     pass
 
 
+class GrantAnswers(list[dict[str, Any]]):
+    pass
+
+
 def live_answers(ctx: Context, term: str) -> list[dict[str, Any]]:
     reads = ctx.fact(StoreReads, lambda _: StoreReads())
     if term not in reads:
         reads[term] = sorted((answer for answer in answers_naming(live(ctx), term) if not answer.get("superseded_by")), key=written_at)
     return reads[term]
+
+
+def grant_answers(ctx: Context) -> list[dict[str, Any]]:
+    def read(ctx: Context) -> GrantAnswers:
+        repo = str(live(ctx).cwd or reqenv.cwd())
+        answers = cc_slack("grants", "--repo", repo).get("answers") or []
+        return GrantAnswers(sorted((answer for answer in answers if not answer.get("superseded_by")), key=written_at))
+
+    return ctx.fact(GrantAnswers, read)
 
 
 def standing(answer: dict[str, Any], channel: str, thread: str) -> bool | None:
@@ -399,45 +409,25 @@ class Standing:
 def decided(ctx: Context, channel: str, thread: str, *, answers: list[dict[str, Any]] | None = None) -> Standing:
     found = [
         Standing(answer, grants)
-        for answer in (live_answers(ctx, channel) if answers is None else answers)
+        for answer in (grant_answers(ctx) if answers is None else answers)
         if (grants := standing(answer, channel, thread)) is not None and (not grants or BOARD_ANSWER not in answer.get("tags", ()) or Named().matches(answer["title"], ctx))
     ]
     return found[-1] if found else Standing()
 
 
-def announced(conv: Conversation) -> set[str]:
-    messages = read_thread(conv).messages
-    if not any(message.from_claude and AGENT_POSTER.search(message.user_name) for message in messages):
-        return set()
-    return {opened[1] for message in messages if message.from_bot and not AGENT_POSTER.search(message.user_name) for opened in ROOM_OPENED.finditer(message.text)}
-
-
 def incident_room(ctx: Context, room: str) -> Standing:
     if not CHANNEL_ID.fullmatch(room):
         return Standing()
-    grants = live_answers(ctx, GRANT_LABEL)
-    candidates = sorted({tag.removeprefix(GRANT_LABEL) for answer in grants for tag in answer.get("tags", ()) if tag.startswith(GRANT_LABEL) and CHANNEL_ID.fullmatch(tag.removeprefix(GRANT_LABEL))} - {room})
+    answers = grant_answers(ctx)
+    candidates = sorted({tag.removeprefix(GRANT_LABEL) for answer in answers for tag in answer.get("tags", ()) if tag.startswith(GRANT_LABEL) and CHANNEL_ID.fullmatch(tag.removeprefix(GRANT_LABEL))} - {room})
     if not candidates:
         return Standing()
-    answers = sorted({answer["id"]: answer for answer in (*grants, *live_answers(ctx, REVOKE_LABEL))}.values(), key=written_at)
     channels = {channel: found for channel in candidates if (found := decided(ctx, channel, "", answers=answers)).grants}
     if not channels:
         return Standing()
-    pool = ThreadPoolExecutor(max_workers=ROOM_WORKERS, thread_name_prefix=GATE)
-    try:
-        histories = {pool.submit(copy_context().run, cc_slack, "history", "--channel", channel, "--json", "--limit", ROOM_PAGES): channel for channel in channels}
-        threads = {
-            pool.submit(copy_context().run, announced, Conversation(histories[job], page["ts"])): channels[histories[job]]
-            for job in as_completed(histories)
-            for page in job.result()["messages"]
-            if int(page.get("reply_count") or 0)
-        }
-        for job in as_completed(threads):
-            if room in job.result():
-                return threads[job]
-        return Standing()
-    finally:
-        pool.shutdown(wait=False, cancel_futures=True)
+    in_args = [arg for channel in channels for arg in ("--in", channel)]
+    found = cc_slack("rooms", "announced", "--room", room, *in_args).get("channel_id") or ""
+    return channels.get(found, Standing())
 
 
 def standing_of(ctx: Context) -> Standing:
@@ -507,7 +497,7 @@ def solved_grants(ctx: Context) -> list[dict[str, Any]]:
         return []
     channel = ctx.place["channel"]
     labels = {f"{GRANT_LABEL}{channel}{SOLVED}", SOLVED_EVERYWHERE}
-    return [answer for term in (channel, SOLVED_EVERYWHERE) for answer in live_answers(ctx, term) if labels & set(answer.get("tags", ()))]
+    return [answer for answer in grant_answers(ctx) if labels & set(answer.get("tags", ()))]
 
 
 def plain(text: str) -> bool:
@@ -532,7 +522,7 @@ class ClaimLine(CustomTicketCondition):
     def evidence(self, ctx: Context) -> list[Evidence] | None:
         channel = ctx.place["channel"]
         write = pending(live(ctx))[0]
-        grants = [answer for answer in live_answers(ctx, channel) if f"{GRANT_LABEL}{channel}{CLAIMS}" in answer.get("tags", ())]
+        grants = [answer for answer in grant_answers(ctx) if f"{GRANT_LABEL}{channel}{CLAIMS}" in answer.get("tags", ())]
         if not grants or write.verb != "post" or write.files or write.fields.get("blocks") or "\n" in write.text.strip() or check_post().check(write.text):
             return None
         if ctx.place["thread"] and not own_claim(ctx):
@@ -1029,6 +1019,8 @@ NOT_DM = {
     f"{CC_SLACK} thread": f"thread {DANA_THREAD} in {FOLLOWERS}\n2026-10-12 19:47  {DANA_THREAD}  Dana    {DANA_OPENED['text']}\n",
     f"{CC_SLACK} thread --json": json.dumps({"messages": [DANA_OPENED]}),
     f"{CC_SLACK} history": json.dumps({"channel_id": FOLLOWERS, "messages": []}),
+    f"{CC_SLACK} grants": json.dumps({"answers": []}),
+    f"{CC_SLACK} rooms announced": json.dumps({"room": "", "channel_id": ""}),
     f"{CC_SLACK} whoami": json.dumps({"username": "Wren (agent)"}),
     "ccn answer search": "[]",
     "cc-present outcomes": "{}",
@@ -1100,26 +1092,6 @@ REVOKED = LABELED_GRANT | {"id": "d0d0d0d0d0d0d0d0", "updated_at": "2026-10-17T0
 PETS_GRANT = LABELED_GRANT | {"id": "a1a1a1a1a1a1a1a1", "tags": ["owner-ruling", "scope:durable", f"slack-grant:{PETS}"]}
 ROOM = "C0ROOM00001"
 ROOM_POST = {"channel_id": ROOM, "text": "Mechanism: the monitor reads a snapshot taken before runs are assigned; the fix is releasing", "no_watch": True}
-PAGES_HISTORY = {f"{CC_SLACK} history": json.dumps({"channel_id": FOLLOWERS, "messages": [{"ts": "1793580376.381769", "user_name": "Wadsworth", "from_bot": True, "text": "Run queue backlog not draining", "reply_count": 6}]})}
-PETS_HISTORY = {
-    f"{CC_SLACK} history --channel {PETS}": json.dumps(
-        {
-            "channel_id": PETS,
-            "messages": [
-                {"ts": "1793580376.381769", "user_name": "Wadsworth", "from_bot": True, "text": "Unrelated alert", "reply_count": 2},
-                {"ts": "1793580399.000001", "user_name": "Wadsworth", "from_bot": True, "text": "Run queue backlog not draining", "reply_count": 6},
-            ],
-        }
-    )
-}
-
-
-DRIVE_ANSWERED = {"ts": "1793580741.495599", "user": "", "user_name": "Yasyf (agent)", "from_claude": True, "from_bot": True, "text": "Mechanism (4:52 PM): this reads as a signal defect, not a stuck queue"}
-
-
-def room_opened(room: str, *, from_bot: bool = True, by: str = "Wadsworth", answered: bool = True) -> dict[str, str]:
-    opened = {"ts": "1793581646.621179", "user": "", "user_name": by, "from_claude": from_bot, "from_bot": from_bot, "text": f":mega: *Incident opened: <#{room}>*\nThe chart, incident doc and every update are there"}
-    return thread_read(*([DRIVE_ANSWERED] if answered else []), opened)
 
 
 def jev(approval: str) -> dict[str, object]:
@@ -1127,15 +1099,21 @@ def jev(approval: str) -> dict[str, object]:
 
 
 def ruled(*answers: dict[str, Any]) -> dict[str, str]:
-    return NOT_DM | {"ccn answer search": json.dumps(list(answers))}
+    listed = list(answers)
+    return NOT_DM | {"ccn answer search": json.dumps(listed), f"{CC_SLACK} grants": json.dumps({"answers": listed})}
 
 
-def room_searches(grants: list[dict[str, Any]], revokes: list[dict[str, Any]] | None = None) -> dict[str, str | tuple[int, str]]:
-    return NOT_DM | {
-        f"ccn answer search {GRANT_LABEL}": json.dumps(grants),
-        f"ccn answer search {REVOKE_LABEL}": json.dumps(revokes or []),
+def room_announced(channel: str, *in_channels: str, room: str = ROOM) -> dict[str, str | tuple[int, str]]:
+    in_args = "".join(f" --in {ch}" for ch in in_channels)
+    return {
+        f"{CC_SLACK} history": (1, "incident_room must query the daemon rooms index"),
+        f"{CC_SLACK} thread --json": (1, "incident_room must query the daemon rooms index"),
+        f"ccn answer search {GRANT_LABEL}": (1, "incident_room must read grants from the daemon"),
+        f"ccn answer search {REVOKE_LABEL}": (1, "incident_room must read grants from the daemon"),
         f"ccn answer search {FOLLOWERS}": (1, "incident_room must not search per channel"),
         f"ccn answer search {PETS}": (1, "incident_room must not search per channel"),
+        f"{CC_SLACK} rooms announced": (1, "unexpected rooms announced arguments"),
+        f"{CC_SLACK} rooms announced --room {room}{in_args}": json.dumps({"room": room, "channel_id": channel}),
     }
 
 
@@ -1285,7 +1263,7 @@ LEDGER_CITED = {"reason": "the owner's ledger row asks for this reply", "allow":
 LEDGER_ENV = ENABLED | {"CLAUDE_CONFIG_DIR": str(FIXTURES / "config")}
 DRIVE_ENV_SET = ENABLED | {"CLAUDE_LONG_RUNNING_DRIVE": "brook"}
 LANE_ENV_SET = ENABLED | {"CLAUDE_LONG_RUNNING_LANE": "brook/j42"}
-UNREADABLE = NOT_DM | {f"{CC_SLACK} thread": (1, "unreachable"), f"{CC_SLACK} channel-info": (1, "unreachable"), f"{CC_SLACK} history": (1, "unreachable"), "ccn answer": (1, "unreachable"), "cc-present outcomes": (1, "unreachable")}
+UNREADABLE = NOT_DM | {f"{CC_SLACK} thread": (1, "unreachable"), f"{CC_SLACK} channel-info": (1, "unreachable"), f"{CC_SLACK} history": (1, "unreachable"), f"{CC_SLACK} grants": (1, "unreachable"), f"{CC_SLACK} rooms announced": (1, "unreachable"), "ccn answer": (1, "unreachable"), "cc-present outcomes": (1, "unreachable")}
 OWNER_DM = "D0OWNDM0001"
 ORDER_TS = f"{time.time() - 60:.6f}"
 STALE_TS = f"{time.time() - 3600:.6f}"
@@ -1593,8 +1571,8 @@ on(
             case(command=f"{SLACK_POST} send --channel {FOLLOWERS} --thread {DANA_THREAD} --text 'Could you send the raw log?'", **said("status?"), commands=ruled(EVERY_THREAD_GRANT) | thread_read(DANA_OPENED)) >> DENY,
             case(NEW_ASK, **said("status?"), commands=ruled(THREAD_GRANT) | thread_read(DANA_OPENED), decide=THREAD_GRANT_PERMITS) >> ALLOW,
             case(DANA | {"text": "fix is out"}, **said("status?"), commands=ruled(EVERY_THREAD_GRANT) | thread_read(DANA_OPENED), decide={"error": TimeoutError("jev down")}, llm=LLM_SILENT) >> ALLOW,
-            case(PRIYA_THREAD, **said("status?"), commands=PRIYA_DM | {"ccn answer search": json.dumps([LABELED_GRANT | {"tags": [f"slack-grant:{PRIYA_USER}"]}])}, decide=LABELED_GRANT_PERMITS) >> ALLOW,
-            case(PRIYA_THREAD, **said("status?"), commands=PRIYA_DM | {"ccn answer search": json.dumps([LABELED_GRANT | {"tags": [f"slack-grant:{PRIYA_USER}"]}])}) >> DENY,
+            case(PRIYA_THREAD, **said("status?"), commands=PRIYA_DM | {f"{CC_SLACK} grants": json.dumps({"answers": [LABELED_GRANT | {"tags": [f"slack-grant:{PRIYA_USER}"]}]})}, decide=LABELED_GRANT_PERMITS) >> ALLOW,
+            case(PRIYA_THREAD, **said("status?"), commands=PRIYA_DM | {f"{CC_SLACK} grants": json.dumps({"answers": [LABELED_GRANT | {"tags": [f"slack-grant:{PRIYA_USER}"]}]})}) >> DENY,
             case(NEW_ASK, transcript=owner_answered(DANA_ASKED, ["Yes", "No"], "Yes", id="dana"), tickets=[posted_once(evidence=(TAPPED,))], decide={"error": TimeoutError("jev down")}, llm=LLM_SILENT) >> ALLOW,
             case(NEW_ASK, **said("status?"), commands=NOT_DM | {f"{CC_SLACK} dm-peer": (1, "ratelimited")}, tickets=[posted_once()]) >> ALLOW,
             case(tickets=[covering({"channel": FOLLOWERS, "thread": "1791866612.381629"})]) >> DENY,
@@ -1678,35 +1656,20 @@ on(
             case(DANA | {"text": "fix is out"}, **said("status?"), commands=ruled(LABELED_GRANT) | PAGE_REPLY_READ, decide=LABELED_GRANT_PERMITS) >> ALLOW,
             case(command=PAGE_REPLY, **said("status?"), commands=ruled(PAGE_GRANT) | PAGE_REPLY_READ | {f"{CC_SLACK} channel-info --channel {FOLLOWERS}": (1, "timed out")}, decide=PAGE_GRANT_PERMITS) >> Rewrite(pattern="--ticket-agent main"),
             case(LANDED, tool="slack_send", **said("status?"), commands=ruled(LABELED_GRANT, REVOKED)) >> DENY,
-            case(ROOM_POST, tool="slack_send", **said("status?"), commands=ruled(LABELED_GRANT) | PAGES_HISTORY | room_opened(ROOM)) >> ALLOW,
-            case(ROOM_POST, tool="slack_send", **said("status?"), commands=ruled(LABELED_GRANT) | PAGES_HISTORY | room_opened("C0OTHER0001")) >> DENY,
-            case(ROOM_POST, tool="slack_send", **said("status?"), commands=ruled(LABELED_GRANT) | PAGES_HISTORY | room_opened(ROOM, from_bot=False)) >> DENY,
-            case(ROOM_POST, tool="slack_send", **said("status?"), commands=ruled(LABELED_GRANT, REVOKED) | PAGES_HISTORY | room_opened(ROOM)) >> DENY,
-            case(ROOM_POST, tool="slack_send", **said("status?"), commands=ruled(LABELED_GRANT) | PAGES_HISTORY | room_opened(ROOM, answered=False)) >> DENY,
-            case(ROOM_POST, tool="slack_send", **said("status?"), commands=ruled(LABELED_GRANT) | PAGES_HISTORY | room_opened(ROOM, by="Alex (claude)")) >> DENY,
-            case(ROOM_POST, tool="slack_send", **said("status?"), commands=ruled(LABELED_GRANT, EVERY_BUG_GRANT) | PAGES_HISTORY | room_opened("C0OTHER0001") | {f"{CC_SLACK} history --channel solved": (1, "channel_not_found")}) >> DENY,
-            case(ROOM_POST, tool="slack_send", **said("status?"), commands=room_searches([LABELED_GRANT], [REVOKED]) | {f"{CC_SLACK} history --channel {FOLLOWERS}": (1, "revoked channel must not read history")}) >> DENY,
-            case(ROOM_POST, tool="slack_send", **said("status?"), commands=room_searches([], [REVOKED]) | PAGES_HISTORY | room_opened(ROOM)) >> DENY,
-            case(
-                ROOM_POST,
-                tool="slack_send",
-                **said("status?"),
-                commands=room_searches([LABELED_GRANT, PETS_GRANT], [REVOKED])
-                | {f"{CC_SLACK} history --channel {FOLLOWERS}": (1, "revoked channel must not read history")}
-                | PETS_HISTORY
-                | {
-                    f"{CC_SLACK} thread --json --channel {PETS} --thread 1793580376.381769": room_opened("C0OTHER0001")[f"{CC_SLACK} thread --json"],
-                    f"{CC_SLACK} thread --json --channel {PETS} --thread 1793580399.000001": room_opened(ROOM)[f"{CC_SLACK} thread --json"],
-                },
-            )
-            >> ALLOW,
-            case(ROOM_POST, tool="slack_send", **said("status?"), commands=room_searches([LABELED_GRANT], [REVOKED | {"tags": []}]) | PAGES_HISTORY | room_opened(ROOM)) >> ALLOW,
-            case(ROOM_POST, tool="slack_send", **said("status?"), commands=room_searches([LABELED_GRANT | {"tags": ["owner-ruling", BOARD_ANSWER, f"slack-grant:{FOLLOWERS}"]}]) | PAGES_HISTORY | room_opened(ROOM)) >> DENY,
-            case(ROOM_POST, tool="slack_send", **said("status?"), commands=room_searches([LABELED_GRANT, PETS_GRANT]) | PAGES_HISTORY | PETS_HISTORY | room_opened("C0OTHER0001")) >> DENY,
-            case(ROOM_POST, tool="slack_send", **said(f"post that update in {ROOM}"), commands=room_searches([LABELED_GRANT]) | PAGES_HISTORY | room_opened("C0OTHER0001"), decide=jev(said_evidence(f"post that update in {ROOM}", PROMPTED_AT, "prompt").id)) >> ALLOW,
-            case({"channel_id": "C0GROUPDM01", "thread_ts": PRIYA_THREAD["thread_ts"], "text": PRIYA_THREAD["text"]}, **said("status?"), commands=PRIYA_DM | {"ccn answer search slack-grant:": (1, "a DM write never sweeps the grants")}) >> DENY,
+            case(ROOM_POST, tool="slack_send", **said("status?"), commands=ruled(LABELED_GRANT) | room_announced(FOLLOWERS, FOLLOWERS)) >> ALLOW,
+            case(ROOM_POST, tool="slack_send", **said("status?"), commands=ruled(LABELED_GRANT) | room_announced("", FOLLOWERS)) >> DENY,
+            case(ROOM_POST, tool="slack_send", **said("status?"), commands=ruled(LABELED_GRANT, REVOKED) | {f"{CC_SLACK} rooms announced": (1, "revoked channel must not query rooms")}) >> DENY,
+            case(ROOM_POST, tool="slack_send", **said("status?"), commands=ruled(REVOKED) | {f"{CC_SLACK} rooms announced": (1, "revoke-only must not query rooms")}) >> DENY,
+            case(ROOM_POST, tool="slack_send", **said("status?"), commands=ruled(LABELED_GRANT, REVOKED | {"tags": ["owner-ruling", f"slack-revoke:{ROOM}"]}) | {f"{CC_SLACK} rooms announced": (1, "revoked room must stay revoked without querying rooms")}) >> DENY,
+            case(ROOM_POST, tool="slack_send", **said("status?"), commands=ruled(LABELED_GRANT, EVERY_BUG_GRANT) | room_announced("", FOLLOWERS)) >> DENY,
+            case(ROOM_POST, tool="slack_send", **said("status?"), commands=ruled(LABELED_GRANT, PETS_GRANT, REVOKED) | room_announced(PETS, PETS)) >> ALLOW,
+            case(ROOM_POST, tool="slack_send", **said("status?"), commands=ruled(LABELED_GRANT, REVOKED | {"tags": []}) | room_announced(FOLLOWERS, FOLLOWERS)) >> ALLOW,
+            case(ROOM_POST, tool="slack_send", **said("status?"), commands=ruled(LABELED_GRANT | {"tags": ["owner-ruling", BOARD_ANSWER, f"slack-grant:{FOLLOWERS}"]}) | {f"{CC_SLACK} rooms announced": (1, "board-answer grant must not query rooms")}) >> DENY,
+            case(ROOM_POST, tool="slack_send", **said("status?"), commands=ruled(LABELED_GRANT, PETS_GRANT) | room_announced("", FOLLOWERS, PETS)) >> DENY,
+            case(ROOM_POST, tool="slack_send", **said(f"post that update in {ROOM}"), commands=ruled(LABELED_GRANT) | room_announced("", FOLLOWERS), decide=jev(said_evidence(f"post that update in {ROOM}", PROMPTED_AT, "prompt").id)) >> ALLOW,
+            case({"channel_id": "C0GROUPDM01", "thread_ts": PRIYA_THREAD["thread_ts"], "text": PRIYA_THREAD["text"]}, **said("status?"), commands=PRIYA_DM | {f"{CC_SLACK} rooms announced": (1, "a DM write never queries rooms")}) >> DENY,
             case(DANA | {"text": "fix is out"}, tool="slack_reply", **said("status?"), commands=ruled(LABELED_GRANT) | thread_read(DANA_OPENED)) >> DENY,
-            case(DANA | {"channel_id": ROOM, "text": "fix is out"}, **said("status?"), commands=ruled(LABELED_GRANT) | PAGE_REPLY_READ | {"ccn answer search slack-grant:": (1, "a thread write never sweeps the grants")}) >> DENY,
+            case(DANA | {"channel_id": ROOM, "text": "fix is out"}, **said("status?"), commands=ruled(LABELED_GRANT) | PAGE_REPLY_READ | {f"{CC_SLACK} rooms announced": (1, "a thread write never queries rooms")}) >> DENY,
             case(command=PAGE_REPLY, **said("status?"), commands=ruled(PAGE_GRANT) | PAGE_REPLY_READ, decide=PAGE_GRANT_PERMITS) >> Rewrite(pattern="--ticket-agent main"),
             case(command=PAGE_REPLY, **said("status?"), commands=ruled(PAGE_GRANT) | PAGE_REPLY_READ) >> DENY,
             case(DANA | {"channel_id": ROOM, "text": "fix is out"}, **said("status?"), commands=ruled(PAGE_GRANT) | PAGE_REPLY_READ, decide=PAGE_GRANT_PERMITS) >> DENY,
@@ -1758,7 +1721,7 @@ on(
             case(tickets=[retrying(DANA | {"text": DANA_TEXT})], commands=ruled(THREAD_REVOKED | {"updated_at": "2026-10-01T00:00:00Z"})) >> Rewrite(ticket_id="0123456789ab"),
             case(DANA | {"text": "a later reply"}, **said("status?"), commands=ruled(BOARD_GRANT) | thread_read(DANA_OPENED), decide=jev(ruling_evidence(BOARD_GRANT).id)) >> ALLOW,
             case(DANA | {"text": "a later reply"}, **said("status?"), commands=ruled(BOARD_GRANT | {"title": f"Post this in {PETS}?"}) | thread_read(DANA_OPENED)) >> DENY,
-            case(**said("status?"), commands=board_tapped("yes") | {"ccn answer search": json.dumps([BOARD_ROW, THREAD_REVOKED])}) >> DENY,
+            case(**said("status?"), commands=board_tapped("yes") | {f"{CC_SLACK} grants": json.dumps({"answers": [BOARD_ROW, THREAD_REVOKED]})}) >> DENY,
             case(**said("status?"), commands=board_tapped("yes") | {"cc-present outcomes --block": "not json"}) >> ALLOW,
             case(**said("status?"), commands=board_tapped("yes") | {"cc-present outcomes --block": (1, "the cc-present daemon is down")}) >> ALLOW,
             case(transcript=relayed(RELAYED), env=LEDGER_ENV, session_id="ledger-session", llm=LEDGER_CITED) >> ALLOW,

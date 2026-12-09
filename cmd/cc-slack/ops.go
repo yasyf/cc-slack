@@ -156,9 +156,11 @@ type opBody struct {
 	Kinds     []string `json:"kinds"`
 	Match     string   `json:"match"`
 
-	RequestKey    string `json:"request_key"`
-	RequestResend bool   `json:"request_resend"`
-	CursorAgentID string `json:"cursor_agent_id,omitempty"`
+	RequestKey    string   `json:"request_key"`
+	RequestResend bool     `json:"request_resend"`
+	CursorAgentID string   `json:"cursor_agent_id,omitempty"`
+	Room          string   `json:"room"`
+	Channels      []string `json:"channels"`
 	ticketSpend
 }
 
@@ -378,6 +380,8 @@ func (a *app) register(s *daemon.Server) {
 	register(opChannelInvite, a.handleChannel(approveInvite, a.inviteToChannel))
 	register(opChannelTopic, a.handleTopicOrRename(a.handleChannel(approveTopic, a.setChannelTopic)))
 	register(opChannelJoin, a.handleChannel(approveJoin, a.joinChannel))
+	register(opGrants, a.handleGrants)
+	register(opRooms, a.handleRooms)
 }
 
 func ok(v any) daemon.Reply {
@@ -969,6 +973,7 @@ func (a *app) wrote(ctx context.Context, channelID, threadTS string) {
 	if err := a.cache.invalidate(ctx, channelID, threadTS); err != nil {
 		a.poller.log.Printf("%v", err)
 	}
+	a.rooms.dirtyThread(channelID, threadTS)
 }
 
 func postAs(ctx context.Context, api slackAPI, db *sql.DB, publish avatarPublisher, logger *log.Logger, now time.Time, id identity, channelID, threadTS, text string, blocks []slack.Block, files []string, extra ...slack.MsgOption) (postResult, error) {

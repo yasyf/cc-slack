@@ -110,6 +110,7 @@ func (a *app) hello() ([]byte, error) {
 	if frame.Since == "" {
 		a.poller.reconcileAll()
 		a.cache.missedNudges(context.Background())
+		a.rooms.missedNudges()
 	}
 	return json.Marshal(frame)
 }

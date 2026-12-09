@@ -30,6 +30,8 @@ type app struct {
 	newAPI    func(token string) slackAPI
 	user      *userSession
 	cache     *readCache
+	grants    *grantCache
+	rooms     *roomIndex
 	owed      *owedReplies
 	replay    *replayCursor
 	poller    *poller
@@ -114,6 +116,7 @@ func newApp(newAPI func(token string) slackAPI, alive func(pid int) bool, cache 
 		newAPI:    newAPI,
 		user:      newUserSession(),
 		cache:     cache,
+		grants:    newGrantCache(),
 		owed:      owed,
 		replay:    replay,
 		captHook:  waitingForReinstall(captHookReinstallWait, captHookReinstallPoll, execCommand),
@@ -135,6 +138,9 @@ func newApp(newAPI func(token string) slackAPI, alive func(pid int) bool, cache 
 			state:      socketNoIdentity,
 		},
 	}
+	a.rooms = newRoomIndex(a)
+	p.rooms = a.rooms
+	cache.onEdited = a.rooms.edited
 	a.socket.hello = a.hello
 	cache.live = func() bool { return a.socket.status() == socketConnected && replay.current() }
 	p.recard, cards.recard = a.recardPR, a.recardPR
@@ -177,6 +183,7 @@ func (a *app) buildServer() (*daemon.Server, error) {
 			}
 			a.poller.plane = s
 			a.cards.plane = s
+			a.rooms.plane = s
 			if err := a.poller.threads.convert(ctx, s.DB(), a.now()); err != nil {
 				return err
 			}
@@ -199,6 +206,8 @@ func (a *app) buildServer() (*daemon.Server, error) {
 			s.Background(a.poller.run)
 			s.Background(a.socket.run)
 			s.Background(a.cards.run)
+			s.Background(a.rooms.run)
+			s.Background(a.warmPermissionCaches)
 			s.Background(a.poller.taps.settle)
 			s.Background(a.serveTransport)
 			s.Background(func(ctx context.Context) {

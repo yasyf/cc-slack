@@ -143,6 +143,9 @@ func socketFrames(h *shortcutHandler, p *poller, r *replayCursor) func(ctx conte
 		}
 		if push.Type != "" {
 			r.caughtUp(push.Seq)
+			if p.rooms != nil {
+				p.rooms.caughtUp()
+			}
 			p.wake()
 			return nil
 		}
@@ -157,7 +160,10 @@ func socketFrames(h *shortcutHandler, p *poller, r *replayCursor) func(ctx conte
 					return err
 				}
 			}
-			p.cache.nudged(ctx, n)
+			affected := p.cache.nudged(ctx, n)
+			if p.rooms != nil {
+				p.rooms.nudged(n, affected)
+			}
 			p.nudged(n)
 			r.nudged(n.Seq)
 			p.wake()

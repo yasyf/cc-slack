@@ -95,6 +95,20 @@ func TestProtocolOwnMessageNudgeCarriesHisMessage(t *testing.T) {
 	}
 }
 
+func TestProtocolEditAndDeleteNudgesDecodeTargetTS(t *testing.T) {
+	t.Parallel()
+	var edited messageNudge
+	decodePush(t, "message_changed_own.json", nudgeEventType, &edited)
+	if edited.EditedTS != "1800000000.000200" || edited.targetTS() != "1800000000.000200" || edited.targetThreadTS() != "1800000000.000100" {
+		t.Fatalf("edited nudge = %+v, target=%q thread=%q", edited, edited.targetTS(), edited.targetThreadTS())
+	}
+	var deleted messageNudge
+	decodePush(t, "message_deleted_own.json", nudgeEventType, &deleted)
+	if deleted.DeletedTS != "1800000000.000200" || deleted.targetTS() != "1800000000.000200" || deleted.targetThreadTS() != "1800000000.000100" {
+		t.Fatalf("deleted nudge = %+v, target=%q thread=%q", deleted, deleted.targetTS(), deleted.targetThreadTS())
+	}
+}
+
 func TestProtocolCardAskDecodes(t *testing.T) {
 	t.Parallel()
 	var a cardActionPush

@@ -57,8 +57,11 @@ type readCache struct {
 	mu           sync.Mutex
 	st           *store.Store
 	maxBytes     int64
+	totalBytes   int64
+	totalReady   bool
 	now          func() time.Time
 	live         func() bool
+	onEdited     func(channelID, ts string, threads []string)
 	inflight     map[cursorKey]*inflightRead
 	log          *log.Logger
 	limitedUntil time.Time
@@ -204,7 +207,15 @@ func (c *readCache) fetch(ctx context.Context, api slackAPI, key cursorKey, sinc
 	return fetched, read.nudged, err
 }
 
-func (c *readCache) nudged(ctx context.Context, n messageNudge) {
+func (c *readCache) nudged(ctx context.Context, n messageNudge) []string {
+	if n.Subtype == editedSubtype || n.Subtype == deletedSubtype {
+		affected := c.edited(ctx, n.Channel, n.targetTS())
+		if threadTS := n.targetThreadTS(); threadTS != "" && !slices.Contains(affected, threadTS) {
+			c.invalidateFull(ctx, n.Channel, threadTS)
+			affected = append(affected, threadTS)
+		}
+		return affected
+	}
 	key := cursorKey{n.Channel, cmp.Or(n.ThreadTS, n.TS)}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -214,6 +225,20 @@ func (c *readCache) nudged(ctx context.Context, n messageNudge) {
 	if _, err := c.st.DB().ExecContext(ctx, `UPDATE threads SET synced_at = 0, gen = gen + 1 WHERE channel_id = ? AND thread_ts = ?`,
 		key.channelID, key.threadTS); err != nil {
 		c.log.Printf("nudge %s/%s: its cached thread stays as it was: %v", key.channelID, key.threadTS, err)
+	}
+	return nil
+}
+
+func (c *readCache) invalidateFull(ctx context.Context, channelID, threadTS string) {
+	key := cursorKey{channelID, threadTS}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if read := c.inflight[key]; read != nil {
+		read.nudged = true
+	}
+	if _, err := c.st.DB().ExecContext(ctx, `UPDATE threads SET synced_at = 0, full_at = 0, gen = gen + 1 WHERE channel_id = ? AND thread_ts = ?`,
+		channelID, threadTS); err != nil {
+		c.log.Printf("nudge %s/%s: its cached thread stays as it was: %v", channelID, threadTS, err)
 	}
 }
 
@@ -283,14 +308,34 @@ func (c *readCache) invalidate(ctx context.Context, channelID, threadTS string) 
 	return nil
 }
 
-func (c *readCache) edited(ctx context.Context, channelID, ts string) {
+func (c *readCache) edited(ctx context.Context, channelID, ts string) []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	needle := `"ts":"` + ts + `"`
+	var affected []string
+	rows, err := c.st.DB().QueryContext(ctx, `SELECT thread_ts FROM threads
+		WHERE channel_id = ? AND thread_ts <= ? AND newest_ts >= ? AND instr(messages, ?) > 0`,
+		channelID, ts, ts, needle)
+	if err == nil {
+		for rows.Next() {
+			var threadTS string
+			if err := rows.Scan(&threadTS); err == nil {
+				affected = append(affected, threadTS)
+			}
+		}
+		_ = rows.Close()
+	}
+	for _, threadTS := range affected {
+		if read := c.inflight[cursorKey{channelID, threadTS}]; read != nil {
+			read.nudged = true
+		}
+	}
 	if _, err := c.st.DB().ExecContext(ctx, `UPDATE threads SET synced_at = 0, full_at = 0, gen = gen + 1
 		WHERE channel_id = ? AND thread_ts <= ? AND newest_ts >= ? AND instr(messages, ?) > 0`,
-		channelID, ts, ts, `"ts":"`+ts+`"`); err != nil {
+		channelID, ts, ts, needle); err != nil {
 		c.log.Printf("message %s/%s changed, but the cached threads holding it stay: %v", channelID, ts, err)
 	}
+	return affected
 }
 
 type expiringAPI struct {
@@ -305,7 +350,10 @@ func (c *readCache) expiring(newAPI func(token string) slackAPI) func(token stri
 func (e expiringAPI) UpdateMessageContext(ctx context.Context, channelID, timestamp string, options ...slack.MsgOption) (string, string, string, error) {
 	channel, ts, text, err := e.slackAPI.UpdateMessageContext(ctx, channelID, timestamp, options...)
 	if err == nil {
-		e.cache.edited(ctx, channelID, timestamp)
+		affected := e.cache.edited(ctx, channelID, timestamp)
+		if e.cache.onEdited != nil {
+			e.cache.onEdited(channelID, timestamp, affected)
+		}
 	}
 	return channel, ts, text, err
 }
@@ -313,7 +361,10 @@ func (e expiringAPI) UpdateMessageContext(ctx context.Context, channelID, timest
 func (e expiringAPI) DeleteMessageContext(ctx context.Context, channelID, timestamp string) (string, string, error) {
 	channel, ts, err := e.slackAPI.DeleteMessageContext(ctx, channelID, timestamp)
 	if err == nil {
-		e.cache.edited(ctx, channelID, timestamp)
+		affected := e.cache.edited(ctx, channelID, timestamp)
+		if e.cache.onEdited != nil {
+			e.cache.onEdited(channelID, timestamp, affected)
+		}
 	}
 	return channel, ts, err
 }
@@ -368,6 +419,17 @@ func (c *readCache) save(ctx context.Context, channelID, threadTS string, e thre
 		return fmt.Errorf("encode cached thread %s/%s: %w", channelID, threadTS, err)
 	}
 	db := c.st.DB()
+	var prevBytes int64
+	if err := db.QueryRowContext(ctx, `SELECT bytes FROM threads WHERE channel_id = ? AND thread_ts = ?`,
+		channelID, threadTS).Scan(&prevBytes); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("load cached thread size %s/%s: %w", channelID, threadTS, err)
+	}
+	if !c.totalReady {
+		if err := db.QueryRowContext(ctx, `SELECT COALESCE(SUM(bytes), 0) FROM threads`).Scan(&c.totalBytes); err != nil {
+			return fmt.Errorf("sum cached threads: %w", err)
+		}
+		c.totalReady = true
+	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO threads(channel_id, thread_ts, messages, newest_ts, synced_at, full_at, used_at, bytes, gen, followed)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(channel_id, thread_ts) DO UPDATE SET messages = excluded.messages, newest_ts = excluded.newest_ts,
@@ -376,10 +438,18 @@ func (c *readCache) save(ctx context.Context, channelID, threadTS string, e thre
 		channelID, threadTS, body, e.newest(), e.syncedAt.UnixMilli(), e.fullAt.UnixMilli(), c.now().UnixMilli(), len(body), e.gen, e.followed); err != nil {
 		return fmt.Errorf("save cached thread %s/%s: %w", channelID, threadTS, err)
 	}
+	c.totalBytes += int64(len(body)) - prevBytes
+	if c.totalBytes <= c.maxBytes {
+		return nil
+	}
 	if _, err := db.ExecContext(ctx, `DELETE FROM threads WHERE rowid IN (
 		SELECT rowid FROM (SELECT rowid, SUM(bytes) OVER (ORDER BY used_at DESC, rowid DESC) AS kept FROM threads) WHERE kept > ?)`,
 		c.maxBytes); err != nil {
 		return fmt.Errorf("evict cached threads: %w", err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT COALESCE(SUM(bytes), 0) FROM threads`).Scan(&c.totalBytes); err != nil {
+		c.totalReady = false
+		return fmt.Errorf("sum cached threads: %w", err)
 	}
 	return nil
 }

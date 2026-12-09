@@ -193,9 +193,11 @@ func (f *fakeSlack) repliesOldest() []string {
 func (f *fakeSlack) setText(ts, text string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	for i, m := range f.channels[testChannel] {
-		if m.Timestamp == ts {
-			f.channels[testChannel][i].Text = text
+	for ch, msgs := range f.channels {
+		for i, m := range msgs {
+			if m.Timestamp == ts {
+				f.channels[ch][i].Text = text
+			}
 		}
 	}
 }
