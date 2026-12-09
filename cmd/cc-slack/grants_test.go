@@ -3,11 +3,15 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/slack-go/slack"
 )
 
 func initFakeGitRepo(t *testing.T, dir string) string {
@@ -44,7 +48,20 @@ func initFakeWorktree(t *testing.T, mainGitDir, wtDir string) {
 	}
 }
 
-func TestGrantCacheCachesByStoreAndInvalidatesOnChange(t *testing.T) {
+func answerIDs(t *testing.T, raws []json.RawMessage) []string {
+	t.Helper()
+	ids := make([]string, 0, len(raws))
+	for _, raw := range raws {
+		var meta answerMeta
+		if err := json.Unmarshal(raw, &meta); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, meta.ID)
+	}
+	return ids
+}
+
+func TestAnswerCacheServesGrantsTagsAndChannelsAndInvalidatesOnChange(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	mainRepo := filepath.Join(root, "repo")
@@ -57,81 +74,260 @@ func TestGrantCacheCachesByStoreAndInvalidatesOnChange(t *testing.T) {
 	}
 
 	var calls atomic.Int32
-	g := newGrantCache()
-	g.run = func(_ context.Context, _, term string) ([]byte, error) {
+	c := newAnswerCache()
+	c.run = func(_ context.Context, _ string) ([]byte, error) {
 		calls.Add(1)
-		switch term {
-		case grantLabel:
-			return json.Marshal([]map[string]any{
-				{"id": "a1", "updated_at": "2026-10-16T20:16:11Z", "tags": []string{"slack-grant:C0APPFOLLOW"}, "superseded_by": nil},
-				{"id": "a2", "updated_at": "2026-10-16T20:16:12Z", "tags": []string{"slack-grant:C0OLDCHAN01"}, "superseded_by": "a3"},
-				{"id": "a4", "updated_at": "2026-10-16T20:16:13Z", "tags": []string{"scope:durable"}, "superseded_by": nil},
-			})
-		case revokeLabel:
-			return json.Marshal([]map[string]any{
-				{"id": "r1", "updated_at": "2026-10-17T01:00:00Z", "tags": []string{"slack-revoke:C0REVOKED01"}, "superseded_by": nil},
-				{"id": "a1", "updated_at": "2026-10-16T20:16:11Z", "tags": []string{"slack-grant:C0APPFOLLOW"}, "superseded_by": nil},
-			})
-		default:
-			t.Fatalf("unexpected search term %q", term)
-			return nil, nil
-		}
+		return json.Marshal([]map[string]any{
+			{"id": "a1", "title": "Grant followers", "body": "Keep posting", "updated_at": "2026-10-16T20:16:11Z", "tags": []string{"slack-grant:C0APPFOLLOW"}, "superseded_by": nil},
+			{"id": "a2", "title": "Old grant", "body": "C0APPFOLLOW", "updated_at": "2026-10-16T20:16:12Z", "tags": []string{"slack-grant:C0APPFOLLOW"}, "superseded_by": "a3"},
+			{"id": "a4", "title": "Where do updates go?", "body": "Post in <#C0APPFOLLOW|app-followers> and new-room.", "updated_at": "2026-10-16T20:16:13Z", "tags": []string{"scope:durable"}, "superseded_by": nil},
+			{"id": "a5", "title": "Substring only", "body": "prefix_C0APPFOLLOW and C0APPFOLLOW2 and new-roommate", "updated_at": "2026-10-16T20:16:14Z", "tags": []string{"scope:durable"}, "superseded_by": nil},
+			{"id": "b1", "title": "Board card", "body": "Yes", "updated_at": "2026-10-16T20:17:00Z", "tags": []string{"board-card:slack:C0APPFOLLOW::abcd1234", "board-session:sess-1"}, "superseded_by": nil},
+			{"id": "b2", "title": "Board card newer", "body": "Yes", "updated_at": "2026-10-16T20:18:00Z", "tags": []string{"board-card:slack:C0APPFOLLOW::abcd1234", "board-session:sess-2"}, "superseded_by": nil},
+			{"id": "r1", "title": "Revoke", "body": "Stop", "updated_at": "2026-10-17T01:00:00Z", "tags": []string{"slack-revoke:C0REVOKED01"}, "superseded_by": nil},
+		})
 	}
 
-	got, err := g.answers(t.Context(), mainRepo)
+	gotGrants, err := c.grants(t.Context(), mainRepo)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if calls.Load() != 2 {
-		t.Fatalf("ccn calls = %d, want 2 (grant + revoke)", calls.Load())
+	if calls.Load() != 1 {
+		t.Fatalf("ccn calls = %d, want 1", calls.Load())
 	}
-	ids := make([]string, 0, len(got))
-	for _, raw := range got {
-		var meta grantAnswerMeta
-		if err := json.Unmarshal(raw, &meta); err != nil {
-			t.Fatal(err)
-		}
-		ids = append(ids, meta.ID)
-	}
-	if !slices.Equal(ids, []string{"a1", "r1"}) {
-		t.Fatalf("filtered ids = %v, want [a1 r1]", ids)
+	if got := answerIDs(t, gotGrants); !slices.Equal(got, []string{"a1", "r1"}) {
+		t.Fatalf("grants ids = %v, want [a1 r1]", got)
 	}
 
-	if _, err := g.answers(t.Context(), wtRepo); err != nil {
+	gotChan, err := c.forChannel(t.Context(), wtRepo, "C0APPFOLLOW")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if calls.Load() != 2 {
-		t.Fatalf("worktree hit ran ccn again (calls = %d, want 2)", calls.Load())
+	if got := answerIDs(t, gotChan); !slices.Equal(got, []string{"a1", "a4"}) {
+		t.Fatalf("forChannel(C0APPFOLLOW) = %v, want [a1 a4]", got)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("worktree channel query ran ccn again (calls = %d, want 1)", calls.Load())
+	}
+
+	gotNamed, err := c.forChannel(t.Context(), wtRepo, "new-room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := answerIDs(t, gotNamed); !slices.Equal(got, []string{"a4"}) {
+		t.Fatalf("forChannel(new-room) = %v, want [a4]", got)
+	}
+
+	gotTag, err := c.forTag(t.Context(), wtRepo, "board-card:slack:C0APPFOLLOW::abcd1234")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := answerIDs(t, gotTag); !slices.Equal(got, []string{"b1", "b2"}) {
+		t.Fatalf("forTag(board-card) = %v, want [b1 b2]", got)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("tag query ran ccn again (calls = %d, want 1)", calls.Load())
 	}
 
 	if err := os.WriteFile(answerRef, []byte("2222222222222222222222222222222222222222\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := g.answers(t.Context(), wtRepo); err != nil {
+	if _, err := c.grants(t.Context(), wtRepo); err != nil {
 		t.Fatal(err)
 	}
-	if calls.Load() != 4 {
-		t.Fatalf("answer ref mutation did not invalidate cache (calls = %d, want 4)", calls.Load())
+	if calls.Load() != 2 {
+		t.Fatalf("answer ref mutation did not invalidate cache (calls = %d, want 2)", calls.Load())
 	}
 
 	if err := os.WriteFile(filepath.Join(gitDir, "cc-notes-managed", "authority-v3.db"), []byte("v2-larger"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := g.answers(t.Context(), mainRepo); err != nil {
+	if _, err := c.forChannel(t.Context(), mainRepo, "C0APPFOLLOW"); err != nil {
 		t.Fatal(err)
 	}
-	if calls.Load() != 6 {
-		t.Fatalf("db mutation did not invalidate cache (calls = %d, want 6)", calls.Load())
+	if calls.Load() != 3 {
+		t.Fatalf("db mutation did not invalidate cache (calls = %d, want 3)", calls.Load())
 	}
 
 	nonGit := t.TempDir()
-	empty, err := g.answers(t.Context(), nonGit)
+	empty, err := c.forChannel(t.Context(), nonGit, "C0APPFOLLOW")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(empty) != 0 || calls.Load() != 6 {
-		t.Fatalf("non-git dir got %d answers with %d calls, want 0 and 6", len(empty), calls.Load())
+	if len(empty) != 0 || calls.Load() != 3 {
+		t.Fatalf("non-git dir got %d answers with %d calls, want 0 and 3", len(empty), calls.Load())
 	}
+}
+
+func TestAnswerCacheWatchRefreshesChangedStoreInBackground(t *testing.T) {
+	t.Parallel()
+	repo := filepath.Join(t.TempDir(), "repo")
+	gitDir := initFakeGitRepo(t, repo)
+
+	var version atomic.Int32
+	version.Store(1)
+	var calls atomic.Int32
+	c := newAnswerCache()
+	c.period = 15 * time.Millisecond
+	c.run = func(_ context.Context, _ string) ([]byte, error) {
+		calls.Add(1)
+		if version.Load() == 1 {
+			return json.Marshal([]map[string]any{
+				{"id": "a1", "title": "v1", "body": "C0CQ9RV3JKV", "updated_at": "2026-10-16T20:16:11Z", "tags": []string{"from:owner"}},
+			})
+		}
+		return json.Marshal([]map[string]any{
+			{"id": "a1", "title": "v1", "body": "C0CQ9RV3JKV", "updated_at": "2026-10-16T20:16:11Z", "tags": []string{"from:owner"}},
+			{"id": "a2", "title": "v2", "body": "C0CQ9RV3JKV", "updated_at": "2026-10-16T20:16:12Z", "tags": []string{"from:owner"}},
+		})
+	}
+
+	if got, err := c.forChannel(t.Context(), repo, "C0CQ9RV3JKV"); err != nil || len(got) != 1 {
+		t.Fatalf("initial forChannel = %d, err=%v; want 1", len(got), err)
+	}
+
+	watchCtx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.watch(watchCtx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+
+	version.Store(2)
+	if err := os.WriteFile(filepath.Join(gitDir, "cc-notes-managed", "authority-v3.db"), []byte("v2-changed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for calls.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if calls.Load() < 2 {
+		t.Fatalf("watcher did not refresh changed store (calls = %d)", calls.Load())
+	}
+	before := calls.Load()
+	got, err := c.forChannel(t.Context(), repo, "C0CQ9RV3JKV")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids := answerIDs(t, got); !slices.Equal(ids, []string{"a1", "a2"}) {
+		t.Fatalf("after background refresh ids = %v, want [a1 a2]", ids)
+	}
+	if calls.Load() != before {
+		t.Fatalf("query after background refresh ran ccn again (%d vs %d)", calls.Load(), before)
+	}
+}
+
+func TestDaemonPrefillsPermissionCachesAtStartAndServesAnswersOp(t *testing.T) {
+	shortHome(t)
+	repo := filepath.Join(t.TempDir(), "repo")
+	initFakeGitRepo(t, repo)
+
+	t.Run("seed-identity", func(t *testing.T) {
+		l := launchDaemon(t, func(a *app) {
+			a.answers.run = func(_ context.Context, _ string) ([]byte, error) { return []byte("[]"), nil }
+		})
+		l.slack.setUser(&slack.User{ID: testUser, Name: "ym", RealName: "Yasyf Mohamedali", Profile: slack.UserProfile{
+			Email: "ym@example.com", Image512: "https://avatars/ym.png", DisplayName: "yasyf",
+		}})
+		l.do(opLogin, map[string]string{
+			"token": "xoxb-test", "email": "ym@example.com", "repo_root": repo, "capt_hook_path": testCaptHook,
+			"avatar_key_id": "r2-key", "avatar_secret": "r2-secret",
+		})
+	})
+
+	fs := newFakeSlack()
+	rootTS := "1800000000.000100"
+	fs.add(roomAlertChan, alertRoot(rootTS))
+	fs.add(roomAlertChan, slack.Message{Msg: slack.Msg{
+		Timestamp: "1800000000.000200", ThreadTimestamp: rootTS, BotID: "BBOT", Username: "Yasyf (agent)", Text: "Investigating this alert",
+	}})
+	fs.add(roomAlertChan, incidentOpened(rootTS, "1800000000.000300", roomTarget))
+
+	var ccnCalls atomic.Int32
+	var failCCN atomic.Bool
+	l := launchDaemon(t, func(a *app) {
+		a.newAPI = a.cache.expiring(func(string) slackAPI { return fs })
+		a.answers.run = func(_ context.Context, _ string) ([]byte, error) {
+			ccnCalls.Add(1)
+			if failCCN.Load() {
+				return nil, errors.New("ccn should not run after boot prefill")
+			}
+			return json.Marshal([]map[string]any{
+				{"id": "g1", "title": "Alerts grant", "body": "Allow alert channel", "updated_at": "2026-10-16T10:00:00Z", "tags": []string{"slack-grant:" + roomAlertChan}},
+				{"id": "c1", "title": "Room words", "body": "Post status in " + roomTarget, "updated_at": "2026-10-16T10:01:00Z", "tags": []string{"from:owner"}},
+				{"id": "b1", "title": "Tapped card", "body": "Yes", "updated_at": "2026-10-16T10:02:00Z", "tags": []string{"board-card:slack:" + roomTarget + "::deadbeef", "board-session:s1"}},
+			})
+		}
+	})
+
+	if ccnCalls.Load() != 1 {
+		t.Fatalf("boot prefill ccn calls = %d, want 1 before first request", ccnCalls.Load())
+	}
+	if fs.callCount(methodHistory) != 1 || fs.callCount(methodReplies) != 1 || fs.callCount("conversations.info") != 1 {
+		t.Fatalf("boot prefill slack calls = history:%d replies:%d info:%d, want 1, 1, 1",
+			fs.callCount(methodHistory), fs.callCount(methodReplies), fs.callCount("conversations.info"))
+	}
+
+	failCCN.Store(true)
+	fs.fail(methodHistory, slack.SlackErrorResponse{Err: "ratelimited"})
+	fs.fail(methodReplies, slack.SlackErrorResponse{Err: "ratelimited"})
+	fs.fail("conversations.info", slack.SlackErrorResponse{Err: "ratelimited"})
+
+	var grants grantsResult
+	if err := json.Unmarshal(l.do(opGrants, map[string]any{"repo_root": repo}).Body, &grants); err != nil {
+		t.Fatal(err)
+	}
+	if ids := answerIDs(t, grants.Answers); !slices.Equal(ids, []string{"g1"}) {
+		t.Fatalf("first opGrants = %v, want [g1]", ids)
+	}
+
+	var byTag grantsResult
+	if err := json.Unmarshal(l.do(opAnswers, map[string]any{"repo_root": repo, "tag": "board-card:slack:" + roomTarget + "::deadbeef"}).Body, &byTag); err != nil {
+		t.Fatal(err)
+	}
+	if ids := answerIDs(t, byTag.Answers); !slices.Equal(ids, []string{"b1"}) {
+		t.Fatalf("first opAnswers(tag) = %v, want [b1]", ids)
+	}
+
+	var byChannel grantsResult
+	if err := json.Unmarshal(l.do(opAnswers, map[string]any{"repo_root": repo, "channel_id": roomTarget}).Body, &byChannel); err != nil {
+		t.Fatal(err)
+	}
+	if ids := answerIDs(t, byChannel.Answers); !slices.Equal(ids, []string{"c1"}) {
+		t.Fatalf("first opAnswers(channel) = %v, want [c1]", ids)
+	}
+
+	var room roomsResult
+	if err := json.Unmarshal(l.do(opRooms, map[string]any{"room": roomTarget, "channels": []string{roomAlertChan}}).Body, &room); err != nil {
+		t.Fatal(err)
+	}
+	if room.ChannelID != roomAlertChan || room.ThreadTS != rootTS {
+		t.Fatalf("first opRooms = %+v, want %s/%s", room, roomAlertChan, rootTS)
+	}
+
+	var chInfo channelInfo
+	if err := json.Unmarshal(l.do(opChannelInfo, map[string]string{"channel_id": roomAlertChan}).Body, &chInfo); err != nil {
+		t.Fatal(err)
+	}
+	if chInfo.ID != roomAlertChan {
+		t.Fatalf("first opChannelInfo = %+v, want %s", chInfo, roomAlertChan)
+	}
+
+	var peer dmPeerResult
+	if err := json.Unmarshal(l.do(opDMPeer, map[string]string{"channel_id": roomAlertChan}).Body, &peer); err != nil {
+		t.Fatal(err)
+	}
+	if peer.Peer != "" || peer.OwnDM != "D"+testUser {
+		t.Fatalf("first opDMPeer = %+v, want empty peer and own_dm D%s", peer, testUser)
+	}
+
+	l.refused(opAnswers, map[string]any{"repo_root": repo}, "exactly one of tag or channel_id")
+	l.refused(opAnswers, map[string]any{"repo_root": repo, "tag": "t", "channel_id": roomTarget}, "exactly one of tag or channel_id")
 }
 
 func TestResolveStoreDirFollowsCCNotesStorageBinding(t *testing.T) {

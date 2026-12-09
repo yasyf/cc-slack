@@ -161,6 +161,7 @@ type opBody struct {
 	CursorAgentID string   `json:"cursor_agent_id,omitempty"`
 	Room          string   `json:"room"`
 	Channels      []string `json:"channels"`
+	Tag           string   `json:"tag"`
 	ticketSpend
 }
 
@@ -285,6 +286,7 @@ type dmPeerResult struct {
 	PeerName  string   `json:"peer_name"`
 	PeerNames []string `json:"peer_names,omitempty"`
 	Own       bool     `json:"own,omitempty"`
+	OwnDM     string   `json:"own_dm,omitempty"`
 }
 
 type followResult struct {
@@ -381,6 +383,7 @@ func (a *app) register(s *daemon.Server) {
 	register(opChannelTopic, a.handleTopicOrRename(a.handleChannel(approveTopic, a.setChannelTopic)))
 	register(opChannelJoin, a.handleChannel(approveJoin, a.joinChannel))
 	register(opGrants, a.handleGrants)
+	register(opAnswers, a.handleAnswers)
 	register(opRooms, a.handleRooms)
 }
 
@@ -640,6 +643,7 @@ func (a *app) handleLogin(hc daemon.HandlerCtx) daemon.Reply {
 	a.poller.steer.configure(id.Config.Cursor)
 	a.poller.reconcileAll()
 	a.socket.restart()
+	a.shortcuts.spawn(a.warmPermissionCaches)
 	return ok(newWhoami(id, a.socket.status()))
 }
 
@@ -2140,10 +2144,27 @@ func (a *app) handleDMPeer(hc daemon.HandlerCtx) daemon.Reply {
 		return fail(fallback(actionRead, err))
 	}
 	if peer == "" {
-		return ok(dmPeerResult{ChannelID: b.ChannelID})
+		return ok(dmPeerResult{ChannelID: b.ChannelID, OwnDM: id.DMChannelID})
 	}
 	name := a.cache.name(hc.Ctx, api, slack.Message{Msg: slack.Msg{User: peer}})
-	return ok(dmPeerResult{ChannelID: b.ChannelID, Peer: peer, PeerName: name, PeerNames: peerNames(hc.Ctx, api, peer, name), Own: b.ChannelID == id.DMChannelID})
+	return ok(dmPeerResult{ChannelID: b.ChannelID, Peer: peer, PeerName: name, PeerNames: peerNames(hc.Ctx, api, peer, name), Own: b.ChannelID == id.DMChannelID, OwnDM: id.DMChannelID})
+}
+
+func (a *app) channelInfo(ctx context.Context, api slackAPI, id identity, channelID string) (channelInfo, error) {
+	if held, found := a.channels.Load(channelID); found {
+		info, _ := held.(channelInfo)
+		return info, nil
+	}
+	c, err := api.GetConversationInfoContext(ctx, &slack.GetConversationInfoInput{ChannelID: channelID})
+	if err != nil {
+		return channelInfo{}, err
+	}
+	info := channelInfo{ID: c.ID, Name: c.Name, PreviousNames: c.PreviousNames, Created: int64(c.Created), ExtShared: c.IsExtShared}
+	a.channels.Store(channelID, info)
+	if !c.IsIM && !c.IsMpIM {
+		a.peers.Store(peerKey{id.UserID, channelID}, "")
+	}
+	return info, nil
 }
 
 func (a *app) handleChannelInfo(hc daemon.HandlerCtx) daemon.Reply {
@@ -2161,12 +2182,10 @@ func (a *app) handleChannelInfo(hc daemon.HandlerCtx) daemon.Reply {
 	if err != nil {
 		return fail(fallback(actionRead, err))
 	}
-	c, err := a.newAPI(id.Token).GetConversationInfoContext(hc.Ctx, &slack.GetConversationInfoInput{ChannelID: b.ChannelID})
+	info, err := a.channelInfo(hc.Ctx, a.newAPI(id.Token), id, b.ChannelID)
 	if err != nil {
 		return fail(fallback(actionRead, err))
 	}
-	info := channelInfo{ID: c.ID, Name: c.Name, PreviousNames: c.PreviousNames, Created: int64(c.Created), ExtShared: c.IsExtShared}
-	a.channels.Store(b.ChannelID, info)
 	return ok(info)
 }
 
@@ -2335,12 +2354,15 @@ type peerKey struct {
 }
 
 func (a *app) dmPeer(ctx context.Context, api slackAPI, id identity, channelID string) (string, error) {
+	if channelID == id.DMChannelID && id.DMChannelID != "" {
+		return id.UserID, nil
+	}
 	key := peerKey{id.UserID, channelID}
 	if cached, ok := a.peers.Load(key); ok {
 		peer, _ := cached.(string)
 		return peer, nil
 	}
-	peer, err := lookupDMPeer(ctx, api, id, channelID)
+	peer, err := a.lookupDMPeer(ctx, api, id, channelID)
 	if err != nil {
 		return "", err
 	}
@@ -2354,7 +2376,7 @@ func (a *app) dmPeer(ctx context.Context, api slackAPI, id identity, channelID s
 	return peer, nil
 }
 
-func lookupDMPeer(ctx context.Context, api slackAPI, id identity, channelID string) (string, error) {
+func (a *app) lookupDMPeer(ctx context.Context, api slackAPI, id identity, channelID string) (string, error) {
 	if strings.HasPrefix(channelID, "U") || strings.HasPrefix(channelID, "W") {
 		return channelID, nil
 	}
@@ -2366,6 +2388,7 @@ func lookupDMPeer(ctx context.Context, api slackAPI, id identity, channelID stri
 		return "", err
 	}
 	if !info.IsIM && !info.IsMpIM {
+		a.channels.Store(channelID, channelInfo{ID: info.ID, Name: info.Name, PreviousNames: info.PreviousNames, Created: int64(info.Created), ExtShared: info.IsExtShared})
 		return "", nil
 	}
 	var members []string

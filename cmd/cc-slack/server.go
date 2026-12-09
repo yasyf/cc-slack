@@ -30,7 +30,7 @@ type app struct {
 	newAPI    func(token string) slackAPI
 	user      *userSession
 	cache     *readCache
-	grants    *grantCache
+	answers   *answerCache
 	rooms     *roomIndex
 	owed      *owedReplies
 	replay    *replayCursor
@@ -116,7 +116,7 @@ func newApp(newAPI func(token string) slackAPI, alive func(pid int) bool, cache 
 		newAPI:    newAPI,
 		user:      newUserSession(),
 		cache:     cache,
-		grants:    newGrantCache(),
+		answers:   newAnswerCache(),
 		owed:      owed,
 		replay:    replay,
 		captHook:  waitingForReinstall(captHookReinstallWait, captHookReinstallPoll, execCommand),
@@ -207,7 +207,7 @@ func (a *app) buildServer() (*daemon.Server, error) {
 			s.Background(a.socket.run)
 			s.Background(a.cards.run)
 			s.Background(a.rooms.run)
-			s.Background(a.warmPermissionCaches)
+			s.Background(a.answers.watch)
 			s.Background(a.poller.taps.settle)
 			s.Background(a.serveTransport)
 			s.Background(func(ctx context.Context) {
@@ -215,6 +215,9 @@ func (a *app) buildServer() (*daemon.Server, error) {
 				go voice.backfill(ctx)
 				serveTools(ctx, s, voice)
 			})
+			warmCtx, cancel := context.WithTimeout(ctx, bootWarmBudget)
+			defer cancel()
+			a.warmPermissionCaches(warmCtx)
 			return nil
 		},
 		AgentGreeting: agentGreeting,
