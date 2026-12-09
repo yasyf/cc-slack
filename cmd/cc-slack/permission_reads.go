@@ -1,0 +1,134 @@
+package main
+
+import (
+	"cmp"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"slices"
+	"sync"
+
+	"github.com/spf13/cobra"
+
+	"github.com/yasyf/cc-interact/cmd"
+	"github.com/yasyf/cc-interact/daemon"
+)
+
+const opPermissionReads daemon.Op = "permission-reads"
+
+type permissionPart struct {
+	OK    json.RawMessage `json:"ok,omitempty"`
+	Error string          `json:"error,omitempty"`
+}
+
+type roomsAnnouncedResult struct {
+	AnnouncedIn []string `json:"announced_in"`
+}
+
+type permissionReadsResult struct {
+	DMPeer      *permissionPart `json:"dm_peer"`
+	Grants      *permissionPart `json:"grants"`
+	Answers     *permissionPart `json:"answers"`
+	Board       *permissionPart `json:"board,omitempty"`
+	ChannelInfo *permissionPart `json:"channel_info,omitempty"`
+	Rooms       *permissionPart `json:"rooms,omitempty"`
+}
+
+func partFromReply(r daemon.Reply) *permissionPart {
+	if !r.OK {
+		return &permissionPart{Error: r.Error}
+	}
+	return &permissionPart{OK: r.Body}
+}
+
+func (a *app) permissionRoomsFor(ctx context.Context, db *sql.DB, room string, grantsAnswers []json.RawMessage, grantsReply daemon.Reply) daemon.Reply {
+	if !roomChannelPattern.MatchString(room) {
+		return ok(roomsAnnouncedResult{AnnouncedIn: []string{}})
+	}
+	if !grantsReply.OK {
+		return grantsReply
+	}
+	_, candidates := parseGrantCandidates(grantsAnswers)
+	candidates = slices.DeleteFunc(candidates, func(ch string) bool { return ch == room })
+	if len(candidates) == 0 {
+		return ok(roomsAnnouncedResult{AnnouncedIn: []string{}})
+	}
+	id, err := loadIdentity(ctx, db)
+	if err != nil {
+		return fail(fallback(actionRead, err))
+	}
+	roomsCtx, cancel := context.WithTimeout(ctx, historyBudget)
+	defer cancel()
+	announced, err := a.rooms.announcedIn(roomsCtx, id, candidates, room)
+	if err != nil {
+		return fail(readFailure(err, id))
+	}
+	return ok(roomsAnnouncedResult{AnnouncedIn: announced})
+}
+
+func (a *app) handlePermissionReads(hc daemon.HandlerCtx) daemon.Reply {
+	b, err := decodeBody(hc)
+	if err != nil {
+		return fail(err.Error())
+	}
+	repo := cmp.Or(b.RepoRoot, hc.Scope)
+	var (
+		res permissionReadsResult
+		wg  sync.WaitGroup
+	)
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		peerRes, peerReply := a.dmPeerFor(hc.Ctx, hc.DB, b.ChannelID)
+		res.DMPeer = partFromReply(peerReply)
+		if peerReply.OK && peerRes.Peer == "" {
+			res.ChannelInfo = partFromReply(a.channelInfoFor(hc.Ctx, hc.DB, b.ChannelID))
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		grantsAnswers, grantsReply := a.grantsFor(hc.Ctx, repo)
+		res.Grants = partFromReply(grantsReply)
+		if b.ThreadTS == "" {
+			res.Rooms = partFromReply(a.permissionRoomsFor(hc.Ctx, hc.DB, b.ChannelID, grantsAnswers, grantsReply))
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		res.Answers = partFromReply(a.answersFor(hc.Ctx, repo, "", b.ChannelID))
+	}()
+	if b.Tag != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res.Board = partFromReply(a.answersFor(hc.Ctx, repo, b.Tag, ""))
+		}()
+	}
+	wg.Wait()
+	return ok(res)
+}
+
+func permissionReadsCmd(d cmd.Deps) *cobra.Command {
+	var f sessionFlags
+	var repo, channel, thread, tag string
+	c := &cobra.Command{
+		Use:    "permission-reads",
+		Hidden: true,
+		Short:  "Fetch all daemon reads needed for one Slack-write permission check",
+		Args:   cobra.NoArgs,
+		RunE: func(c *cobra.Command, _ []string) error {
+			return runOp(c, d, f, opPermissionReads, map[string]any{
+				"repo_root":  cmp.Or(repo, cwdOr(f.cwd)),
+				"channel_id": channel,
+				"thread_ts":  thread,
+				"tag":        tag,
+			})
+		},
+	}
+	f.bind(c)
+	c.Flags().StringVar(&repo, "repo", "", "git repository or worktree path (defaults to the current directory)")
+	c.Flags().StringVar(&channel, "channel", "", "Slack conversation id, or a user id")
+	c.Flags().StringVar(&thread, "thread", "", "Slack thread ts (omits rooms when non-empty)")
+	c.Flags().StringVar(&tag, "tag", "", "exact cc-notes tag for the board part (omits board when empty)")
+	return c
+}

@@ -21,6 +21,7 @@ from loguru import logger
 from spawnllm import DecideError, DecideKeyMissing, Decision, Label, LabelAnswer, Provider, Refused
 
 from captain_hook import Allow, Ask, Block, Event, HookResult, Input, PreToolUseEvent, Rewrite, T, on
+from captain_hook.cmd import Cmd
 from captain_hook.conditions import UserSaid
 from captain_hook.context import VERDICT_TIMEOUT_SECONDS, record_decide_failure
 from captain_hook.events import BaseHookEvent, ToolHookEvent
@@ -33,10 +34,33 @@ from captain_hook.tickets.declare import UNCHECKED
 from captain_hook.tickets.transcript_evidence import EvidenceSession, sessions
 from captain_hook.types import And, Or, TCondition
 from captain_hook.util import reqenv
+from captain_hook.util.shell import safe_parse_command_line
 
 from .common import BIN, check_post
 from .drives import drive_session
-from .writes import DRIVE_SAY, SHELL_TOOLS, USER_TOOLS, Write, capture, cli_calls, is_drive_say, pending, permalink, permissions, session_id_of, shell_cmd
+from .writes import (
+    CLI as CLI_SCHEMA,
+    CLI_VERBS,
+    CONFIGS,
+    DRIVE_SAY,
+    FIELDS,
+    MESSAGE_VERBS,
+    SHELL_TOOLS,
+    STREAM_VERBS,
+    TOOL_VERBS,
+    USER_TOOLS,
+    Write,
+    canonical_tool_name,
+    capture,
+    cli_calls,
+    is_drive_say,
+    parsed as parsed_config,
+    pending,
+    permalink,
+    permissions,
+    session_id_of,
+    shell_cmd,
+)
 
 CC_SLACK = str(BIN)
 GATE = "slack_writes_need_permission"
@@ -301,12 +325,39 @@ def thread_of(ctx: Context) -> Thread:
     return ctx.fact(Thread, lambda ctx: read_thread(conversation_of(ctx)))
 
 
+@dataclass(frozen=True, slots=True)
+class PermissionReads:
+    channel: str
+    tag: str
+    parts: dict[str, dict[str, Any]]
+
+    def has(self, name: str) -> bool:
+        return name in self.parts
+
+    def part(self, name: str) -> dict[str, Any]:
+        if (entry := self.parts.get(name)) is None:
+            raise RuntimeError(f"permission-reads omitted {name}")
+        if "error" in entry:
+            raise RuntimeError(f"`cc-slack {name}` failed: {entry['error']}")
+        return entry["ok"]
+
+
+def permission_reads(evt: BaseHookEvent, write: Write) -> PermissionReads:
+    tag = f"{BOARD_CARD}{card_id(write, {'channel': write.channel, 'thread': write.thread})}"
+    args = ["permission-reads", "--repo", str(evt.cwd or reqenv.cwd()), "--channel", write.channel, "--tag", tag]
+    if write.thread:
+        args.extend(["--thread", write.thread])
+    return PermissionReads(write.channel, tag, cc_slack(*args))
+
+
 def channel_of(ctx: Context) -> ChannelRead:
     def read(ctx: Context) -> ChannelRead:
         conv = conversation_of(ctx)
         if conv.peer:
             return ChannelRead()
         try:
+            if (batched := ctx.facts.get(PermissionReads)) is not None:
+                return ChannelRead(batched.part("channel_info"))
             return ChannelRead(cc_slack("channel-info", "--channel", conv.channel))
         except CHECK_FAILURES:
             return ChannelRead()
@@ -373,14 +424,21 @@ class GrantAnswers(list[dict[str, Any]]):
 def live_answers(ctx: Context, channel: str) -> list[dict[str, Any]]:
     reads = ctx.fact(StoreReads, lambda _: StoreReads())
     if channel not in reads:
-        reads[channel] = sorted((answer for answer in daemon_answers(live(ctx), "--channel", channel) if not answer.get("superseded_by")), key=written_at)
+        if (batched := ctx.facts.get(PermissionReads)) is not None and channel == batched.channel:
+            found = batched.part("answers").get("answers") or []
+        else:
+            found = daemon_answers(live(ctx), "--channel", channel)
+        reads[channel] = sorted((answer for answer in found if not answer.get("superseded_by")), key=written_at)
     return reads[channel]
 
 
 def grant_answers(ctx: Context) -> list[dict[str, Any]]:
     def read(ctx: Context) -> GrantAnswers:
-        repo = str(live(ctx).cwd or reqenv.cwd())
-        answers = cc_slack("grants", "--repo", repo).get("answers") or []
+        if (batched := ctx.facts.get(PermissionReads)) is not None:
+            answers = batched.part("grants").get("answers") or []
+        else:
+            repo = str(live(ctx).cwd or reqenv.cwd())
+            answers = cc_slack("grants", "--repo", repo).get("answers") or []
         return GrantAnswers(sorted((answer for answer in answers if not answer.get("superseded_by")), key=written_at))
 
     return ctx.fact(GrantAnswers, read)
@@ -426,8 +484,12 @@ def incident_room(ctx: Context, room: str) -> Standing:
     channels = {channel: found for channel in candidates if (found := decided(ctx, channel, "", answers=answers)).grants}
     if not channels:
         return Standing()
-    in_args = [arg for channel in channels for arg in ("--in", channel)]
-    found = cc_slack("rooms", "announced", "--room", room, *in_args).get("channel_id") or ""
+    if (batched := ctx.facts.get(PermissionReads)) is not None and batched.has("rooms"):
+        announced_in = set(batched.part("rooms").get("announced_in") or ())
+        found = next((channel for channel in channels if channel in announced_in), "")
+    else:
+        in_args = [arg for channel in channels for arg in ("--in", channel)]
+        found = cc_slack("rooms", "announced", "--room", room, *in_args).get("channel_id") or ""
     return channels.get(found, Standing())
 
 
@@ -688,7 +750,12 @@ def tool_out(evt: BaseHookEvent, argv: list[str]) -> str | None:
 def board_tap(ctx: Context) -> Evidence | None:
     evt = live(ctx)
     card = card_id(pending(evt)[0], ctx.place)
-    rows = sorted((answer for answer in daemon_answers(evt, "--tag", f"{BOARD_CARD}{card}") if f"{BOARD_CARD}{card}" in answer.get("tags", ())), key=written_at)
+    tag = f"{BOARD_CARD}{card}"
+    if (batched := ctx.facts.get(PermissionReads)) is not None and tag == batched.tag:
+        answers = batched.part("board").get("answers") or []
+    else:
+        answers = daemon_answers(evt, "--tag", tag)
+    rows = sorted((answer for answer in answers if tag in answer.get("tags", ())), key=written_at)
     session = next((tag.removeprefix(BOARD_SESSION) for tag in rows[-1]["tags"] if tag.startswith(BOARD_SESSION)), None) if rows else None
     if session is None or (out := tool_out(evt, ["cc-present", "outcomes", "--block", card, "--session", session])) is None:
         return None
@@ -912,9 +979,11 @@ def refused(write: Write, ctx: Context) -> str:
     return REFUSED.format(board=json.dumps(board_card(card), ensure_ascii=False, indent=2), ask=json.dumps(card, ensure_ascii=False, indent=2))
 
 
-def context_of(evt: ToolHookEvent, write: Write, conv: Conversation) -> Context:
+def context_of(evt: ToolHookEvent, write: Write, conv: Conversation, *, reads: PermissionReads | None = None) -> Context:
     ctx = SLACK.context(evt, Proposal(conv.place, write.payload, f"{write.verb} in {conv.where}"))
     ctx.facts[Conversation] = conv
+    if reads is not None:
+        ctx.facts[PermissionReads] = reads
     return ctx
 
 
@@ -1031,12 +1100,15 @@ def drive_write(evt: PreToolUseEvent, write: Write, resolved: list[Conversation]
 
 
 def judged(evt: PreToolUseEvent, write: Write, resolved: list[Conversation]) -> HookResult | None:
-    peer = cc_slack("dm-peer", "--channel", write.channel) if write.verb == "edit" else None
-    if peer is not None and peer.get("own"):
+    reads = permission_reads(evt, write)
+    peer = reads.part("dm_peer") if write.verb in ("post", "edit", "delete") else None
+    if write.verb == "edit" and peer is not None and peer.get("own"):
         logger.bind(hook=GATE, agent=evt.agent_id or "main", tool=evt.tool_name, allowed=True, detail="an edit in the user's own DM with the app").info("slack write checked")
         return evt.allow()
     resolved[0] = conversation(write, peer)
-    ctx = context_of(evt, write, resolved[0])
+    ctx = context_of(evt, write, resolved[0], reads=reads)
+    if peer is not None:
+        ctx.facts[DMPeers] = DMPeers({write.channel: peer})
     decided = SLACK.decide(ctx)
     verdict = decided if isinstance(decided, Deny) else decided.ticket
     if isinstance(verdict, Ticket) and (found := standing_of(ctx)).answer is not None and not found.grants and written_at(found.answer) > verdict.created:
@@ -1239,6 +1311,135 @@ def retrying(write: dict[str, Any], *, verb: str = "post", place: dict[str, str]
     return covering(at).model_copy(update={"reach": Reach.ONCE, "fingerprint": Proposal(at, written.payload).fingerprint})
 
 
+def case_write(tool: str | None, write: dict[str, Any], command: str | None, env: dict[str, str]) -> Write | None:
+    if command is not None:
+        if (line := safe_parse_command_line(command)) is None:
+            return None
+        parsed_cmd = Cmd(line, raw=command, cwd=Path())
+        extra = ()
+        if project := env.get("CLAUDE_PROJECT_DIR") or env.get("CURSOR_PROJECT_DIR"):
+            for rel in CONFIGS:
+                if (path := Path(project) / rel).is_file():
+                    extra = parsed_config(path, path.stat().st_mtime_ns).clis
+                    break
+        found: list[Write] = []
+        for schema, verbs, daemon, stream in (
+            (CLI_SCHEMA, CLI_VERBS, True, False),
+            (CLI_SCHEMA, STREAM_VERBS, True, True),
+            *((cli.schema, cli.verbs, False, False) for cli in extra),
+        ):
+            for call in parsed_cmd.calls(schema.program):
+                bound = schema.bind(call)
+                values = {name: list(given) if name in ("file", "user", "task") else given[-1] for name, given in bound.values.items() if given}
+                if (verb := verbs.get(str(values.pop("verb", "")))) is not None and not values.get("help"):
+                    fields = {FIELDS.get(name, name): value for name, value in values.items()}
+                    if verb in MESSAGE_VERBS and (users := fields.pop("users", None)):
+                        fields.setdefault("channel_id", users[-1])
+                    if not (stream and fields.get("ts")):
+                        found.append(Write(verb, fields, daemon=daemon, readable=bound.complete, stream=stream, cwd=call.cwd))
+        return found[0] if len(found) == 1 and found[0].readable and found[0].verb != "apply" else None
+    name = canonical_tool_name(tool)
+    if is_drive_say(tool):
+        if write.get("dry_run"):
+            return None
+        if write.get("edit"):
+            return Write("edit", {"url": write["edit"], "text": write.get("text")}, daemon=True)
+        return Write("post", dict(write), daemon=True) if write.get("channel_id") else None
+    if name == "slack_stream":
+        return None if write.get("ts") else Write("post", dict(write), daemon=True, stream=True)
+    if name in TOOL_VERBS:
+        return Write(TOOL_VERBS[name], dict(write), daemon=name not in USER_TOOLS)
+    return None
+
+
+def match_fake(fakes: dict[str, str | tuple[int, str]], argv: Sequence[str]) -> str | tuple[int, str] | None:
+    best_len = -1
+    best: str | tuple[int, str] | None = None
+    for key, value in fakes.items():
+        prefix = key.split()
+        if len(prefix) > best_len and list(argv[: len(prefix)]) == prefix:
+            best_len, best = len(prefix), value
+    return best
+
+
+def part_from_fake(value: str | tuple[int, str]) -> dict[str, Any]:
+    if isinstance(value, tuple):
+        return {"error": value[1]}
+    try:
+        return {"ok": json.loads(value)}
+    except ValueError:
+        return {"error": value or "no output"}
+
+
+def rooms_part_from_fakes(fakes: dict[str, str | tuple[int, str]]) -> dict[str, Any]:
+    prefix = [*CC_SLACK.split(), "rooms", "announced"]
+    announced: set[str] = set()
+    saw_json = False
+    error: str | None = None
+    for key, value in fakes.items():
+        if key.split()[: len(prefix)] != prefix:
+            continue
+        if isinstance(value, tuple):
+            error = value[1]
+            continue
+        try:
+            body = json.loads(value)
+        except ValueError:
+            error = value or "no output"
+            continue
+        saw_json = True
+        if channel := body.get("channel_id"):
+            announced.add(channel)
+    if saw_json:
+        return {"ok": {"announced_in": sorted(announced)}}
+    if error is not None:
+        return {"error": error}
+    return {"ok": {"announced_in": []}}
+
+
+def batched_reads(fakes: dict[str, str | tuple[int, str]], write: Write) -> dict[str, Any]:
+    bin_words = CC_SLACK.split()
+    tag = f"{BOARD_CARD}{card_id(write, {'channel': write.channel, 'thread': write.thread})}"
+    parts: dict[str, Any] = {}
+    for name, tail in (
+        ("dm_peer", ("dm-peer", "--channel", write.channel)),
+        ("grants", ("grants",)),
+        ("answers", ("answers", "--channel", write.channel)),
+        ("board", ("answers", "--tag", tag)),
+    ):
+        if (found := match_fake(fakes, (*bin_words, *tail))) is not None:
+            parts[name] = part_from_fake(found)
+    dm = parts.get("dm_peer")
+    if dm is not None and "ok" in dm and not dm["ok"].get("peer"):
+        if (found := match_fake(fakes, (*bin_words, "channel-info", "--channel", write.channel))) is not None:
+            parts["channel_info"] = part_from_fake(found)
+    if not write.thread:
+        parts["rooms"] = rooms_part_from_fakes(fakes)
+    return parts
+
+
+def permission_reads_payload(
+    *,
+    dm_peer: dict[str, Any] | None = None,
+    grants: dict[str, Any] | None = None,
+    answers: dict[str, Any] | None = None,
+    board: dict[str, Any] | None = None,
+    channel_info: dict[str, Any] | None = None,
+    rooms: dict[str, Any] | None = None,
+) -> str:
+    body: dict[str, Any] = {
+        "dm_peer": {"ok": {"peer": "", "peer_name": ""}} if dm_peer is None else dm_peer,
+        "grants": {"ok": {"answers": []}} if grants is None else grants,
+        "answers": {"ok": {"answers": []}} if answers is None else answers,
+        "board": {"ok": {"answers": []}} if board is None else board,
+    }
+    if channel_info is not None:
+        body["channel_info"] = channel_info
+    if rooms is not None:
+        body["rooms"] = rooms
+    return json.dumps(body)
+
+
 @dataclass(frozen=True, slots=True)
 class Case:
     write: dict[str, Any]
@@ -1255,6 +1456,10 @@ class Case:
 
     def __rshift__(self, expected: Allow | Ask | Block | Rewrite) -> tuple[Input, Allow | Ask | Block | Rewrite]:
         tool = None if self.command else (self.tool if ("__" in self.tool or ":" in self.tool) else P + self.tool)
+        env = ENABLED if self.env is None else self.env
+        commands = NOT_DM if self.commands is None else self.commands
+        if f"{CC_SLACK} permission-reads" not in commands and (write := case_write(tool, self.write, self.command, env)) is not None:
+            commands = commands | {f"{CC_SLACK} permission-reads": json.dumps(batched_reads(commands, write))}
         return (
             Input(
                 tool=tool,
@@ -1263,10 +1468,10 @@ class Case:
                 transcript=self.transcript,
                 root_transcript=self.root_transcript,
                 agent_id=self.agent_id,
-                commands=NOT_DM if self.commands is None else self.commands,
+                commands=commands,
                 tickets=self.tickets,
                 decide=JEV_NONE if self.decide is None else self.decide,
-                env=ENABLED if self.env is None else self.env,
+                env=env,
                 session_id=self.session_id,
             ),
             expected,
@@ -1853,6 +2058,67 @@ on(
             case(env=DISABLED) >> Allow(),
             case(env={}) >> Allow(),
             case(command=f"{SLACK_POST} send --channel {FOLLOWERS} --text 'a post'", env=DISABLED) >> Allow(),
+            case(
+                ROOM_POST,
+                tool="slack_send",
+                **said("status?"),
+                commands=NOT_DM
+                | {
+                    f"{CC_SLACK} rooms announced": (1, "batched rooms avoids rooms announced"),
+                    f"{CC_SLACK} permission-reads": permission_reads_payload(
+                        grants={"ok": {"answers": [LABELED_GRANT, PETS_GRANT, REVOKED]}},
+                        channel_info={"ok": {"id": ROOM, "name": "inc-room"}},
+                        rooms={"ok": {"announced_in": [FOLLOWERS, PETS]}},
+                    ),
+                },
+            )
+            >> ALLOW,
+            case(
+                commands=NOT_DM
+                | {
+                    f"{CC_SLACK} channel-info": (1, "batched channel_info avoids channel-info"),
+                    f"{CC_SLACK} channel-info --channel {FOLLOWERS}": (1, "batched channel_info avoids channel-info"),
+                    f"{CC_SLACK} permission-reads": permission_reads_payload(channel_info={"error": "ratelimited"}),
+                },
+            )
+            >> Block(pattern=re.escape(f'"title": "Post this in the {FOLLOWERS} thread Dana started?"')),
+            case(
+                DANA | {"text": f"_(Alex's Claude)_ {DANA_TEXT}"},
+                tool="mcp__claude_ai_Slack__slack_send_message",
+                commands=NOT_DM
+                | {
+                    f"{CC_SLACK} answers": (1, "batched board avoids answers"),
+                    f"{CC_SLACK} permission-reads": permission_reads_payload(
+                        board={"error": "ccn store locked"},
+                        channel_info={"ok": {"id": FOLLOWERS, "name": "app-followers"}},
+                    ),
+                },
+            )
+            >> Allow(explicit=True, system_message="goes ahead unchecked"),
+            case(
+                DANA | {"text": f"_(Alex's Claude)_ {DANA_TEXT}"},
+                tool="mcp__claude_ai_Slack__slack_send_message",
+                commands=NOT_DM | {f"{CC_SLACK} permission-reads": (1, "daemon unreachable")},
+            )
+            >> Allow(explicit=True, system_message="goes ahead unchecked"),
+            case(
+                ROOM_POST,
+                tool="slack_send",
+                **said("status?"),
+                commands={
+                    f"{CC_SLACK} dm-peer": (1, "must not call dm-peer"),
+                    f"{CC_SLACK} grants": (1, "must not call grants"),
+                    f"{CC_SLACK} answers": (1, "must not call answers"),
+                    f"{CC_SLACK} channel-info": (1, "must not call channel-info"),
+                    f"{CC_SLACK} rooms announced": (1, "must not call rooms announced"),
+                    f"{CC_SLACK} permission-reads": permission_reads_payload(
+                        grants={"ok": {"answers": [LABELED_GRANT]}},
+                        channel_info={"ok": {"id": ROOM, "name": "inc-room"}},
+                        rooms={"ok": {"announced_in": []}},
+                    ),
+                },
+            )
+            >> Block(pattern=re.escape('"title": "Post this in #inc-room?"')),
             *fixture_cases().items(),
         ]
     ),

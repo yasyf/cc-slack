@@ -65,15 +65,23 @@ class PackTest(unittest.TestCase):
             os.environ["DAEMONKIT_HOME"] = self.saved_home
         self.tmp.cleanup()
 
-    def plane(self, *, scope: str = "cc-slack", pending_for: str | None = None) -> None:
+    def plane(
+        self,
+        *,
+        scope: str = "cc-slack",
+        pending_for: str | None = None,
+        subjects: tuple[tuple[str, str | None, str], ...] = (),
+        directives: tuple[tuple[str, str, int | None], ...] = (),
+    ) -> None:
         db = self.home / ".local" / "state" / "cc-slack" / "cc-interact-v1" / "state.db"
         db.parent.mkdir(parents=True)
+        rows = subjects or (("s1", None, scope),)
+        pending = directives or ((("s1", pending_for, None),) if pending_for is not None else ())
         with closing(sqlite3.connect(db)) as conn, conn:
-            conn.execute("CREATE TABLE subjects (id TEXT PRIMARY KEY, scope TEXT)")
-            conn.execute("CREATE TABLE directives (subject_id TEXT, agent_id TEXT, delivered_at TEXT)")
-            conn.execute("INSERT INTO subjects VALUES ('s1', ?)", (scope,))
-            if pending_for is not None:
-                conn.execute("INSERT INTO directives VALUES ('s1', ?, NULL)", (pending_for,))
+            conn.execute("CREATE TABLE subjects (id TEXT PRIMARY KEY, session_id TEXT, scope TEXT)")
+            conn.execute("CREATE TABLE directives (subject_id TEXT, agent_id TEXT, delivered_at INTEGER)")
+            conn.executemany("INSERT INTO subjects VALUES (?, ?, ?)", rows)
+            conn.executemany("INSERT INTO directives VALUES (?, ?, ?)", pending)
 
     def stub(
         self,
@@ -263,6 +271,39 @@ class PackTest(unittest.TestCase):
         evt._raw["agent_id"] = "a1"
         self.assertIsNone(self.agent_plane.agent_inject(evt))
         self.assertFalse(record.exists())
+
+    def test_agent_inject_skips_pending_directive_on_another_session(self) -> None:
+        self.plane(
+            subjects=(("s-other", "sess-other", "cc-slack"), ("s-mine", "sess-mine", "cc-slack")),
+            directives=(("s-other", "", None), ("s-mine", "", 1700000000)),
+        )
+        record = self.stub(stdout="unused")
+        evt = mock_event(Event.PreToolUse, tool="Bash", command="ls")
+        evt._raw["session_id"] = "sess-mine"
+        self.assertIsNone(self.agent_plane.agent_inject(evt))
+        self.assertFalse(record.exists())
+
+    def test_agent_inject_calls_the_binary_for_a_pending_directive_on_this_session(self) -> None:
+        self.plane(
+            subjects=(("s-other", "sess-other", "cc-slack"), ("s-mine", "sess-mine", "cc-slack")),
+            directives=(("s-mine", "", None),),
+        )
+        record = self.stub(stdout="")
+        evt = mock_event(Event.PreToolUse, tool="Bash", command="ls")
+        evt._raw["session_id"] = "sess-mine"
+        self.assertIsNone(self.agent_plane.agent_inject(evt))
+        self.assertEqual(json.loads(record.read_text())["argv"], ["agent-inject"])
+
+    def test_agent_inject_uses_broad_query_when_session_has_no_subject(self) -> None:
+        self.plane(
+            subjects=(("s-other", "sess-other", "cc-slack"),),
+            directives=(("s-other", "", None),),
+        )
+        record = self.stub(stdout="")
+        evt = mock_event(Event.PreToolUse, tool="Bash", command="ls")
+        evt._raw["session_id"] = "sess-new"
+        self.assertIsNone(self.agent_plane.agent_inject(evt))
+        self.assertEqual(json.loads(record.read_text())["argv"], ["agent-inject"])
 
     def test_stop_and_report_skip_the_binary_without_a_subject(self) -> None:
         self.plane(scope="/some/repo")
