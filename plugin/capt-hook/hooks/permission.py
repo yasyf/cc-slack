@@ -27,7 +27,7 @@ from captain_hook.events import BaseHookEvent, ToolHookEvent
 from captain_hook.prompt import dedent_text
 from captain_hook.tickets import Context, CustomTicketCondition, Deny, Evidence, Holds, Proposal, Reach, Rule, Ticket, Tickets, UserAnswered, holds, store
 from captain_hook.tickets.conditions import found
-from captain_hook.tickets.context import CARD_SERVER, RULINGS_TIMEOUT, ccn_answer, instruction_words, ruling_evidence, said_evidence, written_at
+from captain_hook.tickets.context import CARD_SERVER, ccn_answer, instruction_words, ruling_evidence, said_evidence, written_at
 from captain_hook.tickets.decide import JEV_UNSETTLED, Verdict, cited, decision_stage
 from captain_hook.tickets.declare import UNCHECKED
 from captain_hook.tickets.transcript_evidence import EvidenceSession, sessions
@@ -72,7 +72,6 @@ CLAIM_LINE = "claim-line"
 ASKS = re.compile(r"\?|\b(?:please|pls|could you|can you|would you|let (?:me|us) know|try (?:it )?again|retry|confirm)\b", re.I)
 BARE_URL = re.compile(r"https?://\S+")
 REVOKE_LABEL = "slack-revoke:"
-NO_STORE = "open git repository"
 AGENT_POSTER = re.compile(r" \([^()]+\)$")
 OWNER = "from:owner"
 CITED_GRANT = re.compile(r"\bgrant=([0-9a-f]{7,40})\b")
@@ -215,6 +214,7 @@ class Conversation:
     channel_wide: bool = False
     linkable: bool = True
     own: bool = False
+    own_dm: str = ""
 
     @property
     def place(self) -> dict[str, str]:
@@ -260,13 +260,13 @@ def cc_slack(*args: str) -> dict[str, Any]:
     return json.loads(done.stdout)
 
 
-def conversation(write: Write) -> Conversation:
+def conversation(write: Write, peer: dict[str, Any] | None = None) -> Conversation:
     if write.verb not in ("post", "edit", "delete"):
         return Conversation(write.channel, write.thread, channel_wide=True, linkable=write.verb in LINKED_VERBS)
-    peer = cc_slack("dm-peer", "--channel", write.channel)
-    name = str(peer.get("peer_name") or "")
-    names = tuple(dict.fromkeys(found for found in (name, *peer.get("peer_names", [])) if found))
-    return Conversation(write.channel, write.thread or message_thread(write), str(peer.get("peer") or ""), name, names, write.ts, own=bool(peer.get("own")))
+    info = cc_slack("dm-peer", "--channel", write.channel) if peer is None else peer
+    name = str(info.get("peer_name") or "")
+    names = tuple(dict.fromkeys(found for found in (name, *info.get("peer_names", [])) if found))
+    return Conversation(write.channel, write.thread or message_thread(write), str(info.get("peer") or ""), name, names, write.ts, own=bool(info.get("own")), own_dm=str(info.get("own_dm") or ""))
 
 
 def message_thread(write: Write) -> str:
@@ -320,12 +320,23 @@ def live(ctx: Context) -> ToolHookEvent:
     return ctx.evt
 
 
+class DMPeers(dict[str, dict[str, Any]]):
+    pass
+
+
+def dm_peer_of(ctx: Context, channel: str) -> dict[str, Any]:
+    peers = ctx.fact(DMPeers, lambda _: DMPeers())
+    if channel not in peers:
+        peers[channel] = cc_slack("dm-peer", "--channel", channel)
+    return peers[channel]
+
+
 @dataclass(frozen=True, slots=True)
 class Linked:
     def matches(self, text: str, ctx: Context) -> bool:
         conv = conversation_of(ctx)
         replies = frozenset(message.ts for message in thread_of(ctx).messages if message.ts != conv.thread)
-        return conv.linked_in(text, replies) or any(cc_slack("dm-peer", "--channel", dm).get("peer") == conv.peer for dm in conv.dms_linked_in(text))
+        return conv.linked_in(text, replies) or any(dm_peer_of(ctx, dm).get("peer") == conv.peer for dm in conv.dms_linked_in(text))
 
 
 @dataclass(frozen=True, slots=True)
@@ -347,13 +358,8 @@ def unread(ctx: Context, what: str, exc: Exception) -> None:
     ctx.facts[UnreadEvidence] = UnreadEvidence(f"{what} did not read: {type(exc).__name__}: {str(exc).partition(chr(10))[0]}")
 
 
-def answers_naming(evt: BaseHookEvent, term: str) -> list[dict[str, Any]]:
-    done = subprocess.run(["ccn", "answer", "search", term, "--json", "--limit", "0", "-R", str(evt.cwd or reqenv.cwd())], capture_output=True, text=True, timeout=RULINGS_TIMEOUT, env=reqenv.env_map(), check=False)
-    if done.returncode == 0:
-        return json.loads(done.stdout)
-    if NO_STORE in done.stderr:
-        return []
-    raise RuntimeError(f"`ccn answer search` exited {done.returncode}: {done.stderr.strip() or 'no output'}")
+def daemon_answers(evt: BaseHookEvent, *args: str) -> list[dict[str, Any]]:
+    return cc_slack("answers", "--repo", str(evt.cwd or reqenv.cwd()), *args).get("answers") or []
 
 
 class StoreReads(dict[str, list[dict[str, Any]]]):
@@ -364,11 +370,11 @@ class GrantAnswers(list[dict[str, Any]]):
     pass
 
 
-def live_answers(ctx: Context, term: str) -> list[dict[str, Any]]:
+def live_answers(ctx: Context, channel: str) -> list[dict[str, Any]]:
     reads = ctx.fact(StoreReads, lambda _: StoreReads())
-    if term not in reads:
-        reads[term] = sorted((answer for answer in answers_naming(live(ctx), term) if not answer.get("superseded_by")), key=written_at)
-    return reads[term]
+    if channel not in reads:
+        reads[channel] = sorted((answer for answer in daemon_answers(live(ctx), "--channel", channel) if not answer.get("superseded_by")), key=written_at)
+    return reads[channel]
 
 
 def grant_answers(ctx: Context) -> list[dict[str, Any]]:
@@ -682,7 +688,7 @@ def tool_out(evt: BaseHookEvent, argv: list[str]) -> str | None:
 def board_tap(ctx: Context) -> Evidence | None:
     evt = live(ctx)
     card = card_id(pending(evt)[0], ctx.place)
-    rows = sorted((answer for answer in answers_naming(evt, f"{BOARD_CARD}{card}") if f"{BOARD_CARD}{card}" in answer.get("tags", ())), key=written_at)
+    rows = sorted((answer for answer in daemon_answers(evt, "--tag", f"{BOARD_CARD}{card}") if f"{BOARD_CARD}{card}" in answer.get("tags", ())), key=written_at)
     session = next((tag.removeprefix(BOARD_SESSION) for tag in rows[-1]["tags"] if tag.startswith(BOARD_SESSION)), None) if rows else None
     if session is None or (out := tool_out(evt, ["cc-present", "outcomes", "--block", card, "--session", session])) is None:
         return None
@@ -787,7 +793,10 @@ def own_dm(channel: str) -> bool:
 def linked_orders(ctx: Context, delivered: set[str]) -> list[Evidence]:
     texts = [*words_and_calls(ctx), *live(ctx).input.raw.get("asked", ())]
     links = {(channel, thread or f"{seconds}.{micros}", f"{seconds}.{micros}") for text in texts for channel, seconds, micros, thread in DM_LINK.findall(text) if f"operator:{channel}/{seconds}.{micros}" not in delivered}
-    owned = {channel for channel in {link[0] for link in links} if own_dm(channel)}
+    if not links:
+        return []
+    own = conversation_of(ctx).own_dm
+    owned = {own} & {link[0] for link in links} if own else {channel for channel in {link[0] for link in links} if own_dm(channel)}
     found = []
     for channel, thread in {(channel, thread) for channel, thread, _ in links if channel in owned}:
         try:
@@ -1022,10 +1031,11 @@ def drive_write(evt: PreToolUseEvent, write: Write, resolved: list[Conversation]
 
 
 def judged(evt: PreToolUseEvent, write: Write, resolved: list[Conversation]) -> HookResult | None:
-    if write.verb == "edit" and own_dm(write.channel):
+    peer = cc_slack("dm-peer", "--channel", write.channel) if write.verb == "edit" else None
+    if peer is not None and peer.get("own"):
         logger.bind(hook=GATE, agent=evt.agent_id or "main", tool=evt.tool_name, allowed=True, detail="an edit in the user's own DM with the app").info("slack write checked")
         return evt.allow()
-    resolved[0] = conversation(write)
+    resolved[0] = conversation(write, peer)
     ctx = context_of(evt, write, resolved[0])
     decided = SLACK.decide(ctx)
     verdict = decided if isinstance(decided, Deny) else decided.ticket
@@ -1079,9 +1089,10 @@ NOT_DM = {
     f"{CC_SLACK} thread --json": json.dumps({"messages": [DANA_OPENED]}),
     f"{CC_SLACK} history": json.dumps({"channel_id": FOLLOWERS, "messages": []}),
     f"{CC_SLACK} grants": json.dumps({"answers": []}),
+    f"{CC_SLACK} answers": json.dumps({"answers": []}),
     f"{CC_SLACK} rooms announced": json.dumps({"room": "", "channel_id": ""}),
     f"{CC_SLACK} whoami": json.dumps({"username": "Wren (agent)"}),
-    "ccn answer search": "[]",
+    "ccn answer search": (1, "permission check must query daemon answers, not ccn"),
     "cc-present outcomes": "{}",
 }
 OWN_DM = NOT_DM | {f"{CC_SLACK} dm-peer": json.dumps({"peer": "U0OWNER0001", "peer_name": "Wren", "own": True})}
@@ -1154,9 +1165,9 @@ def jev(approval: str) -> dict[str, object]:
     return {"permits": LabelAnswer(approval, {approval: 0.97, UNPERMITTED: 0.03}, 0.9)}
 
 
-def ruled(*answers: dict[str, Any]) -> dict[str, str]:
-    listed = list(answers)
-    return NOT_DM | {"ccn answer search": json.dumps(listed), f"{CC_SLACK} grants": json.dumps({"answers": listed})}
+def ruled(*answers: dict[str, Any]) -> dict[str, str | tuple[int, str]]:
+    payload = json.dumps({"answers": list(answers)})
+    return NOT_DM | {f"{CC_SLACK} answers": payload, f"{CC_SLACK} grants": payload}
 
 
 def room_announced(channel: str, *in_channels: str, room: str = ROOM) -> dict[str, str | tuple[int, str]]:
@@ -1414,7 +1425,7 @@ def grant_shown(answer: dict[str, Any] = INCIDENT_GRANT) -> dict[str, str | tupl
     return ruled() | thread_read(RELEASE_OPENED) | {"ccn answer show": json.dumps(answer)}
 
 
-def board_tapped(*picked: str, title: str = DANA_CARD, yes: str = "Yes") -> dict[str, str]:
+def board_tapped(*picked: str, title: str = DANA_CARD, yes: str = "Yes") -> dict[str, str | tuple[int, str]]:
     choice = {"id": f"{DANA_CARD_ID}-answer", "type": "choice", "options": [{"id": "yes", "label": yes}, {"id": "no", "label": "No"}]}
     drawn = {"id": DANA_CARD_ID, "type": "card", "title": title, "children": [{"id": f"{DANA_CARD_ID}-context", "type": "markdown", "md": DANA_TEXT}, choice]}
     answers = [{"origin": "human", "type": "choice.selected", "seq": 9, "payload": {"blockId": f"{DANA_CARD_ID}-answer", "optionIds": list(picked)}}]
@@ -1550,7 +1561,7 @@ on(
             case({"channel_id": SAM_USER, "text": "Hi Sam, could you grant the app Actions: Read?"}, tool="slack_send", transcript=owner_answered("Ask Sam about the app permission?", ["Yes", "No"], "Yes", id="sam"), commands=SAM_DM) >> ALLOW,
             case({"channel_id": SAM_USER, "text": "_(Alex's Claude)_ Hi Sam, could you grant the app Actions: Read?"}, tool="mcp__claude_ai_Slack__slack_send_message", transcript=owner_answered("Ask Sam about the app permission?", ["Yes", "No"], "Yes", id="sam"), commands=SAM_DM) >> Allow(explicit=True),
             case({"channel_id": FOLLOWERS, "ts": BOT_ANSWERED["ts"], "text": "fix is out, edited"}, tool="slack_edit", **said(f"fix the wording here {DANA_URL.replace(DANA_THREAD.replace('.', ''), BOT_ANSWERED['ts'].replace('.', ''))}")) >> ALLOW,
-            case(commands=NOT_DM | {"ccn answer search": json.dumps([{"id": "0207568abcdef", "title": "Reply in app-followers?", "body": f"Reply in {FOLLOWERS} whenever asked.", "updated_at": "2026-10-01T00:00:00+00:00", "tags": []}])}) >> DENY,
+            case(commands=NOT_DM | {f"{CC_SLACK} answers": json.dumps({"answers": [{"id": "0207568abcdef", "title": "Reply in app-followers?", "body": f"Reply in {FOLLOWERS} whenever asked.", "updated_at": "2026-10-01T00:00:00+00:00", "tags": []}]})}) >> DENY,
             case(DANA | {"text": "a different reply, later"}, transcript=owner_answered(DANA_ASKED, ["Yes", "No"], "Yes", id="dana")) >> ALLOW,
             case(transcript=touched("slack_reply", channel_id=FOLLOWERS, thread_ts=DANA_THREAD, text="fix is out"), commands=NOT_DM | thread_read(DANA_OPENED, DANA_FOLLOWED_UP)) >> DENY,
             case(transcript=touched("slack_thread", channel_id=FOLLOWERS, thread_ts=DANA_THREAD), commands=NOT_DM | thread_read(DANA_OPENED, DANA_FOLLOWED_UP)) >> DENY,
@@ -1736,8 +1747,8 @@ on(
             case(DANA | {"text": "fix is out"}, **said("status?"), commands=ruled(OWNER_ORDER | {"superseded_by": "0a0a0a0a"}) | PAGE_REPLY_READ, decide=OWNER_ORDER_PERMITS) >> DENY,
             case(DANA | {"text": "fix is out"}, **said("status?"), commands=ruled(OWNER_ORDER | {"body": OWNER_ORDER["body"].replace(FOLLOWERS, PETS)}) | PAGE_REPLY_READ, decide=OWNER_ORDER_PERMITS) >> DENY,
             case(DANA | {"text": "fix is out"}, **said("status?"), commands=ruled(OWNER_ORDER | {"tags": ["scope:durable", "slack"]}) | PAGE_REPLY_READ, decide=OWNER_ORDER_PERMITS) >> ALLOW,
-            case(DANA | {"text": "fix is out"}, **said("status?"), commands=NOT_DM | PAGE_REPLY_READ | {"ccn answer search": (1, "database is locked")}) >> ALLOW,
-            case(DANA | {"text": "fix is out"}, **said("status?"), commands=NOT_DM | PAGE_REPLY_READ | {"ccn answer search": (1, "error: open git repository at /scratch: not a git repository")}) >> DENY,
+            case(DANA | {"text": "fix is out"}, **said("status?"), commands=NOT_DM | PAGE_REPLY_READ | {f"{CC_SLACK} answers": (1, "database is locked")}) >> ALLOW,
+            case(DANA | {"text": "fix is out"}, **said("status?"), commands=NOT_DM | PAGE_REPLY_READ | {f"{CC_SLACK} answers": json.dumps({"answers": []})}) >> DENY,
             case(DANA | {"text": "fix is out"}, tool="slack_reply", **said("status?"), commands=ruled(LABELED_GRANT, THREAD_GRANT) | thread_read(DANA_OPENED), decide=THREAD_GRANT_PERMITS) >> ALLOW,
             case(DANA | {"text": "fix is out"}, tool="slack_reply", **said("status?"), commands=ruled(THREAD_GRANT) | thread_read(DANA_OPENED), decide=THREAD_GRANT_PERMITS) >> ALLOW,
             case(DANA | {"text": "fix is out"}, tool="slack_reply", **said("status?"), commands=ruled(EVERY_THREAD_GRANT) | thread_read(DANA_OPENED), decide=GRANT_PERMITS) >> ALLOW,
@@ -1799,6 +1810,27 @@ on(
             case(transcript=dm_arrived(STALE_TS), decide=jev(f"operator:{OWNER_DM}/{STALE_TS}")) >> ALLOW,
             case(transcript=dm_arrived(operator=False), decide=jev(ORDER_ID)) >> DENY,
             case(**briefed(), commands=owner_dm(), decide=jev(ORDER_ID)) >> Rewrite(ticket_agent="a-lane"),
+            case(
+                **briefed(),
+                commands=NOT_DM
+                | {
+                    f"{CC_SLACK} dm-peer": json.dumps({"peer": "", "peer_name": "", "own_dm": OWNER_DM}),
+                    f"{CC_SLACK} dm-peer --channel {OWNER_DM}": (1, "own_dm avoids a second dm-peer call"),
+                    f"{CC_SLACK} thread --json --channel {OWNER_DM}": json.dumps({"messages": [{"ts": ORDER_TS, "user": "U0OWNER0001", "user_name": "Wren", "text": ORDER_TEXT, "from_user": True}]}),
+                },
+                decide=jev(ORDER_ID),
+            )
+            >> Rewrite(ticket_agent="a-lane"),
+            case(
+                **briefed(),
+                commands=NOT_DM
+                | {
+                    f"{CC_SLACK} dm-peer": json.dumps({"peer": "", "peer_name": "", "own_dm": "D0OTHERDM01"}),
+                    f"{CC_SLACK} dm-peer --channel {OWNER_DM}": (1, "own_dm avoids a second dm-peer call"),
+                },
+                decide=jev(ORDER_ID),
+            )
+            >> DENY,
             case(**briefed(), decide=jev(ORDER_ID)) >> DENY,
             case(**briefed(), commands=owner_dm(ts="1700000000.000100"), decide=jev(ORDER_ID)) >> DENY,
             case(**briefed(), commands=owner_dm(own=False), decide=jev(ORDER_ID)) >> DENY,

@@ -21,7 +21,6 @@ const (
 
 	roomPages       = 10
 	roomScanWorkers = 6
-	warmCatchUpWait = 2 * time.Second
 )
 
 var (
@@ -185,12 +184,10 @@ func (ch *channelRooms) historyStale(now time.Time, live bool) bool {
 }
 
 type roomIndex struct {
-	a          *app
-	plane      plane
-	log        *log.Logger
-	wakeCh     chan struct{}
-	caughtUpCh chan struct{}
-	caughtOnce sync.Once
+	a      *app
+	plane  plane
+	log    *log.Logger
+	wakeCh chan struct{}
 
 	mu       sync.Mutex
 	channels map[string]*channelRooms
@@ -198,11 +195,10 @@ type roomIndex struct {
 
 func newRoomIndex(a *app) *roomIndex {
 	return &roomIndex{
-		a:          a,
-		log:        log.New(os.Stderr, "["+binaryName+" rooms] ", log.LstdFlags),
-		wakeCh:     make(chan struct{}, 1),
-		caughtUpCh: make(chan struct{}),
-		channels:   map[string]*channelRooms{},
+		a:        a,
+		log:      log.New(os.Stderr, "["+binaryName+" rooms] ", log.LstdFlags),
+		wakeCh:   make(chan struct{}, 1),
+		channels: map[string]*channelRooms{},
 	}
 }
 
@@ -225,7 +221,6 @@ func (r *roomIndex) wake() {
 }
 
 func (r *roomIndex) caughtUp() {
-	r.caughtOnce.Do(func() { close(r.caughtUpCh) })
 	r.wake()
 }
 
@@ -723,7 +718,7 @@ func (a *app) warmPermissionCaches(ctx context.Context) {
 	if err != nil || id.RepoRoot == "" {
 		return
 	}
-	answers, err := a.grants.answers(ctx, id.RepoRoot)
+	answers, err := a.answers.grants(ctx, id.RepoRoot)
 	if err != nil {
 		a.rooms.log.Printf("warm grants %s: %v", id.RepoRoot, err)
 		return
@@ -732,18 +727,23 @@ func (a *app) warmPermissionCaches(ctx context.Context) {
 	if len(channels) == 0 {
 		return
 	}
-	if id.SocketURL != "" {
-		timer := time.NewTimer(warmCatchUpWait)
-		select {
-		case <-a.rooms.caughtUpCh:
-		case <-timer.C:
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		}
-		timer.Stop()
+	api := a.newAPI(id.Token)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		a.rooms.warm(ctx, id, channels)
+	}()
+	for _, chID := range channels {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := a.channelInfo(ctx, api, id, chID); err != nil && ctx.Err() == nil {
+				a.rooms.log.Printf("warm channel %s: %v", chID, err)
+			}
+		}()
 	}
-	a.rooms.warm(ctx, id, channels)
+	wg.Wait()
 }
 
 func (a *app) handleRooms(hc daemon.HandlerCtx) daemon.Reply {

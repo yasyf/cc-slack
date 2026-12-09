@@ -2135,11 +2135,12 @@ func TestDMPeerNamesThePersonADMReaches(t *testing.T) {
 	l.post(opSend, map[string]string{"channel_id": "UOTHER", "text": "PR is up"})
 
 	owner := []string{"Yasyf Mohamedali", "yasyf", "ym"}
+	ownDM := "D" + testUser
 	for channel, want := range map[string]dmPeerResult{
-		mpim:           {ChannelID: mpim, Peer: "UOTHER", PeerName: "anubhav", PeerNames: []string{"anubhav"}},
-		"UOTHER":       {ChannelID: "UOTHER", Peer: "UOTHER", PeerName: "anubhav", PeerNames: []string{"anubhav"}},
-		"D" + testUser: {ChannelID: "D" + testUser, Peer: testUser, PeerName: "yasyf", PeerNames: owner, Own: true},
-		testChannel:    {ChannelID: testChannel},
+		mpim:        {ChannelID: mpim, Peer: "UOTHER", PeerName: "anubhav", PeerNames: []string{"anubhav"}, OwnDM: ownDM},
+		"UOTHER":    {ChannelID: "UOTHER", Peer: "UOTHER", PeerName: "anubhav", PeerNames: []string{"anubhav"}, OwnDM: ownDM},
+		ownDM:       {ChannelID: ownDM, Peer: testUser, PeerName: "yasyf", PeerNames: owner, Own: true, OwnDM: ownDM},
+		testChannel: {ChannelID: testChannel, OwnDM: ownDM},
 	} {
 		var got dmPeerResult
 		if err := json.Unmarshal(l.do(opDMPeer, map[string]string{"channel_id": channel}).Body, &got); err != nil {
@@ -2155,7 +2156,7 @@ func TestDMPeerNamesThePersonADMReaches(t *testing.T) {
 	if err := json.Unmarshal(l.do(opDMPeer, map[string]string{"channel_id": "CPRIVATE"}).Body, &private); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(private, dmPeerResult{ChannelID: "CPRIVATE"}) {
+	if !reflect.DeepEqual(private, dmPeerResult{ChannelID: "CPRIVATE", OwnDM: ownDM}) {
 		t.Fatalf("dm-peer of a channel the bot cannot see = %+v, want no peer", private)
 	}
 
@@ -2165,12 +2166,21 @@ func TestDMPeerNamesThePersonADMReaches(t *testing.T) {
 		}
 		return got
 	}
-	if got := outside(); !reflect.DeepEqual(got, dmPeerResult{ChannelID: "D0THEIRDM"}) {
+	if got := outside(); !reflect.DeepEqual(got, dmPeerResult{ChannelID: "D0THEIRDM", OwnDM: ownDM}) {
 		t.Fatalf("dm-peer of a DM the bot cannot see, with no user credential = %+v, want no peer", got)
 	}
 	l.user.as(testUser).setDM("D0THEIRDM", "UOTHER")
-	if got, want := outside(), (dmPeerResult{ChannelID: "D0THEIRDM", Peer: "UOTHER", PeerName: "anubhav", PeerNames: []string{"anubhav"}}); !reflect.DeepEqual(got, want) {
+	if got, want := outside(), (dmPeerResult{ChannelID: "D0THEIRDM", Peer: "UOTHER", PeerName: "anubhav", PeerNames: []string{"anubhav"}, OwnDM: ownDM}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("dm-peer of a DM the bot cannot see, read as the user = %+v, want %+v", got, want)
+	}
+
+	l.slack.fail("conversations.info", slack.SlackErrorResponse{Err: "ratelimited"})
+	var cached channelInfo
+	if err := json.Unmarshal(l.do(opChannelInfo, map[string]string{"channel_id": testChannel}).Body, &cached); err != nil {
+		t.Fatal(err)
+	}
+	if cached.ID != testChannel || cached.Name != strings.ToLower(testChannel) {
+		t.Fatalf("channel-info after dm-peer = %+v, want cached %s", cached, testChannel)
 	}
 }
 

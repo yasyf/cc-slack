@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -25,13 +27,16 @@ import (
 )
 
 const (
-	opGrants daemon.Op = "grants"
+	opGrants  daemon.Op = "grants"
+	opAnswers daemon.Op = "answers"
 
-	grantLabel    = "slack-grant:"
-	revokeLabel   = "slack-revoke:"
-	boardLabel    = "board-answer"
-	noStoreStderr = "open git repository"
-	grantsTimeout = 10 * time.Second
+	grantLabel        = "slack-grant:"
+	revokeLabel       = "slack-revoke:"
+	boardLabel        = "board-answer"
+	noStoreStderr     = "open git repository"
+	grantsTimeout     = 10 * time.Second
+	answerWatchPeriod = 2 * time.Second
+	bootWarmBudget    = 5 * time.Second
 )
 
 var roomChannelPattern = regexp.MustCompile(`^[CG][A-Z0-9]{8,}$`)
@@ -40,119 +45,210 @@ type grantsResult struct {
 	Answers []json.RawMessage `json:"answers"`
 }
 
-type grantAnswerMeta struct {
+type answerMeta struct {
 	ID           string   `json:"id"`
+	Title        string   `json:"title"`
+	Body         string   `json:"body"`
 	UpdatedAt    string   `json:"updated_at"`
 	Tags         []string `json:"tags"`
 	SupersededBy any      `json:"superseded_by"`
 }
 
-type grantStoreEntry struct {
-	loadMu  sync.Mutex
-	stamp   string
-	ids     []string
-	answers []json.RawMessage
+type indexedAnswer struct {
+	meta   answerMeta
+	folded string
+	raw    json.RawMessage
 }
 
-type grantCache struct {
+type answerSnapshot struct {
+	all       []indexedAnswer
+	grants    []json.RawMessage
+	byTag     map[string][]json.RawMessage
+	bySlackID map[string][]json.RawMessage
+}
+
+type answerStoreEntry struct {
+	loadMu   sync.Mutex
+	stamp    string
+	snapshot answerSnapshot
+}
+
+type answerCache struct {
 	mu      sync.Mutex
-	entries map[string]*grantStoreEntry
-	run     func(ctx context.Context, repo, term string) ([]byte, error)
+	entries map[string]*answerStoreEntry
+	run     func(ctx context.Context, repo string) ([]byte, error)
+	period  time.Duration
 }
 
-func newGrantCache() *grantCache {
-	return &grantCache{
-		entries: map[string]*grantStoreEntry{},
-		run:     execCCNSearch,
+func newAnswerCache() *answerCache {
+	return &answerCache{
+		entries: map[string]*answerStoreEntry{},
+		run:     execCCNList,
+		period:  answerWatchPeriod,
 	}
 }
 
-func (g *grantCache) entry(storeDir string) *grantStoreEntry {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	e := g.entries[storeDir]
+func (a *answerCache) entry(storeDir string) *answerStoreEntry {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	e := a.entries[storeDir]
 	if e == nil {
-		e = &grantStoreEntry{}
-		g.entries[storeDir] = e
+		e = &answerStoreEntry{}
+		a.entries[storeDir] = e
 	}
 	return e
 }
 
-func (g *grantCache) answers(ctx context.Context, repo string) ([]json.RawMessage, error) {
+func (a *answerCache) snapshot(ctx context.Context, repo string) (answerSnapshot, bool, error) {
 	if repo == "" {
-		return []json.RawMessage{}, nil
+		return answerSnapshot{}, false, nil
 	}
 	storeDir, ok := resolveStoreDir(repo)
 	if !ok {
-		return []json.RawMessage{}, nil
+		return answerSnapshot{}, false, nil
 	}
-	e := g.entry(storeDir)
+	e := a.entry(storeDir)
 	e.loadMu.Lock()
 	defer e.loadMu.Unlock()
-	if e.stamp != "" && storeStamp(storeDir, e.ids) == e.stamp {
-		return slices.Clone(e.answers), nil
+	if e.stamp != "" && storeStamp(storeDir) == e.stamp {
+		return e.snapshot, true, nil
 	}
-	before := storeStamp(storeDir, nil)
-	loaded, ids, err := g.load(ctx, repo)
+	before := storeStamp(storeDir)
+	snap, err := a.load(ctx, storeDir)
 	if err != nil {
-		return nil, err
+		return answerSnapshot{}, false, err
 	}
-	if storeStamp(storeDir, nil) == before {
-		e.stamp = storeStamp(storeDir, ids)
-		e.ids = ids
-		e.answers = loaded
+	if storeStamp(storeDir) == before {
+		e.stamp = before
+		e.snapshot = snap
 	} else {
 		e.stamp = ""
-		e.ids = nil
-		e.answers = nil
+		e.snapshot = answerSnapshot{}
 	}
-	return slices.Clone(loaded), nil
+	return snap, true, nil
 }
 
-func (g *grantCache) load(ctx context.Context, repo string) ([]json.RawMessage, []string, error) {
+func (a *answerCache) grants(ctx context.Context, repo string) ([]json.RawMessage, error) {
+	snap, ok, err := a.snapshot(ctx, repo)
+	if err != nil || !ok {
+		return []json.RawMessage{}, err
+	}
+	return cloneOrEmpty(snap.grants), nil
+}
+
+func (a *answerCache) forTag(ctx context.Context, repo, tag string) ([]json.RawMessage, error) {
+	if tag == "" {
+		return []json.RawMessage{}, nil
+	}
+	snap, ok, err := a.snapshot(ctx, repo)
+	if err != nil || !ok {
+		return []json.RawMessage{}, err
+	}
+	return cloneOrEmpty(snap.byTag[tag]), nil
+}
+
+func (a *answerCache) forChannel(ctx context.Context, repo, channel string) ([]json.RawMessage, error) {
+	if channel == "" {
+		return []json.RawMessage{}, nil
+	}
+	snap, ok, err := a.snapshot(ctx, repo)
+	if err != nil || !ok {
+		return []json.RawMessage{}, err
+	}
+	if isSlackID(channel) {
+		return cloneOrEmpty(snap.bySlackID[channel]), nil
+	}
+	grantTag := grantLabel + channel
+	out := []json.RawMessage{}
+	for _, item := range snap.all {
+		if slices.Contains(item.meta.Tags, grantTag) || holdsText(item.folded, channel) {
+			out = append(out, item.raw)
+		}
+	}
+	return out, nil
+}
+
+func (a *answerCache) watch(ctx context.Context) {
+	ticker := time.NewTicker(a.period)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			a.refreshStale(ctx)
+		}
+	}
+}
+
+func (a *answerCache) refreshStale(ctx context.Context) {
+	a.mu.Lock()
+	stores := make([]string, 0, len(a.entries))
+	entries := make([]*answerStoreEntry, 0, len(a.entries))
+	for dir, e := range a.entries {
+		stores = append(stores, dir)
+		entries = append(entries, e)
+	}
+	a.mu.Unlock()
+	for i, storeDir := range stores {
+		if ctx.Err() != nil {
+			return
+		}
+		a.refreshOne(ctx, storeDir, entries[i])
+	}
+}
+
+func (a *answerCache) refreshOne(ctx context.Context, storeDir string, e *answerStoreEntry) {
+	if !e.loadMu.TryLock() {
+		return
+	}
+	defer e.loadMu.Unlock()
+	if e.stamp != "" && storeStamp(storeDir) == e.stamp {
+		return
+	}
+	before := storeStamp(storeDir)
+	snap, err := a.load(ctx, storeDir)
+	if err != nil {
+		return
+	}
+	if storeStamp(storeDir) != before {
+		e.stamp = ""
+		e.snapshot = answerSnapshot{}
+		return
+	}
+	e.stamp = before
+	e.snapshot = snap
+}
+
+func (a *answerCache) load(ctx context.Context, storeDir string) (answerSnapshot, error) {
 	runCtx, cancel := context.WithTimeout(ctx, grantsTimeout)
 	defer cancel()
-	terms := []string{grantLabel, revokeLabel}
-	outputs := make([][]byte, len(terms))
-	errs := make([]error, len(terms))
-	var wg sync.WaitGroup
-	for i, term := range terms {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			outputs[i], errs[i] = g.run(runCtx, repo, term)
-		}()
+	rawList, err := a.run(runCtx, storeDir)
+	if err != nil {
+		return answerSnapshot{}, err
 	}
-	wg.Wait()
-	for _, err := range errs {
-		if err != nil {
-			return nil, nil, err
-		}
-	}
-	return mergeGrantAnswers(outputs)
+	return indexAnswers(rawList)
 }
 
-func mergeGrantAnswers(outputs [][]byte) ([]json.RawMessage, []string, error) {
+func indexAnswers(rawList []byte) (answerSnapshot, error) {
 	type item struct {
-		meta grantAnswerMeta
+		meta answerMeta
 		raw  json.RawMessage
 	}
-	byID := map[string]item{}
-	for _, rawList := range outputs {
-		var rows []json.RawMessage
-		if err := json.Unmarshal(rawList, &rows); err != nil {
-			return nil, nil, fmt.Errorf("decode ccn answer search: %w", err)
+	var rows []json.RawMessage
+	if err := json.Unmarshal(rawList, &rows); err != nil {
+		return answerSnapshot{}, fmt.Errorf("decode ccn answer list: %w", err)
+	}
+	byID := make(map[string]item, len(rows))
+	for _, row := range rows {
+		var meta answerMeta
+		if err := json.Unmarshal(row, &meta); err != nil {
+			return answerSnapshot{}, fmt.Errorf("decode ccn answer: %w", err)
 		}
-		for _, row := range rows {
-			var meta grantAnswerMeta
-			if err := json.Unmarshal(row, &meta); err != nil {
-				return nil, nil, fmt.Errorf("decode ccn answer: %w", err)
-			}
-			if meta.ID == "" || isSuperseded(meta.SupersededBy) || !hasGrantTag(meta.Tags) {
-				continue
-			}
-			byID[meta.ID] = item{meta: meta, raw: row}
+		if meta.ID == "" || isSuperseded(meta.SupersededBy) {
+			continue
 		}
+		byID[meta.ID] = item{meta: meta, raw: row}
 	}
 	items := make([]item, 0, len(byID))
 	for _, it := range byID {
@@ -164,14 +260,122 @@ func mergeGrantAnswers(outputs [][]byte) ([]json.RawMessage, []string, error) {
 		}
 		return cmp.Compare(a.meta.ID, b.meta.ID)
 	})
-	answers := make([]json.RawMessage, 0, len(items))
-	ids := make([]string, 0, len(items))
-	for _, it := range items {
-		answers = append(answers, it.raw)
-		ids = append(ids, it.meta.ID)
+	snap := answerSnapshot{
+		all:       make([]indexedAnswer, 0, len(items)),
+		grants:    []json.RawMessage{},
+		byTag:     map[string][]json.RawMessage{},
+		bySlackID: map[string][]json.RawMessage{},
 	}
-	slices.Sort(ids)
-	return answers, ids, nil
+	for _, it := range items {
+		folded := foldWhitespace(it.meta.Title + "\n" + it.meta.Body)
+		snap.all = append(snap.all, indexedAnswer{meta: it.meta, folded: folded, raw: it.raw})
+		if hasGrantTag(it.meta.Tags) {
+			snap.grants = append(snap.grants, it.raw)
+		}
+		seenTags := map[string]struct{}{}
+		seenIDs := map[string]struct{}{}
+		for _, tag := range it.meta.Tags {
+			if _, dup := seenTags[tag]; !dup {
+				seenTags[tag] = struct{}{}
+				snap.byTag[tag] = append(snap.byTag[tag], it.raw)
+			}
+			if ch, ok := strings.CutPrefix(tag, grantLabel); ok && isSlackID(ch) {
+				seenIDs[ch] = struct{}{}
+			}
+		}
+		collectSlackIDs(folded, seenIDs)
+		for id := range seenIDs {
+			snap.bySlackID[id] = append(snap.bySlackID[id], it.raw)
+		}
+	}
+	return snap, nil
+}
+
+func cloneOrEmpty(in []json.RawMessage) []json.RawMessage {
+	if len(in) == 0 {
+		return []json.RawMessage{}
+	}
+	return slices.Clone(in)
+}
+
+func isWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsNumber(r) || r == '_'
+}
+
+func foldWhitespace(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}
+
+func isSlackID(tok string) bool {
+	if len(tok) < 9 {
+		return false
+	}
+	switch tok[0] {
+	case 'C', 'D', 'G', 'U':
+	default:
+		return false
+	}
+	for i := 1; i < len(tok); i++ {
+		c := tok[i]
+		if (c < 'A' || c > 'Z') && (c < '0' || c > '9') {
+			return false
+		}
+	}
+	return true
+}
+
+func collectSlackIDs(text string, seen map[string]struct{}) {
+	start := -1
+	for i, r := range text {
+		if isWordRune(r) {
+			if start < 0 {
+				start = i
+			}
+			continue
+		}
+		if start >= 0 {
+			if tok := text[start:i]; isSlackID(tok) {
+				seen[tok] = struct{}{}
+			}
+			start = -1
+		}
+	}
+	if start >= 0 {
+		if tok := text[start:]; isSlackID(tok) {
+			seen[tok] = struct{}{}
+		}
+	}
+}
+
+func holdsText(foldedText, query string) bool {
+	folded := foldWhitespace(query)
+	if folded == "" {
+		return false
+	}
+	for start := 0; start <= len(foldedText)-len(folded); {
+		idx := strings.Index(foldedText[start:], folded)
+		if idx < 0 {
+			return false
+		}
+		pos := start + idx
+		end := pos + len(folded)
+		beforeOK := pos == 0
+		if !beforeOK {
+			r, _ := utf8.DecodeLastRuneInString(foldedText[:pos])
+			beforeOK = !isWordRune(r)
+		}
+		afterOK := end == len(foldedText)
+		if !afterOK {
+			r, _ := utf8.DecodeRuneInString(foldedText[end:])
+			afterOK = !isWordRune(r)
+		}
+		if beforeOK && afterOK {
+			return true
+		}
+		_, size := utf8.DecodeRuneInString(foldedText[pos:])
+		start = pos + size
+	}
+	return false
 }
 
 func isSuperseded(v any) bool {
@@ -202,9 +406,8 @@ func hasGrantTag(tags []string) bool {
 	})
 }
 
-func execCCNSearch(ctx context.Context, repo, term string) ([]byte, error) {
-	//nolint:gosec // G204: fixed ccn binary and subcommand with repo path argument
-	c := exec.CommandContext(ctx, "ccn", "answer", "search", term, "--json", "--limit", "0", "-R", repo)
+func execCCNList(ctx context.Context, storeDir string) ([]byte, error) {
+	c := exec.CommandContext(ctx, "ccn", "answer", "list", "--full", "--json", "--limit", "0", "-R", storeDir) //nolint:gosec // G204: fixed ccn binary and subcommand with repo store path argument
 	var stdout, stderr bytes.Buffer
 	c.Stdout = &stdout
 	c.Stderr = &stderr
@@ -216,7 +419,7 @@ func execCCNSearch(ctx context.Context, repo, term string) ([]byte, error) {
 		if msg == "" {
 			msg = err.Error()
 		}
-		return nil, fmt.Errorf("ccn answer search %s: %s", term, msg)
+		return nil, fmt.Errorf("ccn answer list: %s", msg)
 	}
 	return stdout.Bytes(), nil
 }
@@ -362,7 +565,7 @@ func expandHome(path string) string {
 	return filepath.Join(home, rest)
 }
 
-func storeStamp(storeDir string, ids []string) string {
+func storeStamp(storeDir string) string {
 	h := sha256.New()
 	writeStat := func(label, path string) {
 		_, _ = h.Write([]byte(label))
@@ -388,8 +591,9 @@ func storeStamp(storeDir string, ids []string) string {
 		_, _ = h.Write(bytes.TrimSpace(data))
 		_, _ = h.Write([]byte{'\n'})
 	}
+	answersDir := filepath.Join(storeDir, "refs", "cc-notes", "answers")
 	writeStat("packed-refs", filepath.Join(storeDir, "packed-refs"))
-	writeStat("answers-dir", filepath.Join(storeDir, "refs", "cc-notes", "answers"))
+	writeStat("answers-dir", answersDir)
 	writeRef("source-live", filepath.Join(storeDir, "refs", "heads", "cc-notes-source-live-v2"))
 	writeRef("source-head", filepath.Join(storeDir, "refs", "cc-notes-source-v2", "head"))
 	managedDir := filepath.Join(storeDir, "cc-notes-managed")
@@ -406,17 +610,26 @@ func storeStamp(storeDir string, ids []string) string {
 			writeStat("managed/"+name, filepath.Join(managedDir, name))
 		}
 	}
-	for _, id := range ids {
-		writeRef("answer/"+id, filepath.Join(storeDir, "refs", "cc-notes", "answers", id))
+	if entries, err := os.ReadDir(answersDir); err == nil {
+		names := make([]string, 0, len(entries))
+		for _, ent := range entries {
+			if !ent.IsDir() {
+				names = append(names, ent.Name())
+			}
+		}
+		slices.Sort(names)
+		for _, name := range names {
+			writeRef("answer/"+name, filepath.Join(answersDir, name))
+		}
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
 
 func grantingChannels(answers []json.RawMessage) []string {
-	metas := make([]grantAnswerMeta, 0, len(answers))
+	metas := make([]answerMeta, 0, len(answers))
 	candSet := map[string]bool{}
 	for _, raw := range answers {
-		var meta grantAnswerMeta
+		var meta answerMeta
 		if err := json.Unmarshal(raw, &meta); err != nil {
 			continue
 		}
@@ -441,7 +654,7 @@ func grantingChannels(answers []json.RawMessage) []string {
 	return out
 }
 
-func topLevelGranted(metas []grantAnswerMeta, channel string) bool {
+func topLevelGranted(metas []answerMeta, channel string) bool {
 	grantExact := grantLabel + channel
 	revokeExact := revokeLabel + channel
 	grantSub := grantExact + "/"
@@ -483,7 +696,28 @@ func (a *app) handleGrants(hc daemon.HandlerCtx) daemon.Reply {
 		return fail(err.Error())
 	}
 	repo := cmp.Or(b.RepoRoot, hc.Scope)
-	answers, err := a.grants.answers(hc.Ctx, repo)
+	answers, err := a.answers.grants(hc.Ctx, repo)
+	if err != nil {
+		return fail(err.Error())
+	}
+	return ok(grantsResult{Answers: answers})
+}
+
+func (a *app) handleAnswers(hc daemon.HandlerCtx) daemon.Reply {
+	b, err := decodeBody(hc)
+	if err != nil {
+		return fail(err.Error())
+	}
+	if (b.Tag == "") == (b.ChannelID == "") {
+		return fail("answers needs exactly one of tag or channel_id")
+	}
+	repo := cmp.Or(b.RepoRoot, hc.Scope)
+	var answers []json.RawMessage
+	if b.Tag != "" {
+		answers, err = a.answers.forTag(hc.Ctx, repo, b.Tag)
+	} else {
+		answers, err = a.answers.forChannel(hc.Ctx, repo, b.ChannelID)
+	}
 	if err != nil {
 		return fail(err.Error())
 	}
@@ -504,5 +738,28 @@ func grantsCmd(d cmd.Deps) *cobra.Command {
 	}
 	f.bind(c)
 	c.Flags().StringVar(&repo, "repo", "", "git repository or worktree path (defaults to the current directory)")
+	return c
+}
+
+func answersCmd(d cmd.Deps) *cobra.Command {
+	var f sessionFlags
+	var repo, tag, channel string
+	c := &cobra.Command{
+		Use:    "answers",
+		Hidden: true,
+		Short:  "Query live cc-notes answers for a repo by tag or channel",
+		Args:   cobra.NoArgs,
+		RunE: func(c *cobra.Command, _ []string) error {
+			return runOp(c, d, f, opAnswers, map[string]any{
+				"repo_root":  cmp.Or(repo, cwdOr(f.cwd)),
+				"tag":        tag,
+				"channel_id": channel,
+			})
+		},
+	}
+	f.bind(c)
+	c.Flags().StringVar(&repo, "repo", "", "git repository or worktree path (defaults to the current directory)")
+	c.Flags().StringVar(&tag, "tag", "", "return live answers carrying this exact tag")
+	c.Flags().StringVar(&channel, "channel", "", "return live answers tagged slack-grant:<channel> or naming <channel>")
 	return c
 }
