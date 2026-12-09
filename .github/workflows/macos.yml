@@ -1,0 +1,63 @@
+name: macOS
+
+# The macOS leg runs on demand and once a month, not weekly: Run workflow, a PR
+# carrying the `macos` label (adding that label starts it; each push to that
+# PR reruns it; other labels start nothing), and the first Monday of each month. Linux CI vets and builds the
+# darwin files on every PR.
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Exact commit to validate (defaults to the branch head)
+        required: false
+        type: string
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, labeled]
+  # Days 1-7; the monthly job lets only the Monday through. Cron ORs a
+  # day-of-month with a day-of-week, so "1-7 * 1" would fire every Monday.
+  schedule:
+    - cron: "17 9 1-7 * *"
+
+permissions:
+  contents: read
+
+jobs:
+  monthly:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      run: ${{ steps.day.outputs.run }}
+    steps:
+      - id: day
+        run: |
+          if [ "$(date -u +%u)" = 1 ]; then run=true; else run=false; fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+  test-macos:
+    needs: monthly
+    if: >-
+      ${{ !cancelled() && (github.event_name == 'workflow_dispatch'
+      || needs.monthly.outputs.run == 'true'
+      || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'macos')
+          && (github.event.action != 'labeled' || github.event.label.name == 'macos'))) }}
+    concurrency:
+      group: macos-${{ github.event_name == 'schedule' && 'schedule' || github.ref }}
+      cancel-in-progress: true
+    runs-on: macos-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Vet
+        run: go vet ./...
+      - name: Test (race)
+        run: go test -race -timeout 8m ./...
+      - name: Build
+        run: go build ./...
