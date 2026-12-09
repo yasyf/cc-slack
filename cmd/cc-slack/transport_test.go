@@ -901,55 +901,51 @@ func TestTransportStatusFitsLongAndUnicodeLinesWithinSlacksLimitAndStillClears(t
 	cases := []struct {
 		name        string
 		in          string
-		wantStatus  string
 		wantLoading []string
 	}{
 		{
 			name:        "50 rune boundary kept verbatim",
 			in:          strings.Repeat("w", workingLineMaxRunes),
-			wantStatus:  strings.Repeat("w", workingLineMaxRunes),
 			wantLoading: []string{strings.Repeat("w", workingLineMaxRunes)},
 		},
 		{
 			name:        "51 rune boundary truncated to 50",
 			in:          strings.Repeat("w", workingLineMaxRunes+1),
-			wantStatus:  strings.Repeat("w", workingLineMaxRunes-1) + "…",
 			wantLoading: []string{strings.Repeat("w", workingLineMaxRunes-1) + "…"},
 		},
 		{
 			name:        "56 rune reported example",
 			in:          "Stop the benchmark run and read a ruling record template",
-			wantStatus:  "Stop the benchmark run and read a ruling record…",
 			wantLoading: []string{"Stop the benchmark run and read a ruling record…"},
 		},
 		{
 			name:        "57 rune line",
 			in:          "Inspect the failed status calls and check the Slack limit",
-			wantStatus:  "Inspect the failed status calls and check the…",
 			wantLoading: []string{"Inspect the failed status calls and check the…"},
 		},
 		{
 			name:        "77 rune line with commas",
 			in:          "Comparing the three rejected updates, checking Slack API docs, and adding fix",
-			wantStatus:  "Comparing the three rejected updates, checking…",
 			wantLoading: []string{"Comparing the three rejected updates‚ checking…"},
 		},
 		{
 			name:        "Unicode with comma past 50 runes",
 			in:          "Checking café metrics, reviewing résumé diffs, and verifying 🚀 deploys",
-			wantStatus:  "Checking café metrics, reviewing résumé diffs…",
 			wantLoading: []string{"Checking café metrics‚ reviewing résumé diffs…"},
 		},
 		{
-			name:        "whitespace-only clears cleanly",
+			name:        "whitespace preserved in status and collapsed in loading",
+			in:          "  Stop the benchmark run\n  and\tread a ruling record template  ",
+			wantLoading: []string{"Stop the benchmark run and read a ruling record…"},
+		},
+		{
+			name:        "whitespace-only status preserved with no loading messages",
 			in:          "  \n\t ",
-			wantStatus:  "",
 			wantLoading: nil,
 		},
 		{
 			name:        "empty clear",
 			in:          "",
-			wantStatus:  "",
 			wantLoading: nil,
 		},
 	}
@@ -969,11 +965,8 @@ func TestTransportStatusFitsLongAndUnicodeLinesWithinSlacksLimitAndStillClears(t
 	}
 	for i, tc := range cases {
 		got := f.slack.statuses[i]
-		if got.Status != tc.wantStatus || !slices.Equal(got.LoadingMessages, tc.wantLoading) {
-			t.Fatalf("%s: got status=%q loading=%q, want status=%q loading=%q", tc.name, got.Status, got.LoadingMessages, tc.wantStatus, tc.wantLoading)
-		}
-		if !utf8.ValidString(got.Status) || runes(got.Status) > workingLineMaxRunes {
-			t.Fatalf("%s: invalid or overlong status %q (%d runes)", tc.name, got.Status, runes(got.Status))
+		if got.Status != tc.in || !slices.Equal(got.LoadingMessages, tc.wantLoading) {
+			t.Fatalf("%s: got status=%q loading=%q, want status=%q loading=%q", tc.name, got.Status, got.LoadingMessages, tc.in, tc.wantLoading)
 		}
 		for _, line := range got.LoadingMessages {
 			if !utf8.ValidString(line) || line == "" || runes(line) > workingLineMaxRunes || strings.Contains(line, ",") {

@@ -136,7 +136,6 @@ func workingLoadingMessages(loading []string) []string {
 }
 
 func setWorkingLine(ctx context.Context, api slackAPI, id identity, channelID, threadTS, status string, loading []string) string {
-	status = fitWorkingLine(status)
 	var lines []string
 	if status != "" {
 		lines = workingLoadingMessages(loading)

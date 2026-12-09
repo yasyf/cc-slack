@@ -140,10 +140,21 @@ func TestTransportStatusDrawsTheWordedLoaderOutsideTheDM(t *testing.T) {
 	})("xoxb-test")
 	owner := identity{DMChannelID: "D0OWNER01"}
 
-	for _, status := range []string{"Working out a reply", "Stop the benchmark run and read a ruling record template", ""} {
+	const (
+		longStatus       = "Stop the benchmark run and read a ruling record template"
+		paddedStatus     = "  Working   out  a reply  "
+		whitespaceStatus = "  \n\t "
+	)
+	for _, status := range []string{"Working out a reply", longStatus, paddedStatus, whitespaceStatus, ""} {
 		if err := transportStatus(context.Background(), api, owner, testChannel, transportRequest{ThreadTS: testThread, Status: status}); err != nil {
 			t.Fatalf("transportStatus(%q) = %v", status, err)
 		}
+	}
+	if failed := setWorkingLine(context.Background(), api, owner, testChannel, testThread, longStatus, nil); failed != "" {
+		t.Fatalf("setWorkingLine(%q, nil) = %q", longStatus, failed)
+	}
+	if failed := setWorkingLine(context.Background(), api, owner, testChannel, testThread, "", []string{"ignored on clear"}); failed != "" {
+		t.Fatalf("setWorkingLine(\"\", non-empty) = %q", failed)
 	}
 
 	mu.Lock()
@@ -154,7 +165,11 @@ func TestTransportStatusDrawsTheWordedLoaderOutsideTheDM(t *testing.T) {
 		hasLoad bool
 	}{
 		{"Working out a reply", "Working out a reply", true},
-		{"Stop the benchmark run and read a ruling record…", "Stop the benchmark run and read a ruling record…", true},
+		{longStatus, "Stop the benchmark run and read a ruling record…", true},
+		{paddedStatus, "Working out a reply", true},
+		{whitespaceStatus, "", false},
+		{"", "", false},
+		{longStatus, "", false},
 		{"", "", false},
 	}
 	if len(got) != len(want) {

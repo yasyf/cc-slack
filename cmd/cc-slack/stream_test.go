@@ -248,8 +248,30 @@ func TestSetWorkingLineFitsLongStreamStepsAndPickupStates(t *testing.T) {
 	}
 	want := []string{"Stop the benchmark run and read a ruling record…"}
 	for i, s := range l.slack.statuses {
-		if !slices.Equal(s.LoadingMessages, want) {
-			t.Fatalf("status %d loading_messages = %q, want %q", i, s.LoadingMessages, want)
+		if s.Status != workingStatus || !slices.Equal(s.LoadingMessages, want) {
+			t.Fatalf("status %d = (%q, %q), want (%q, %q)", i, s.Status, s.LoadingMessages, workingStatus, want)
 		}
+	}
+}
+
+func TestSetWorkingLinePreservesLongStatusUnchangedWhenNoLoadingMessagesArePassed(t *testing.T) {
+	fake := newFakeSlack()
+	long := "  Comparing the three rejected updates, checking Slack API docs, and adding fix  "
+	if failed := setWorkingLine(t.Context(), fake, identity{}, testChannel, testThread, long, nil); failed != "" {
+		t.Fatalf("setWorkingLine(long, nil) = %q", failed)
+	}
+	if failed := setWorkingLine(t.Context(), fake, identity{}, testChannel, testThread, "", []string{"ignored"}); failed != "" {
+		t.Fatalf("setWorkingLine(\"\", loading) = %q", failed)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(fake.statuses) != 2 {
+		t.Fatalf("statuses = %d, want 2", len(fake.statuses))
+	}
+	if got := fake.statuses[0]; got.Status != long || len(got.LoadingMessages) != 0 {
+		t.Fatalf("voice-style status = (%q, %q), want (%q, nil)", got.Status, got.LoadingMessages, long)
+	}
+	if got := fake.statuses[1]; got.Status != "" || len(got.LoadingMessages) != 0 {
+		t.Fatalf("cleared status = (%q, %q), want (\"\", nil)", got.Status, got.LoadingMessages)
 	}
 }
