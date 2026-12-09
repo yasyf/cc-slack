@@ -469,24 +469,30 @@ func (r *roomIndex) announced(ctx context.Context, id identity, channels []strin
 	return roomsResult{Room: room}, nil
 }
 
-func (r *roomIndex) announcedIn(ctx context.Context, id identity, channels []string, room string) ([]string, error) {
+func (r *roomIndex) announcedIn(ctx context.Context, id identity, channels []string, room string) roomsAnnouncedResult {
 	unique := dedupeChannels(channels)
-	if len(unique) == 0 {
-		return []string{}, nil
+	errs := make([]error, len(unique))
+	var wg sync.WaitGroup
+	for i, chID := range unique {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = r.refreshChannel(ctx, id, chID)
+		}()
 	}
-	if err := r.ensureFresh(ctx, id, unique); err != nil {
-		return nil, err
-	}
+	wg.Wait()
+	res := roomsAnnouncedResult{AnnouncedIn: []string{}, Failed: map[string]string{}}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	found := make([]string, 0, len(unique))
-	for _, chID := range unique {
-		if _, matched := channelAnnouncesRoom(r.channels[chID], room); matched {
-			found = append(found, chID)
+	for i, chID := range unique {
+		if errs[i] != nil {
+			res.Failed[chID] = readFailure(errs[i], id)
+		} else if _, matched := channelAnnouncesRoom(r.channels[chID], room); matched {
+			res.AnnouncedIn = append(res.AnnouncedIn, chID)
 		}
 	}
-	slices.Sort(found)
-	return found, nil
+	slices.Sort(res.AnnouncedIn)
+	return res
 }
 
 func (r *roomIndex) ensureFresh(ctx context.Context, id identity, channels []string) error {

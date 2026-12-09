@@ -22,7 +22,8 @@ type permissionPart struct {
 }
 
 type roomsAnnouncedResult struct {
-	AnnouncedIn []string `json:"announced_in"`
+	AnnouncedIn []string          `json:"announced_in"`
+	Failed      map[string]string `json:"failed,omitempty"`
 }
 
 type permissionReadsResult struct {
@@ -48,8 +49,7 @@ func (a *app) permissionRoomsFor(ctx context.Context, db *sql.DB, room string, g
 	if !grantsReply.OK {
 		return grantsReply
 	}
-	_, candidates := parseGrantCandidates(grantsAnswers)
-	candidates = slices.DeleteFunc(candidates, func(ch string) bool { return ch == room })
+	candidates := slices.DeleteFunc(grantedChannels(grantsAnswers, true), func(ch string) bool { return ch == room })
 	if len(candidates) == 0 {
 		return ok(roomsAnnouncedResult{AnnouncedIn: []string{}})
 	}
@@ -59,11 +59,7 @@ func (a *app) permissionRoomsFor(ctx context.Context, db *sql.DB, room string, g
 	}
 	roomsCtx, cancel := context.WithTimeout(ctx, historyBudget)
 	defer cancel()
-	announced, err := a.rooms.announcedIn(roomsCtx, id, candidates, room)
-	if err != nil {
-		return fail(readFailure(err, id))
-	}
-	return ok(roomsAnnouncedResult{AnnouncedIn: announced})
+	return ok(a.rooms.announcedIn(roomsCtx, id, candidates, room))
 }
 
 func (a *app) handlePermissionReads(hc daemon.HandlerCtx) daemon.Reply {

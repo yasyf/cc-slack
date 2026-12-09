@@ -649,17 +649,15 @@ func parseGrantCandidates(answers []json.RawMessage) ([]answerMeta, []string) {
 }
 
 func grantingChannels(answers []json.RawMessage) []string {
-	metas, candidates := parseGrantCandidates(answers)
-	out := make([]string, 0, len(candidates))
-	for _, ch := range candidates {
-		if topLevelGranted(metas, ch) {
-			out = append(out, ch)
-		}
-	}
-	return out
+	return grantedChannels(answers, false)
 }
 
-func topLevelGranted(metas []answerMeta, channel string) bool {
+func grantedChannels(answers []json.RawMessage, boards bool) []string {
+	metas, candidates := parseGrantCandidates(answers)
+	return slices.DeleteFunc(candidates, func(ch string) bool { return !topLevelGranted(metas, ch, boards) })
+}
+
+func topLevelGranted(metas []answerMeta, channel string, boards bool) bool {
 	grantExact := grantLabel + channel
 	revokeExact := revokeLabel + channel
 	grantSub := grantExact + "/"
@@ -688,7 +686,7 @@ func topLevelGranted(metas []answerMeta, channel string) bool {
 		}
 		if hasRevoke {
 			decided, grants = true, false
-		} else if hasGrant && !hasBoard {
+		} else if hasGrant && (boards || !hasBoard) {
 			decided, grants = true, true
 		}
 	}

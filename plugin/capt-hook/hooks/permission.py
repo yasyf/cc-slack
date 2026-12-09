@@ -485,8 +485,10 @@ def incident_room(ctx: Context, room: str) -> Standing:
     if not channels:
         return Standing()
     if (batched := ctx.facts.get(PermissionReads)) is not None and batched.has("rooms"):
-        announced_in = set(batched.part("rooms").get("announced_in") or ())
-        found = next((channel for channel in channels if channel in announced_in), "")
+        rooms = batched.part("rooms")
+        if failed := next((rooms["failed"][channel] for channel in channels if channel in rooms.get("failed", {})), None):
+            raise RuntimeError(f"`cc-slack rooms` failed: {failed}")
+        found = next((channel for channel in channels if channel in rooms["announced_in"]), "")
     else:
         in_args = [arg for channel in channels for arg in ("--in", channel)]
         found = cc_slack("rooms", "announced", "--room", room, *in_args).get("channel_id") or ""
@@ -2073,6 +2075,34 @@ on(
                 },
             )
             >> ALLOW,
+            case(
+                ROOM_POST,
+                tool="slack_send",
+                **said("status?"),
+                commands=NOT_DM
+                | {
+                    f"{CC_SLACK} permission-reads": permission_reads_payload(
+                        grants={"ok": {"answers": [LABELED_GRANT, PETS_GRANT, REVOKED]}},
+                        channel_info={"ok": {"id": ROOM, "name": "inc-room"}},
+                        rooms={"ok": {"announced_in": [PETS], "failed": {FOLLOWERS: "not_in_channel"}}},
+                    ),
+                },
+            )
+            >> ALLOW,
+            case(
+                ROOM_POST | {"text": f"_(Alex's Claude)_ {ROOM_POST['text']}"},
+                tool="mcp__claude_ai_Slack__slack_send_message",
+                **said("status?"),
+                commands=NOT_DM
+                | {
+                    f"{CC_SLACK} permission-reads": permission_reads_payload(
+                        grants={"ok": {"answers": [LABELED_GRANT, PETS_GRANT, REVOKED]}},
+                        channel_info={"ok": {"id": ROOM, "name": "inc-room"}},
+                        rooms={"ok": {"announced_in": [], "failed": {PETS: "ratelimited"}}},
+                    ),
+                },
+            )
+            >> Allow(explicit=True, system_message="goes ahead unchecked"),
             case(
                 commands=NOT_DM
                 | {
