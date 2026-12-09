@@ -1352,7 +1352,7 @@ type voiceStatus struct {
 	Status    string `json:"status"`
 }
 
-// serveStatus sets the working status under his thread, where a status update belongs rather than a whole message ("these kind of status iupdates should just be in the spinner/loader slack agent thing"); an empty status clears it. Every thread, in his DM or a channel, takes the loader line with its words.
+// serveStatus sets the loader status line under a thread, or clears it when the status is empty.
 func (v *voiceSender) serveStatus(w http.ResponseWriter, r *http.Request) {
 	var s voiceStatus
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, voiceBodyBytes)).Decode(&s); err != nil || s.ChannelID == "" || !slackTSPattern.MatchString(s.ThreadTS) {

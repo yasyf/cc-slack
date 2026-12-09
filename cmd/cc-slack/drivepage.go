@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -300,7 +299,7 @@ func channelCanvas(ctx context.Context, api slackAPI, id identity, channelID, ti
 		if err != nil {
 			return fail(fallback(actionWrite, err))
 		}
-		if file.Title == title && file.User == id.BotUserID {
+		if ownTab(file, id, title) {
 			own = append(own, canvasID)
 		}
 	}
@@ -327,13 +326,17 @@ func deleteFullCanvas(ctx context.Context, api slackAPI, id identity, canvasID, 
 	if err != nil {
 		return fmt.Errorf("canvas %s is full, and reading it to replace it failed: %w", canvasID, err)
 	}
-	if file.Title != title || file.User != id.BotUserID {
+	if !ownTab(file, id, title) {
 		return fmt.Errorf("canvas %s is full, but it is titled %q and made by %s, not this app's own %q tab, so it stays", canvasID, file.Title, file.User, title)
 	}
 	if err := api.DeleteCanvasContext(ctx, canvasID); err != nil {
 		return fmt.Errorf("canvas %s is full, and deleting it failed: %w", canvasID, err)
 	}
 	return nil
+}
+
+func ownTab(file *slack.File, id identity, title string) bool {
+	return file.Title == title && file.User == id.BotUserID
 }
 
 func canvasURL(id identity, canvasID string) string {
@@ -346,53 +349,18 @@ func (c *apiClient) TabCanvasContext(ctx context.Context, channelID, title strin
 	if err != nil {
 		return "", err
 	}
-	form := url.Values{"channel_id": {channelID}, "title": {title}, "document_content": {string(content)}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint+"canvases.create", strings.NewReader(form.Encode()))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Authorization", "Bearer "+c.token)
-	resp, err := c.http.Do(req) //nolint:gosec // G704: the request goes to the Slack API endpoint
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode == http.StatusTooManyRequests {
-		retry, _ := strconv.Atoi(resp.Header.Get("Retry-After"))
-		return "", &slack.RateLimitedError{RetryAfter: time.Duration(retry) * time.Second}
-	}
 	var answer struct {
-		slack.SlackResponse
 		CanvasID string `json:"canvas_id"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&answer); err != nil {
-		return "", fmt.Errorf("canvases.create: %s: %w", resp.Status, err)
-	}
-	if !answer.Ok {
-		return "", slack.SlackErrorResponse{Err: answer.Error, Errors: answer.Errors, ResponseMetadata: answer.ResponseMetadata}
+	if err := slackCall(ctx, c.http, c.token, http.MethodPost, c.endpoint+"canvases.create", url.Values{"channel_id": {channelID}, "title": {title}, "document_content": {string(content)}}, &answer); err != nil {
+		return "", err
 	}
 	return answer.CanvasID, nil
 }
 
 // ChannelCanvasIDsContext reads conversations.info itself because slack-go drops a canvas tab's data.file_id, the only place a paid workspace names a channel's canvases.
 func (c *apiClient) ChannelCanvasIDsContext(ctx context.Context, channelID string) ([]string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpoint+"conversations.info?"+url.Values{"channel": {channelID}}.Encode(), http.NoBody)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
-	resp, err := c.http.Do(req) //nolint:gosec // G704: the request goes to the Slack API endpoint
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode == http.StatusTooManyRequests {
-		retry, _ := strconv.Atoi(resp.Header.Get("Retry-After"))
-		return nil, &slack.RateLimitedError{RetryAfter: time.Duration(retry) * time.Second}
-	}
 	var answer struct {
-		slack.SlackResponse
 		Channel struct {
 			Properties struct {
 				Canvas struct {
@@ -407,11 +375,8 @@ func (c *apiClient) ChannelCanvasIDsContext(ctx context.Context, channelID strin
 			} `json:"properties"`
 		} `json:"channel"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&answer); err != nil {
-		return nil, fmt.Errorf("conversations.info: %s: %w", resp.Status, err)
-	}
-	if !answer.Ok {
-		return nil, slack.SlackErrorResponse{Err: answer.Error, Errors: answer.Errors, ResponseMetadata: answer.ResponseMetadata}
+	if err := slackCall(ctx, c.http, c.token, http.MethodGet, c.endpoint+"conversations.info", url.Values{"channel": {channelID}}, &answer); err != nil {
+		return nil, err
 	}
 	ids := []string{}
 	if canvas := answer.Channel.Properties.Canvas.FileID; canvas != "" {

@@ -1006,33 +1006,52 @@ func (l *liveCards) forget(t *liveThread, ts string) {
 
 func (l *liveCards) deleteCard(ctx context.Context, api slackAPI, channel, ts, waits string) (int, error) {
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	t, first := l.liveMessage(channel, ts)
 	if first == nil {
+		l.mu.Unlock()
 		return 0, fmt.Errorf("no card cc-slack keeps at %s in your DM", ts)
 	}
-	pages := map[*liveThread][]string{t: {first.TS}}
-	for _, other := range l.threads {
-		for key, m := range other.Groups {
-			page, paged := strings.CutPrefix(key, waits+":")
+	pages := map[string][]string{threadKey(t.Channel, t.Thread): {first.TS}}
+	for key, other := range l.threads {
+		for group, m := range other.Groups {
+			page, paged := strings.CutPrefix(group, waits+":")
 			if _, err := strconv.Atoi(page); other.Channel == channel && paged && err == nil {
-				pages[other] = append(pages[other], m.TS)
+				pages[key] = append(pages[key], m.TS)
 			}
 		}
 	}
-	keys, deleted := make([]string, 0, len(pages)), 0
-	defer func() { l.save(keys, nil) }()
-	for thread, posts := range pages {
-		keys = append(keys, threadKey(thread.Channel, thread.Thread))
-		for _, post := range posts {
-			if _, _, err := api.DeleteMessageContext(ctx, channel, post); err != nil && !goneCardCodes[errorCode(err)] {
-				return deleted, fmt.Errorf("delete card %s: %w", post, err)
-			}
-			l.forget(thread, post)
-			deleted++
+	l.mu.Unlock()
+	deleted := 0
+	for key, posts := range pages {
+		n, err := l.deletePosts(ctx, api, channel, key, posts)
+		deleted += n
+		if err != nil {
+			return deleted, err
 		}
 	}
 	return deleted, nil
+}
+
+func (l *liveCards) deletePosts(ctx context.Context, api slackAPI, channel, key string, posts []string) (int, error) {
+	defer l.drawLock(key)()
+	var gone []string
+	var failed error
+	for _, post := range posts {
+		if _, _, err := api.DeleteMessageContext(ctx, channel, post); err != nil && !goneCardCodes[errorCode(err)] {
+			failed = fmt.Errorf("delete card %s: %w", post, err)
+			break
+		}
+		gone = append(gone, post)
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if thread, ok := l.threads[key]; ok {
+		for _, post := range gone {
+			l.forget(thread, post)
+		}
+	}
+	l.save([]string{key}, nil)
+	return len(gone), failed
 }
 
 func (l *liveCards) dropReplaced(into *liveThread, replaces string, placed *liveMessage) []string {
