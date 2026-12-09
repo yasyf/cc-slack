@@ -149,6 +149,7 @@ type statusCard struct {
 	Waits       string            `json:"waits,omitempty"`
 	Recommended string            `json:"recommended,omitempty"`
 	Group       string            `json:"group,omitempty"`
+	Parent      string            `json:"parent,omitempty"`
 	Key         string            `json:"key,omitempty"`
 	Rows        []cardRow         `json:"rows,omitempty"`
 	Supersedes  []string          `json:"supersedes,omitempty"`
@@ -318,6 +319,7 @@ func (c statusCard) checkMirrored(now time.Time, rootOnly bool, tailnet string) 
 		c.checkFacts(),
 		c.checkRollup(),
 		c.checkRows(rootOnly),
+		c.checkParent(),
 		c.checkPRs(),
 		c.checkArtifacts(),
 		c.checkReplaces(),
@@ -658,6 +660,18 @@ func (c statusCard) checkAsks(now time.Time) error {
 	return nil
 }
 
+func (c statusCard) checkParent() error {
+	switch {
+	case c.Parent == "":
+		return nil
+	case c.Group == "":
+		return errors.New("parent names the card a group card is a page of; set group too")
+	case !askIDPattern.MatchString(c.Parent):
+		return fmt.Errorf("card parent id %q must be 1 to 64 letters, digits, dots, colons, underscores, or hyphens", c.Parent)
+	}
+	return nil
+}
+
 func (c statusCard) checkRows(rootOnly bool) error {
 	switch {
 	case c.Group == "" && len(c.Rows) > 0:
@@ -858,7 +872,7 @@ func (c statusCard) merged(next statusCard) statusCard {
 	if next.Rollup != nil {
 		c.Rollup = next.Rollup
 	}
-	c.Options, c.Asks, c.Waits, c.Recommended, c.Group, c.Rows, c.Images = nil, nil, "", "", "", nil, nil
+	c.Options, c.Asks, c.Waits, c.Recommended, c.Group, c.Parent, c.Rows, c.Images = nil, nil, "", "", "", "", nil, nil
 	c.PRs, c.Hints, c.Replaces, c.Meanwhile = nil, nil, "", ""
 	return c
 }
