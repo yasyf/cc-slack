@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -238,7 +239,7 @@ func TestTransportHearsNoChannelItPostedInWithAKeyUntilHearNamesIt(t *testing.T)
 		t.Fatalf("kept %v (%v), want nothing from a channel the transport only posted in", bodies, err)
 	}
 	var named transportReply
-	dialTransport(t, f, transportRequest{Op: "hear", Channels: []string{"C0LANE"}}).read(t, &named)
+	dialTransport(t, f, transportRequest{Op: "hear", Owner: os.Getpid(), Channels: []string{"C0LANE"}}).read(t, &named)
 	if !named.OK {
 		t.Fatalf("hear answered %+v", named)
 	}
@@ -534,6 +535,19 @@ func TestTransportChannelCreatePrivateCreatesInvitesAndIsIdempotent(t *testing.T
 	}
 }
 
+func deadPID(t *testing.T) int {
+	t.Helper()
+	cmd := exec.Command("true")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := cmd.Process.Pid
+	if err := cmd.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	return pid
+}
+
 func TestTransportHearKeepsTheOperatorsMessagesInTheChannelsItNamesInPlaceOfTheOnesBeforeAcrossARestart(t *testing.T) {
 	t.Parallel()
 	f := transportFixture(t, true)
@@ -550,10 +564,11 @@ func TestTransportHearKeepsTheOperatorsMessagesInTheChannelsItNamesInPlaceOfTheO
 		f.app.transport, f.poller.transport = tr, tr
 	}
 	reopen()
+	owner := os.Getpid()
 	hear := func(channels []string, dryRun bool) transportReply {
 		t.Helper()
 		var got transportReply
-		dialTransport(t, f, transportRequest{Op: "hear", Channels: channels, DryRun: dryRun}).read(t, &got)
+		dialTransport(t, f, transportRequest{Op: "hear", Owner: owner, Channels: channels, DryRun: dryRun}).read(t, &got)
 		if !got.OK || got.DryRun != dryRun {
 			t.Fatalf("hear %v answered %+v", channels, got)
 		}
@@ -568,7 +583,7 @@ func TestTransportHearKeepsTheOperatorsMessagesInTheChannelsItNamesInPlaceOfTheO
 	}
 	reopen()
 	if got := f.app.transport.heard(f.id); !slices.Equal(got, []string{"C0LANE"}) {
-		t.Fatalf("after a restart the transport hears %v, want the last named C0LANE alone", got)
+		t.Fatalf("after a restart the transport hears %v, want the owner's last named C0LANE alone", got)
 	}
 
 	reply := "Is there newer prior art?"
@@ -608,12 +623,221 @@ func TestTransportHearIsRefusedWithTheSubscriberOff(t *testing.T) {
 	t.Parallel()
 	f := transportFixture(t, false)
 	var refused transportReply
-	dialTransport(t, f, transportRequest{Op: "hear", Channels: []string{"C0LANE"}}).read(t, &refused)
+	dialTransport(t, f, transportRequest{Op: "hear", Owner: os.Getpid(), Channels: []string{"C0LANE"}}).read(t, &refused)
 	if refused.OK || !strings.Contains(refused.Error, "subscriber is off") {
 		t.Fatalf("hear with the switch off answered %+v", refused)
 	}
 	if rows, _, err := f.app.transport.unacked(f.ctx, 0); err != nil || len(rows) != 0 || f.app.transport.hears(f.id, "C0LANE") {
 		t.Fatalf("hear with the switch off kept %d events (%v) or hears C0LANE", len(rows), err)
+	}
+}
+
+func TestTransportSecondSubscribersHearLeavesFirstSubscribersSetUntouched(t *testing.T) {
+	t.Parallel()
+	f := transportFixture(t, true)
+	ownerA, ownerB := os.Getpid(), os.Getppid()
+	hear := func(owner int, channels []string) transportReply {
+		t.Helper()
+		var got transportReply
+		dialTransport(t, f, transportRequest{Op: "hear", Owner: owner, Channels: channels}).read(t, &got)
+		if !got.OK {
+			t.Fatalf("hear(%d, %v) answered %+v", owner, channels, got)
+		}
+		return got
+	}
+
+	if got := hear(ownerA, []string{"C0LANE", "C0ELSE"}); !slices.Equal(got.Channels, []string{"C0ELSE", "C0LANE"}) {
+		t.Fatalf("owner A hear answered %v, want [C0ELSE C0LANE]", got.Channels)
+	}
+	if got := hear(ownerB, []string{"C0FAKE"}); !slices.Equal(got.Channels, []string{"C0FAKE"}) {
+		t.Fatalf("owner B hear answered %v, want [C0FAKE] alone", got.Channels)
+	}
+	if got := f.app.transport.heard(f.id); !slices.Equal(got, []string{"C0ELSE", "C0FAKE", "C0LANE"}) {
+		t.Fatalf("heard union = %v, want [C0ELSE C0FAKE C0LANE]", got)
+	}
+	rows, err := loadHearRows(f.ctx, f.app.transport.st.DB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotKeys := make([]string, 0, len(rows))
+	for _, r := range rows {
+		gotKeys = append(gotKeys, r.key)
+	}
+	slices.Sort(gotKeys)
+	wantKeys := []string{hearRowKey(ownerA, "C0ELSE"), hearRowKey(ownerA, "C0LANE"), hearRowKey(ownerB, "C0FAKE")}
+	slices.Sort(wantKeys)
+	if !slices.Equal(gotKeys, wantKeys) {
+		t.Fatalf("stored hear keys = %v, want %v", gotKeys, wantKeys)
+	}
+
+	if got := hear(ownerB, []string{}); len(got.Channels) != 0 {
+		t.Fatalf("owner B empty hear answered %v, want none", got.Channels)
+	}
+	if got := f.app.transport.heard(f.id); !slices.Equal(got, []string{"C0ELSE", "C0LANE"}) {
+		t.Fatalf("after owner B cleared its set, heard = %v, want owner A's [C0ELSE C0LANE]", got)
+	}
+}
+
+func TestTransportHearForgetsGoneOwnersOnNextHearAndNotOnOpen(t *testing.T) {
+	t.Parallel()
+	f := transportFixture(t, true)
+	path := filepath.Join(t.TempDir(), "transport.db")
+	reopen := func() {
+		if err := f.app.transport.Close(); err != nil {
+			t.Fatal(err)
+		}
+		tr, err := openTransport(f.ctx, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tr.Close() })
+		f.app.transport, f.poller.transport = tr, tr
+	}
+	reopen()
+	runningA, runningB, gone := os.Getpid(), os.Getppid(), deadPID(t)
+	for _, tc := range []struct {
+		owner    int
+		channels []string
+	}{
+		{runningA, []string{"C0ALIVE"}},
+		{gone, []string{"C0GONE"}},
+	} {
+		var got transportReply
+		dialTransport(t, f, transportRequest{Op: "hear", Owner: tc.owner, Channels: tc.channels}).read(t, &got)
+		if !got.OK {
+			t.Fatalf("hear(%d, %v) answered %+v", tc.owner, tc.channels, got)
+		}
+	}
+	reopen()
+	if got := f.app.transport.heard(f.id); !slices.Equal(got, []string{"C0ALIVE", "C0GONE"}) {
+		t.Fatalf("after reopen before next hear, heard = %v, want [C0ALIVE C0GONE]", got)
+	}
+
+	var next transportReply
+	dialTransport(t, f, transportRequest{Op: "hear", Owner: runningB, Channels: []string{"C0NEXT"}}).read(t, &next)
+	if !next.OK || !slices.Equal(next.Channels, []string{"C0NEXT"}) {
+		t.Fatalf("runningB hear answered %+v, want [C0NEXT]", next)
+	}
+	if got := f.app.transport.heard(f.id); !slices.Equal(got, []string{"C0ALIVE", "C0NEXT"}) {
+		t.Fatalf("after next hear, heard = %v, want [C0ALIVE C0NEXT] with gone owner forgotten", got)
+	}
+	reopen()
+	if got := f.app.transport.heard(f.id); !slices.Equal(got, []string{"C0ALIVE", "C0NEXT"}) {
+		t.Fatalf("after second reopen, heard = %v, want [C0ALIVE C0NEXT]", got)
+	}
+}
+
+func TestTransportPreUpgradeHearRowsAreHeardAfterOpenAndForgottenAtFirstHear(t *testing.T) {
+	t.Parallel()
+	f := transportFixture(t, true)
+	path := filepath.Join(t.TempDir(), "transport.db")
+	reopen := func() {
+		if err := f.app.transport.Close(); err != nil {
+			t.Fatal(err)
+		}
+		tr, err := openTransport(f.ctx, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tr.Close() })
+		f.app.transport, f.poller.transport = tr, tr
+	}
+	reopen()
+	if _, err := f.app.transport.st.DB().ExecContext(f.ctx, `INSERT INTO transport_keys(key, channel_id, ts, thread_ts) VALUES ('hear:C0LEGACY', 'C0LEGACY', '', '')`); err != nil {
+		t.Fatal(err)
+	}
+	reopen()
+	if got := f.app.transport.heard(f.id); !slices.Equal(got, []string{"C0LEGACY"}) || !f.app.transport.hears(f.id, "C0LEGACY") {
+		t.Fatalf("after open with pre-upgrade row, heard = %v, want [C0LEGACY]", got)
+	}
+
+	var got transportReply
+	dialTransport(t, f, transportRequest{Op: "hear", Owner: os.Getpid(), Channels: []string{"C0NEW"}}).read(t, &got)
+	if !got.OK || !slices.Equal(got.Channels, []string{"C0NEW"}) {
+		t.Fatalf("first hear answered %+v, want [C0NEW]", got)
+	}
+	if heard := f.app.transport.heard(f.id); !slices.Equal(heard, []string{"C0NEW"}) || f.app.transport.hears(f.id, "C0LEGACY") {
+		t.Fatalf("after first hear, heard = %v, want [C0NEW] with pre-upgrade row forgotten", heard)
+	}
+	reopen()
+	if heard := f.app.transport.heard(f.id); !slices.Equal(heard, []string{"C0NEW"}) {
+		t.Fatalf("after reopen, heard = %v, want [C0NEW]", heard)
+	}
+}
+
+func TestTransportHearWithoutOwnerIsRefused(t *testing.T) {
+	t.Parallel()
+	f := transportFixture(t, true)
+	for _, req := range []transportRequest{
+		{Op: "hear", Channels: []string{"C0LANE"}},
+		{Op: "hear", Owner: -1, Channels: []string{"C0LANE"}},
+		{Op: "hear", Channels: []string{"C0LANE"}, DryRun: true},
+	} {
+		var refused transportReply
+		dialTransport(t, f, req).read(t, &refused)
+		if refused.OK || !strings.Contains(refused.Error, "owner") {
+			t.Fatalf("hear(%+v) answered %+v, want refusal naming missing owner", req, refused)
+		}
+	}
+	if got := f.app.transport.heard(f.id); len(got) != 0 {
+		t.Fatalf("refused hears left heard = %v, want none", got)
+	}
+}
+
+func TestTakeAllPushedWarnsWhenOperatorMessageOutsideDMHasNoSubscriberOrWatch(t *testing.T) {
+	t.Parallel()
+	f := transportFixture(t, true)
+	var logs bytes.Buffer
+	f.poller.log.SetOutput(&logs)
+
+	var named transportReply
+	dialTransport(t, f, transportRequest{Op: "hear", Owner: os.Getpid(), Channels: []string{"C0LANE"}}).read(t, &named)
+	if !named.OK {
+		t.Fatalf("hear answered %+v", named)
+	}
+
+	pushFixture(t, f, "message_own_other_channel.json")
+	f.tick()
+	if got := logs.String(); !strings.Contains(got, "warn:") || !strings.Contains(got, "C0ELSE") || !strings.Contains(got, "1800000012.000100") || !strings.Contains(got, "no subscriber hears") {
+		t.Fatalf("logs for unheard channel = %q, want warn naming C0ELSE, ts 1800000012.000100, and that no subscriber hears it", got)
+	}
+
+	logs.Reset()
+	f.slack.add("C0LANE", slack.Message{Msg: slack.Msg{BotID: "B0BOT", Timestamp: "1800000010.000100", Text: "Prior art is read"}})
+	f.slack.add("C0LANE", slack.Message{Msg: slack.Msg{User: testUser, Timestamp: "1800000010.000200", ThreadTimestamp: "1800000010.000100", Text: "Is there newer prior art?"}})
+	pushFixture(t, f, "message_own_channel_reply.json")
+	f.tick()
+	if got := logs.String(); strings.Contains(got, "warn:") {
+		t.Fatalf("logs for heard channel = %q, want no warn", got)
+	}
+
+	logs.Reset()
+	if _, _, err := insertWatch(f.ctx, f.db(), testSubject, "", kindChannel, "C0WATCHED", "", "0", f.now); err != nil {
+		t.Fatal(err)
+	}
+	watched := slack.Message{Msg: slack.Msg{User: testUser, Timestamp: "1800000013.000100", Text: "check this"}}
+	f.slack.add("C0WATCHED", watched)
+	f.poller.nudged(messageNudge{Channel: "C0WATCHED", TS: watched.Timestamp, Message: &watched})
+	f.tick()
+	if got := logs.String(); strings.Contains(got, "warn:") {
+		t.Fatalf("logs for watched channel = %q, want no warn", got)
+	}
+
+	logs.Reset()
+	other := slack.Message{Msg: slack.Msg{User: "UOTHER", Timestamp: "1800000014.000100", Text: "hey"}}
+	f.poller.nudged(messageNudge{Channel: "C0ELSE", TS: other.Timestamp, Message: &other})
+	f.tick()
+	if got := logs.String(); strings.Contains(got, "warn:") {
+		t.Fatalf("logs for non-operator message = %q, want no warn", got)
+	}
+
+	logs.Reset()
+	dm := slack.Message{Msg: slack.Msg{User: testUser, Timestamp: "1800000015.000100", Text: "in dm"}}
+	f.slack.add(f.id.DMChannelID, dm)
+	f.poller.nudged(messageNudge{Channel: f.id.DMChannelID, TS: dm.Timestamp, Message: &dm})
+	f.tick()
+	if got := logs.String(); strings.Contains(got, "warn:") {
+		t.Fatalf("logs for DM message = %q, want no warn", got)
 	}
 }
 

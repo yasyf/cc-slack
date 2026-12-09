@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 
 	"github.com/spf13/cobra"
 )
@@ -60,15 +61,16 @@ func transportHearCmd() *cobra.Command {
 	req := transportRequest{Op: "hear"}
 	c := &cobra.Command{
 		Use:   "hear",
-		Short: "Name every channel whose messages are kept for the subscriber, in place of the ones named before",
+		Short: "Name the channels whose messages are kept for the calling process, replacing only its own set",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
+			req.Owner = os.Getppid()
 			return runTransport(c, req)
 		},
 	}
 	f := c.Flags()
-	f.StringArrayVar(&req.Channels, "channel", []string{}, "a conversation id the subscriber hears (repeatable); none hears no named channel")
-	f.BoolVar(&req.DryRun, "dry-run", false, "write nothing; print the channels that would be heard")
+	f.StringArrayVar(&req.Channels, "channel", []string{}, "a conversation id this caller hears (repeatable); none clears only this caller's channels")
+	f.BoolVar(&req.DryRun, "dry-run", false, "write nothing; print the channels this caller would hear")
 	return c
 }
 
