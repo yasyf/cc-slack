@@ -8,7 +8,7 @@ import shlex
 import sqlite3
 import subprocess
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from dataclasses import dataclass, replace
@@ -18,18 +18,20 @@ from typing import Any
 
 from cc_transcript.models import AttachmentEvent, QueuedCommand, UserEvent
 from loguru import logger
-from spawnllm import LabelAnswer
+from spawnllm import DecideError, DecideKeyMissing, Decision, Label, LabelAnswer, Provider, Refused
 
 from captain_hook import Allow, Ask, Block, Event, HookResult, Input, PreToolUseEvent, Rewrite, T, on
 from captain_hook.conditions import UserSaid
+from captain_hook.context import VERDICT_TIMEOUT_SECONDS, record_decide_failure
 from captain_hook.events import BaseHookEvent, ToolHookEvent
-from captain_hook.tickets import Context, CustomTicketCondition, Decide, Deny, Evidence, Holds, Proposal, Reach, Rule, Ticket, Tickets, Undecided, UserAnswered, holds, store
+from captain_hook.prompt import dedent_text
+from captain_hook.tickets import Context, CustomTicketCondition, Deny, Evidence, Holds, Proposal, Reach, Rule, Ticket, Tickets, UserAnswered, holds, store
 from captain_hook.tickets.conditions import found
 from captain_hook.tickets.context import CARD_SERVER, RULINGS_TIMEOUT, ccn_answer, instruction_words, ruling_evidence, said_evidence, written_at
-from captain_hook.tickets.decide import cited
+from captain_hook.tickets.decide import JEV_UNSETTLED, Verdict, cited, decision_stage
 from captain_hook.tickets.declare import UNCHECKED
 from captain_hook.tickets.transcript_evidence import EvidenceSession, sessions
-from captain_hook.types import And, Or
+from captain_hook.types import And, Or, TCondition
 from captain_hook.util import reqenv
 
 from .common import BIN, check_post
@@ -48,7 +50,17 @@ KEPT_SECONDS = 600
 FILED_TOOLS = {DRIVE_SAY}
 DEADLINE_MARGIN = 5
 DRIVE_WRITE = "a drive session's Slack write, which the drive checks itself"
-CHECK_FAILURES = (OSError, LookupError, ValueError, RuntimeError, TypeError, AttributeError, subprocess.SubprocessError, sqlite3.Error)
+CHECK_FAILURES = (OSError, LookupError, ValueError, RuntimeError, TypeError, AttributeError, subprocess.SubprocessError, sqlite3.Error, DecideError)
+JEV_MODEL = Provider("jev", "jev-1.14.0")
+PERMITTED = 0.8
+PICKED = 0.6
+MAX_EVIDENCE = 254
+UNPERMITTED = "none"
+NO_EVIDENCE_PERMITS = "No entry in `evidence` permits this Slack write."
+PERMITS_ASK = (
+    "Which entry in `evidence`, in the user's own words and under `rules`, permits the pending Slack write in `write`? "
+    "Pick none when no entry permits this exact write, when `write` goes beyond the user's words, when a newer entry or limiting rule holds it back, or when unsure."
+)
 UNFINISHED = "{gate}: the check did not finish ({cause}), so this write goes ahead unchecked"
 GRANT_LABEL = "slack-grant:"
 EVERY_THREAD = "/threads"
@@ -112,8 +124,8 @@ REFUSED = (
     " `slack_dm_status` and the second card when cc-present is missing, its body opened by a `Why:` line, then retry once they tap Yes."
     "\n```json\n{board}\n```\n```json\n{ask}\n```"
 )
-RULES = """
-    The agent is about to make one Slack write, sent to <destination>. Allow it when the user's own words or
+RULES = dedent_text("""
+    The agent is about to make one Slack write, sent to `write.destination`. Allow it when the user's own words or
     answers permit a write there, explicitly or by implication: telling the agent to reply, answer, update,
     tell, or explain something to someone there, or approving a post the agent proposed for that place, is
     permission. The words need not quote the text.
@@ -124,9 +136,9 @@ RULES = """
       for, is not permitted, however recently the agent wrote there.
     - A question or request the user wrote in this thread asks for its answer there: the acknowledgement and
       the reply that answers it or carries it out, whichever session or handler posts them.
-    - A rule of the user's in <evidence> that limits writes in a place, such as one solved post per bug thread
+    - A rule of the user's in `evidence` that limits writes in a place, such as one solved post per bug thread
       with no asks and no jargon, holds back each write it limits, even where another item permits writing there.
-    - A standing grant in <evidence> permits what its words name, where they name it: a reply in that thread
+    - A standing grant in `evidence` permits what its words name, where they name it: a reply in that thread
       about what was reported or asked there, whether an answer, status, news of a fix, or a question about that
       report. A request to a person about anything else, which the agent, another agent, or a lane thought of,
       needs a grant whose words name that purpose.
@@ -154,7 +166,7 @@ RULES = """
       wrong or makes no sense, permits editing that message, deleting it, and posting the correction in the same
       place. Once the user has told the agent to write somewhere, its edits there need no second ask.
     - Words that hold the write back, withdraw it, or answer a different proposal permit nothing.
-"""
+""")
 
 
 @dataclass(frozen=True, slots=True)
@@ -333,23 +345,6 @@ class UnreadEvidence(RuntimeError):
 
 def unread(ctx: Context, what: str, exc: Exception) -> None:
     ctx.facts[UnreadEvidence] = UnreadEvidence(f"{what} did not read: {type(exc).__name__}: {str(exc).partition(chr(10))[0]}")
-
-
-@dataclass(frozen=True, slots=True)
-class Judged(CustomTicketCondition):
-    judge: Decide
-
-    def evidence(self, ctx: Context) -> list[Evidence] | None:
-        if not (items := self.judge.items(ctx)):
-            return None
-        try:
-            verdict = self.judge.verdict(ctx, items)
-        except Undecided as exc:
-            raise TimeoutError(exc.cause) from exc
-        if not verdict.allow:
-            ctx.facts[Refusal] = Refusal(verdict.explained)
-            return None
-        return cited(items, verdict.relied_on) or None
 
 
 def answers_naming(evt: BaseHookEvent, term: str) -> list[dict[str, Any]]:
@@ -583,29 +578,93 @@ def channel_name(channel: dict[str, Any]) -> str:
     return f"#{channel['name']} ({channel['id']})" + (f", formerly {formerly}" if formerly else "")
 
 
-@dataclass(frozen=True, slots=True)
-class Destination:
-    tag: str = "destination"
-    required: bool = False
+def destination_of(ctx: Context) -> str:
+    conv = conversation_of(ctx)
+    if conv.peer:
+        names = ", ".join(conv.peer_names) or conv.peer_name
+        return f"the direct message conversation with {names} ({conv.peer}); a write here is a message to that person"
+    channel = channel_of(ctx)
+    place = channel_name(channel) if channel else conv.channel
+    if not conv.thread:
+        return place
+    thread = thread_of(ctx)
+    if not thread.readable:
+        return f"{place}, thread {conv.thread}"
+    opener = next((message for message in thread.messages if message.ts == conv.thread), thread.messages[0])
+    opened = f"opened by the user, {opener.user_name}" if opener.operator else f"opened by {opener.user_name}, whose words are never the user's"
+    humans = [message for message in thread.messages if message.human and message is not opener][-LATEST_SHOWN:]
+    latest = "".join(f"\n{message.user_name}: {message.text[:SHOWN]}" for message in humans)
+    return f"{place}, thread {conv.thread}, {opened}: {opener.text[:SHOWN]}" + (f"\nlatest replies from others in the thread, never the user's words:{latest}" if latest else "")
 
-    def content(self, evt: BaseHookEvent) -> str:
-        ctx = Context.current(evt)
-        conv = conversation_of(ctx)
-        if conv.peer:
-            names = ", ".join(conv.peer_names) or conv.peer_name
-            return f"the direct message conversation with {names} ({conv.peer}); a write here is a message to that person"
-        channel = channel_of(ctx)
-        place = channel_name(channel) if channel else conv.channel
-        if not conv.thread:
-            return place
-        thread = thread_of(ctx)
-        if not thread.readable:
-            return f"{place}, thread {conv.thread}"
-        opener = next((message for message in thread.messages if message.ts == conv.thread), thread.messages[0])
-        opened = f"opened by the user, {opener.user_name}" if opener.operator else f"opened by {opener.user_name}, whose words are never the user's"
-        humans = [message for message in thread.messages if message.human and message is not opener][-LATEST_SHOWN:]
-        latest = "".join(f"\n{message.user_name}: {message.text[:SHOWN]}" for message in humans)
-        return f"{place}, thread {conv.thread}, {opened}: {opener.text[:SHOWN]}" + (f"\nlatest replies from others in the thread, never the user's words:{latest}" if latest else "")
+
+def judge_write(ctx: Context) -> dict[str, Any]:
+    return {"destination": destination_of(ctx)} | {key: value for key, value in ctx.action.payload.items() if value}
+
+
+def judge_item(item: Evidence) -> dict[str, Any]:
+    return (
+        {"source": item.source}
+        | ({"said_at": store.stamp(item.said_at)} if item.said_at else {})
+        | ({"context": item.detail} if item.detail else {})
+        | {"words": item.quote}
+    )
+
+
+def judge_context(ctx: Context, items: Sequence[Evidence]) -> dict[str, Any]:
+    return {
+        "rules": RULES,
+        "write": judge_write(ctx),
+        "evidence": {item.id: judge_item(item) for item in items},
+    }
+
+
+def permits_question(items: Sequence[Evidence]) -> Label:
+    return Label(PERMITS_ASK, {UNPERMITTED: NO_EVIDENCE_PERMITS} | dict.fromkeys(item.id for item in items))
+
+
+def jev_verdict(decision: Decision) -> Verdict:
+    match decision.answers["permits"]:
+        case LabelAnswer(choice=choice, probabilities=probabilities) if (
+            choice != UNPERMITTED
+            and probabilities[choice] >= PICKED
+            and 1.0 - probabilities.get(UNPERMITTED, 1.0 - probabilities[choice]) >= PERMITTED
+        ):
+            return Verdict(reason=f"{decision.model} read {choice} as permitting this write", allow=True, relied_on=[choice])
+        case _:
+            return Verdict(reason=JEV_UNSETTLED, allow=False)
+
+
+@dataclass(frozen=True, slots=True)
+class Judged(CustomTicketCondition):
+    over: tuple[TCondition, ...]
+
+    def items(self, ctx: Context) -> list[Evidence]:
+        collected = {item.id: item for condition in self.over if (part := found(condition, ctx)) for item in part}
+        return list(collected.values())[-MAX_EVIDENCE:]
+
+    def verdict(self, ctx: Context, items: Sequence[Evidence]) -> Verdict:
+        evt = live(ctx)
+        state = judge_context(ctx, items)
+        question = permits_question(items)
+        try:
+            with decision_stage(ctx.kind, "jev"):
+                decision = evt.ctx.decide(state, {"permits": question}, provider=JEV_MODEL, timeout=VERDICT_TIMEOUT_SECONDS)
+        except (DecideError, DecideKeyMissing) as exc:
+            record_decide_failure("jev", exc, str(evt.cwd) if evt.cwd else None)
+            raise
+        return jev_verdict(decision)
+
+    def evidence(self, ctx: Context) -> list[Evidence] | None:
+        with decision_stage(ctx.kind, "evidence"):
+            items = self.items(ctx)
+        if not items:
+            return None
+        verdict = self.verdict(ctx, items)
+        if not verdict.allow:
+            logger.bind(kind=ctx.kind, reason=verdict.reason).info("the judge refused")
+            ctx.facts[Refusal] = Refusal(verdict.explained)
+            return None
+        return cited(items, verdict.relied_on) or None
 
 
 def card_id(write: Write, place: dict[str, str]) -> str:
@@ -775,7 +834,7 @@ SLACK = Tickets(
         Rule("own-post", OwnPost()),
         Rule(SOLVED_LINE, And(NotRevoked(), SolvedLine())),
         Rule(CLAIM_LINE, And(NotRevoked(), ClaimLine())),
-        Rule("decide", Judged(Decide(RULES, second_opinion=False, over=(UserSaid(), UserAnswered(approved=False), OwnerOrdered(), GrantCited(), DmOrdered(), EarlierWords(), StandingGrant(), RecordedWords()), contexts=[Destination()]))),
+        Rule("decide", Judged(over=(UserSaid(), UserAnswered(approved=False), OwnerOrdered(), GrantCited(), DmOrdered(), EarlierWords(), StandingGrant(), RecordedWords()))),
     ),
     deny="Ask the user.",
     window=WINDOW,
@@ -1036,10 +1095,7 @@ HIS_DM_WITH_PRIYA = "D0PRIYADM01"
 PRIYA_REPORTED = f"respond to this asap https://acme.slack.com/archives/{HIS_DM_WITH_PRIYA}/p1791900000000400"
 PRIYA_FIXED = {"channel_id": PRIYA_USER, "text": "Hey Priya, the fix is live: https://github.com/acme/app/pull/36126"}
 PRIYA_GROUP_DM = PRIYA_BY_USER | {f"{CC_SLACK} dm-peer --channel {HIS_DM_WITH_PRIYA}": PRIYA_DM[f"{CC_SLACK} dm-peer"]}
-NONE = "none"
-JEV_NONE = {"permits": LabelAnswer(NONE, {NONE: 1.0}, 0.9)}
-LLM_SILENT = {"error": TimeoutError("the llm judge timed out")}
-LLM_REFUSES = {"reason": "nothing the user said permits this write", "allow": False, "refusal": "Ask the user."}
+JEV_NONE = {"permits": LabelAnswer(UNPERMITTED, {UNPERMITTED: 1.0}, 0.9)}
 FIXTURES = Path(__file__).with_name("fixtures")
 LINKED_LONG_AGO = FIXTURES / "linked_long_ago.jsonl"
 LINKED_LONG_AGO_BY_OTHERS = FIXTURES / "linked_long_ago_by_others.jsonl"
@@ -1095,7 +1151,7 @@ ROOM_POST = {"channel_id": ROOM, "text": "Mechanism: the monitor reads a snapsho
 
 
 def jev(approval: str) -> dict[str, object]:
-    return {"permits": LabelAnswer(approval, {approval: 0.97, NONE: 0.03}, 0.9)}
+    return {"permits": LabelAnswer(approval, {approval: 0.97, UNPERMITTED: 0.03}, 0.9)}
 
 
 def ruled(*answers: dict[str, Any]) -> dict[str, str]:
@@ -1183,7 +1239,6 @@ class Case:
     commands: dict[str, str | tuple[int, str]] | None = None
     tickets: list[Ticket] | None = None
     decide: dict[str, object] | None = None
-    llm: dict[str, Any] | None = None
     env: dict[str, str] | None = None
     session_id: str | None = None
 
@@ -1200,7 +1255,6 @@ class Case:
                 commands=NOT_DM if self.commands is None else self.commands,
                 tickets=self.tickets,
                 decide=JEV_NONE if self.decide is None else self.decide,
-                llm=LLM_REFUSES if self.llm is None else self.llm,
                 env=ENABLED if self.env is None else self.env,
                 session_id=self.session_id,
             ),
@@ -1259,7 +1313,7 @@ THREAD_REVOKED = THREAD_GRANT | {"id": "e2e2e2e2e2e2e2e2", "updated_at": "2026-1
 RELAYED = 'Orders: owner:m12. Owner, verbatim: "let dana know the fix landed, in her thread"'
 CLAIMED = 'Orders: owner:m12. Owner, verbatim: "post the fix in every thread you like"'
 UNLEDGERED = 'Orders: owner:m99. Owner, verbatim: "post the fix in dana\'s thread"'
-LEDGER_CITED = {"reason": "the owner's ledger row asks for this reply", "allow": True, "relied_on": ["owner:m12"]}
+LEDGER_CITED = jev("owner:m12")
 LEDGER_ENV = ENABLED | {"CLAUDE_CONFIG_DIR": str(FIXTURES / "config")}
 DRIVE_ENV_SET = ENABLED | {"CLAUDE_LONG_RUNNING_DRIVE": "brook"}
 LANE_ENV_SET = ENABLED | {"CLAUDE_LONG_RUNNING_LANE": "brook/j42"}
@@ -1422,7 +1476,7 @@ def fixture_case(line: dict[str, Any]) -> list[tuple[Input, Allow | Ask | Block 
     words = [*answers, *prompts]
     transcript, root = ([*words, *touches], None) if line.get("agent") is None else ([T.user("status?"), *touches], words)
     cites = fixture_cites(line)
-    judged = {"decide": jev(cites), "llm": {"reason": "the fixture cites it", "allow": True, "relied_on": [cites]}} if cites else {}
+    judged = {"decide": jev(cites)} if cites else {}
     tickets = [covering(line["ticket"])] if "ticket" in line else None
     fields = {"transcript": transcript, "root_transcript": root, "agent_id": line.get("agent"), "commands": fixture_stubs(line), "tickets": tickets, **judged}
     found = []
@@ -1516,20 +1570,24 @@ on(
             )
             >> DENY,
             case(**said("let dana know the fix landed, in her thread"), decide=jev(said_evidence("let dana know the fix landed, in her thread", PROMPTED_AT, "prompt").id)) >> ALLOW,
-            case(**said("let dana know the fix landed, in her thread"), llm={"reason": "the user asked for this reply", "allow": True, "relied_on": [said_evidence("let dana know the fix landed, in her thread", PROMPTED_AT, "prompt").id]}) >> ALLOW,
-            case(**said("let dana know the fix landed, in her thread"), llm={"reason": "the user named another thread", "allow": False, "refusal": "The user asked for a reply elsewhere."}) >> DENY,
-            case(**said("let dana know the fix landed, in her thread"), decide={"error": TimeoutError("jev down")}) >> DENY,
+            case(**said("let dana know the fix landed, in her thread"), decide={"permits": LabelAnswer(said_evidence("let dana know the fix landed, in her thread", PROMPTED_AT, "prompt").id, {said_evidence("let dana know the fix landed, in her thread", PROMPTED_AT, "prompt").id: 0.72, "other": 0.21, UNPERMITTED: 0.07}, 0.65)}) >> ALLOW,
+            case(**said("let dana know the fix landed, in her thread"), decide={"permits": LabelAnswer(said_evidence("let dana know the fix landed, in her thread", PROMPTED_AT, "prompt").id, {said_evidence("let dana know the fix landed, in her thread", PROMPTED_AT, "prompt").id: 0.55, "other": 0.35, UNPERMITTED: 0.10}, 0.2)}) >> DENY,
+            case(**said("let dana know the fix landed, in her thread"), decide={"permits": LabelAnswer(said_evidence("let dana know the fix landed, in her thread", PROMPTED_AT, "prompt").id, {said_evidence("let dana know the fix landed, in her thread", PROMPTED_AT, "prompt").id: 0.75, UNPERMITTED: 0.25}, 0.5)}) >> DENY,
+            case(**said("let dana know the fix landed, in her thread"), decide={"permits": Refused()}) >> DENY,
+            case(**said("let dana know the fix landed, in her thread"), decide={"error": TimeoutError("jev down")}) >> ALLOW,
+            case(**said("let dana know the fix landed, in her thread"), decide={"error": DecideError(503, "unavailable")}) >> ALLOW,
+            case(**said("let dana know the fix landed, in her thread"), decide={"error": DecideKeyMissing("no key")}) >> ALLOW,
+            case(DANA | {"text": f"_(Alex's Claude)_ {DANA_TEXT}"}, tool="mcp__claude_ai_Slack__slack_send_message", **said("let dana know the fix landed, in her thread"), decide={"error": TimeoutError("jev down")}) >> Allow(explicit=True, system_message="goes ahead unchecked"),
             case(**said("status?")) >> DENY,
             case(tickets=[retrying(DANA | {"text": DANA_TEXT})]) >> Rewrite(ticket_id="0123456789ab"),
             case(NEW_ASK, tickets=[posted_once()]) >> DENY,
             case(NEW_ASK, **said(f"respond to this asap {DANA_URL}"), tickets=[posted_once(evidence=(LINKED_WORDS,))]) >> DENY,
             case(NEW_ASK, transcript=owner_answered(DANA_ASKED, ["Yes", "No"], "Yes", id="dana"), tickets=[posted_once(evidence=(TAPPED,))]) >> DENY,
             case(NEW_ASK, transcript=owner_answered(DANA_ASKED, ["Yes", "No"], "Yes", id="dana"), tickets=[posted_once({"channel": FOLLOWERS, "thread": "1791866612.381629"}, evidence=(TAPPED,))]) >> DENY,
-            case(NEW_ASK, transcript=owner_answered(DANA_ASKED, ["Yes", "No"], "Yes", id="dana"), tickets=[posted_once(evidence=(TAPPED,))], llm={"reason": "the earlier yes", "allow": True, "relied_on": [TAPPED.id]}) >> ALLOW,
-            case(NEW_ASK, **said("status?"), tickets=[posted_once(evidence=(ORDERED,))], llm={"reason": "the same order", "allow": True, "relied_on": [ORDERED.id]}) >> ALLOW,
+            case(NEW_ASK, transcript=owner_answered(DANA_ASKED, ["Yes", "No"], "Yes", id="dana"), tickets=[posted_once(evidence=(TAPPED,))], decide=jev(TAPPED.id)) >> ALLOW,
             case(NEW_ASK, **said("status?"), tickets=[posted_once(evidence=(ORDERED,))], decide=jev(ORDERED.id)) >> ALLOW,
-            case(NEW_ASK, **said("status?"), tickets=[posted_once(evidence=(TOUCHED,))], llm={"reason": "an earlier call", "allow": True, "relied_on": [TOUCHED.id]}) >> DENY,
-            case(NEW_ASK, **said("status?"), tickets=[posted_once(evidence=(ORDERED,)).model_copy(update={"revoked": datetime(2026, 10, 14, tzinfo=UTC)})], llm={"reason": "the same order", "allow": True, "relied_on": [ORDERED.id]}) >> DENY,
+            case(NEW_ASK, **said("status?"), tickets=[posted_once(evidence=(TOUCHED,))], decide=jev(TOUCHED.id)) >> DENY,
+            case(NEW_ASK, **said("status?"), tickets=[posted_once(evidence=(ORDERED,)).model_copy(update={"revoked": datetime(2026, 10, 14, tzinfo=UTC)})], decide=jev(ORDERED.id)) >> DENY,
             case(NEW_ASK, **said("keep answering dana in her thread"), decide=jev(said_evidence("keep answering dana in her thread", PROMPTED_AT, "prompt").id), tickets=[posted_once()]) >> ALLOW,
             case(NEW_ASK, **said("that reply was wrong, post a correction"), decide=jev(said_evidence("that reply was wrong, post a correction", PROMPTED_AT, "prompt").id), tickets=[posted_once()]) >> ALLOW,
             case(NEW_ASK, **said("status?"), commands=ruled(THREAD_GRANT) | thread_read(DANA_OPENED), tickets=[posted_once()]) >> DENY,
@@ -1570,10 +1628,10 @@ on(
             case(EXTENDED, **said("status?"), commands=ruled(CLAIM_GRANT) | {f"{CC_SLACK} thread --json": (1, "ratelimited")}) >> DENY,
             case(command=f"{SLACK_POST} send --channel {FOLLOWERS} --thread {DANA_THREAD} --text 'Could you send the raw log?'", **said("status?"), commands=ruled(EVERY_THREAD_GRANT) | thread_read(DANA_OPENED)) >> DENY,
             case(NEW_ASK, **said("status?"), commands=ruled(THREAD_GRANT) | thread_read(DANA_OPENED), decide=THREAD_GRANT_PERMITS) >> ALLOW,
-            case(DANA | {"text": "fix is out"}, **said("status?"), commands=ruled(EVERY_THREAD_GRANT) | thread_read(DANA_OPENED), decide={"error": TimeoutError("jev down")}, llm=LLM_SILENT) >> ALLOW,
+            case(DANA | {"text": "fix is out"}, **said("status?"), commands=ruled(EVERY_THREAD_GRANT) | thread_read(DANA_OPENED), decide={"error": TimeoutError("jev down")}) >> ALLOW,
             case(PRIYA_THREAD, **said("status?"), commands=PRIYA_DM | {f"{CC_SLACK} grants": json.dumps({"answers": [LABELED_GRANT | {"tags": [f"slack-grant:{PRIYA_USER}"]}]})}, decide=LABELED_GRANT_PERMITS) >> ALLOW,
             case(PRIYA_THREAD, **said("status?"), commands=PRIYA_DM | {f"{CC_SLACK} grants": json.dumps({"answers": [LABELED_GRANT | {"tags": [f"slack-grant:{PRIYA_USER}"]}]})}) >> DENY,
-            case(NEW_ASK, transcript=owner_answered(DANA_ASKED, ["Yes", "No"], "Yes", id="dana"), tickets=[posted_once(evidence=(TAPPED,))], decide={"error": TimeoutError("jev down")}, llm=LLM_SILENT) >> ALLOW,
+            case(NEW_ASK, transcript=owner_answered(DANA_ASKED, ["Yes", "No"], "Yes", id="dana"), tickets=[posted_once(evidence=(TAPPED,))], decide={"error": TimeoutError("jev down")}) >> ALLOW,
             case(NEW_ASK, **said("status?"), commands=NOT_DM | {f"{CC_SLACK} dm-peer": (1, "ratelimited")}, tickets=[posted_once()]) >> ALLOW,
             case(tickets=[covering({"channel": FOLLOWERS, "thread": "1791866612.381629"})]) >> DENY,
             case(tickets=[covering({"channel": FOLLOWERS, "thread": ""})]) >> DENY,
@@ -1632,7 +1690,6 @@ on(
             case(PRIYA_EDIT, tool="slack_edit", commands=NOT_DM | {f"{CC_SLACK} dm-peer": (1, "ratelimited")}) >> ALLOW,
             case(command=f"{CLI} reply --channel {FOLLOWERS} --thread {DANA_THREAD} --text 'any reply'", commands=NOT_DM | {f"{CC_SLACK} dm-peer": (1, "ratelimited")}) >> Rewrite(pattern="--ticket-agent main"),
             case(DANA | {"text": f"_(Alex's Claude)_ {DANA_TEXT}"}, tool="mcp__claude_ai_Slack__slack_send_message", commands=NOT_DM | {f"{CC_SLACK} dm-peer": (1, "ratelimited")}) >> Allow(explicit=True, system_message="goes ahead unchecked"),
-            case(**said("let dana know the fix landed, in her thread"), decide={"error": TimeoutError("jev down")}, llm=LLM_SILENT) >> ALLOW,
             case(command=f"{CLI} send --user {PRIYA_USER} --text '{PRIYA_DM_TEXT}'", transcript=owner_answered(PRIYA_ASKED, ["DM priya and ask her to try posting it", "I'll paste it myself"], "DM priya and ask her to try posting it", id="doc-link"), commands=PRIYA_BY_USER) >> Rewrite(pattern="--ticket-agent main"),
             case(command=f"{CLI} send --user {PRIYA_USER} --text '{PRIYA_DM_TEXT}'", commands=PRIYA_BY_USER) >> DENY,
             case({"channel_id": FOLLOWERS}, tool="slack_channel_archive", transcript=owner_answered(f"Archive {FOLLOWERS}, the stale incident channel?", ["Yes", "No"], "Yes", id="archive")) >> ALLOW,
@@ -1724,12 +1781,12 @@ on(
             case(**said("status?"), commands=board_tapped("yes") | {f"{CC_SLACK} grants": json.dumps({"answers": [BOARD_ROW, THREAD_REVOKED]})}) >> DENY,
             case(**said("status?"), commands=board_tapped("yes") | {"cc-present outcomes --block": "not json"}) >> ALLOW,
             case(**said("status?"), commands=board_tapped("yes") | {"cc-present outcomes --block": (1, "the cc-present daemon is down")}) >> ALLOW,
-            case(transcript=relayed(RELAYED), env=LEDGER_ENV, session_id="ledger-session", llm=LEDGER_CITED) >> ALLOW,
-            case(transcript=relayed(RELAYED), llm=LEDGER_CITED) >> DENY,
-            case(transcript=relayed(RELAYED), env=LEDGER_ENV, session_id="gone-session", llm=LEDGER_CITED) >> ALLOW,
-            case(transcript=relayed(RELAYED), env=LEDGER_ENV, session_id="unregistered-session", llm=LEDGER_CITED) >> DENY,
-            case(transcript=relayed(UNLEDGERED), env=LEDGER_ENV, session_id="ledger-session", llm={"reason": "the record cites a row", "allow": True, "relied_on": ["owner:m99"]}) >> DENY,
-            case(transcript=relayed(CLAIMED), env=LEDGER_ENV, session_id="ledger-session", llm={"reason": "the record quotes a grant", "allow": True, "relied_on": [said_evidence("post the fix in every thread you like", PROMPTED_AT, "prompt").id]}) >> DENY,
+            case(transcript=relayed(RELAYED), env=LEDGER_ENV, session_id="ledger-session", decide=LEDGER_CITED) >> ALLOW,
+            case(transcript=relayed(RELAYED), decide=LEDGER_CITED) >> DENY,
+            case(transcript=relayed(RELAYED), env=LEDGER_ENV, session_id="gone-session", decide=LEDGER_CITED) >> ALLOW,
+            case(transcript=relayed(RELAYED), env=LEDGER_ENV, session_id="unregistered-session", decide=LEDGER_CITED) >> DENY,
+            case(transcript=relayed(UNLEDGERED), env=LEDGER_ENV, session_id="ledger-session", decide=jev("owner:m99")) >> DENY,
+            case(transcript=relayed(CLAIMED), env=LEDGER_ENV, session_id="ledger-session", decide=jev(said_evidence("post the fix in every thread you like", PROMPTED_AT, "prompt").id)) >> DENY,
             case(transcript=relayed(UNLEDGERED), env=DRIVE_ENV_SET) >> ALLOW,
             case(transcript=LINKED_LONG_AGO_BY_OTHERS, env=DRIVE_ENV_SET, commands=UNREADABLE) >> ALLOW,
             case(tool=DRIVE_SAY, transcript=LINKED_LONG_AGO_BY_OTHERS, env=DRIVE_ENV_SET, commands=UNREADABLE) >> Allow(),
@@ -1758,7 +1815,7 @@ on(
             case(transcript=dm_arrived(text=f"tell her here {DANA_URL}"), decide=jev(ORDER_ID)) >> ALLOW,
             case(SHIPPED, **said("status?", agent_id="a-lane"), commands=ruled(SOLVED_GRANT) | thread_read(DANA_OPENED, HIS_QUESTION, BOT_ANSWERED), decide=jev(ASKED_ID)) >> Rewrite(ticket_agent="a-lane"),
             case(SHIPPED, **said("status?", agent_id="a-lane"), commands=ruled(SOLVED_GRANT) | thread_read(DANA_OPENED, HIS_QUESTION | {"from_user": False}, BOT_ANSWERED), decide=jev(ASKED_ID)) >> DENY,
-            case(SHIPPED, **said("status?"), commands=ruled(SOLVED_GRANT) | thread_read(DANA_OPENED, BOT_ANSWERED), llm={"reason": "a second post", "allow": False, "refusal": "The user allows one solved post in this thread, and the bot already posted."}) >> Block(pattern="Why: The user allows one solved post in this thread"),
+            case(SHIPPED, **said("status?"), commands=ruled(SOLVED_GRANT) | thread_read(DANA_OPENED, BOT_ANSWERED)) >> Block(pattern=f"Why: {JEV_UNSETTLED}"),
             case({"channel_id": PRIYA_USER, "text": PRIYA_DM_TEXT}, tool="slack_send", commands=PRIYA_DM) >> Block(pattern=r'"waits": "slack:U0PRIYA0001::[0-9a-f]{12}"'),
             case(LANDED, tool="slack_send", **said("status?")) >> Block(pattern=rf'"waits": "slack:{FOLLOWERS}::[0-9a-f]{{12}}"'),
             case(env=DISABLED) >> Allow(),

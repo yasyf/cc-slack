@@ -16,10 +16,14 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from captain_hook import Action, Event, app
+from captain_hook.context import VERDICT_TIMEOUT_SECONDS
 from captain_hook.loader import discover_pack
 from captain_hook.packs.manager import pack_module_name
 from captain_hook.session import SessionStore
 from captain_hook.testing.helpers import mock_event, mock_tool_event
+from captain_hook.tickets import Evidence, store
+from captain_hook.tickets.decide import JEV_UNSETTLED
+from spawnllm import DecideError, Decision, LabelAnswer, Refused
 
 HOOKS = Path(__file__).resolve().parents[1]
 PLUGIN_ROOT = Path(__file__).resolve().parents[3]
@@ -37,6 +41,7 @@ class PackTest(unittest.TestCase):
         cls.common = sys.modules[f"{cls.package}.common"]
         cls.agent_plane = sys.modules[f"{cls.package}.agent_plane"]
         cls.session = sys.modules[f"{cls.package}.session"]
+        cls.permission = sys.modules[f"{cls.package}.permission"]
         cls.read_guard = sys.modules[f"{cls.package}.read_before_reply"]
         cls.original_bin = cls.common.BIN
 
@@ -451,6 +456,68 @@ class PackTest(unittest.TestCase):
             perms = writes.permissions()
             self.assertTrue(perms.enabled)
             self.assertEqual(perms.proof_channels, ("outage*",))
+
+    def test_jev_verdict_maps_decision_answers(self) -> None:
+        cases = (
+            ("allow", LabelAnswer("words:a1", {"words:a1": 0.97, "none": 0.03}, 0.9), True, ["words:a1"]),
+            ("split-allow", LabelAnswer("ccn:a1", {"ccn:a1": 0.72, "ccn:a2": 0.21, "none": 0.07}, 0.65), True, ["ccn:a1"]),
+            ("none", LabelAnswer("none", {"none": 0.95, "words:a1": 0.05}, 0.9), False, []),
+            ("diffuse-top-choice", LabelAnswer("words:a1", {"words:a1": 0.55, "words:a2": 0.35, "none": 0.10}, 0.2), False, []),
+            ("unsure-none-mass", LabelAnswer("words:a1", {"words:a1": 0.75, "none": 0.25}, 0.5), False, []),
+            ("refused", Refused(), False, []),
+        )
+        for label, answer, allow, relied_on in cases:
+            with self.subTest(label):
+                verdict = self.permission.jev_verdict(Decision({"permits": answer}, "jev-1.14.0", 100, 90.0))
+                self.assertEqual(verdict.allow, allow)
+                self.assertEqual(verdict.relied_on, relied_on)
+                if not allow:
+                    self.assertEqual(verdict.explained, JEV_UNSETTLED)
+
+    def test_judge_context_builds_named_fields_and_permits_question(self) -> None:
+        evt = mock_tool_event(TOOLS + "slack_send", tool_input={"channel_id": "C0CQ9RV3JKV", "text": "Update ready.", "no_watch": True})
+        write = sys.modules[f"{self.package}.writes"].pending(evt)[0]
+        conv = self.permission.Conversation("C0CQ9RV3JKV", "")
+        ctx = self.permission.context_of(evt, write, conv)
+        ctx.facts[self.permission.ChannelRead] = self.permission.ChannelRead({"id": "C0CQ9RV3JKV", "name": "sandsql-v2-planning"})
+        said_at = datetime(2026, 12, 9, 17, 15, tzinfo=UTC)
+        items = [
+            Evidence(id="words:a1", source="prompt", quote="post the update", said_at=said_at),
+            Evidence(id="ccn:b2", source="ccn", quote="always allow tests", detail="Allow test posts?"),
+        ]
+        state = self.permission.judge_context(ctx, items)
+        self.assertEqual(set(state), {"rules", "write", "evidence"})
+        self.assertEqual(
+            state["write"],
+            {"destination": "#sandsql-v2-planning (C0CQ9RV3JKV)", "verb": "post", "channel": "C0CQ9RV3JKV", "text": "Update ready."},
+        )
+        self.assertEqual(
+            state["evidence"],
+            {
+                "words:a1": {"source": "prompt", "said_at": store.stamp(said_at), "words": "post the update"},
+                "ccn:b2": {"source": "ccn", "context": "Allow test posts?", "words": "always allow tests"},
+            },
+        )
+        question = self.permission.permits_question(items)
+        self.assertEqual(list(question.options), ["none", "words:a1", "ccn:b2"])
+
+    def test_decide_calls_jev_and_fails_open_on_timeout_or_error(self) -> None:
+        item = Evidence(id="words:a1", source="prompt", quote="post the update")
+        evt = mock_tool_event(TOOLS + "slack_send", tool_input={"channel_id": "C0CQ9RV3JKV", "text": "Update ready."})
+        write = sys.modules[f"{self.package}.writes"].pending(evt)[0]
+        conv = self.permission.Conversation("C0CQ9RV3JKV", "")
+        ctx = self.permission.context_of(evt, write, conv)
+        ctx.facts[self.permission.ChannelRead] = self.permission.ChannelRead({"id": "C0CQ9RV3JKV", "name": "sandsql-v2-planning"})
+        rule = self.permission.Judged(over=())
+        for exc in (TimeoutError("no jev decision within 5s"), DecideError(503, "unavailable")):
+            with self.subTest(type(exc).__name__):
+                with mock.patch.object(evt.ctx, "decide", side_effect=exc) as mocked, mock.patch.object(self.permission, "record_decide_failure"):
+                    with self.assertRaises(type(exc)):
+                        rule.verdict(ctx, [item])
+                    _, kwargs = mocked.call_args
+                    self.assertEqual(kwargs["provider"], self.permission.JEV_MODEL)
+                    self.assertEqual(kwargs["timeout"], VERDICT_TIMEOUT_SECONDS)
+                self.assertIsInstance(exc, self.permission.CHECK_FAILURES)
 
 
 if __name__ == "__main__":
