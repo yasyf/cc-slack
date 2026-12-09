@@ -7,7 +7,7 @@ from fnmatch import fnmatchcase
 from captain_hook import CONFIRMED, UNCONFIRMED, Allow, Block, Confirm, Event, HookResult, Input, PreToolUseEvent, on
 
 from .drives import DriveHome
-from .permission import CC_SLACK, Conversation, Message, read_thread
+from .permission import CC_SLACK, FIXTURES, Conversation, Message, read_thread
 from .plain_words import DISABLED, ENABLED, P, THREAD, WritesSlack, block_text
 from .writes import Write, capture, pending, permissions
 
@@ -139,6 +139,8 @@ def comms_never_asks_for_evidence(evt: PreToolUseEvent) -> HookResult | None:
         reply("A fix for the upload errors is building; we will confirm once it is live.", decide=CONFIRMED): Allow(),
         reply("usr_8f2k1 is fixed now (#500310).", root=(1, "cc-slack can't reach the daemon"), decide=CONFIRMED): Allow(),
         send("The upload errors are fixed."): Block(),
+        Input(env=ENABLED, command=f"cc-slack send --channel {OUTAGE} --text-file fixed_status.txt", cwd=str(FIXTURES), commands=CHANNELS, decide=CONFIRMED): Block(),
+        Input(env=ENABLED, command=f"cc-slack send --channel {OUTAGE} --text-file page_reply.txt", cwd=str(FIXTURES), commands=CHANNELS, decide=CONFIRMED): Allow(),
         send("usr_8f2k1 uploads are fixed: https://acme.sentry.io/issues/42/"): Allow(),
         reply("Dana, this is fixed now.", OUTAGE, decide=CONFIRMED): Block(),
         send("The upload errors are fixed.", OUTAGE): Block(),

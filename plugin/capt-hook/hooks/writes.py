@@ -161,6 +161,7 @@ class Write:
     daemon: bool
     readable: bool = True
     stream: bool = False
+    cwd: Path | None = None
 
     @property
     def link(self) -> tuple[str, str, str]:
@@ -188,7 +189,7 @@ class Write:
         if self.stream:
             return stream_words(self.fields)
         if self.verb != "topic" and (path := self.fields.get("text_file")):
-            return Path(str(path)).expanduser().read_text()
+            return ((self.cwd or Path()) / Path(str(path)).expanduser()).read_text()
         return str(self.fields.get("topic" if self.verb == "topic" else "text") or "")
 
     @property
@@ -224,7 +225,7 @@ def bound_calls(evt: ToolHookEvent, schema: CommandSchema, verbs: dict[str, str]
             fields = {FIELDS.get(name, name): value for name, value in values.items()}
             if verb in MESSAGE_VERBS and (users := fields.pop("users", None)):
                 fields.setdefault("channel_id", users[-1])
-            found.append((call, Write(verb, fields, daemon=daemon, readable=bound.complete)))
+            found.append((call, Write(verb, fields, daemon=daemon, readable=bound.complete, cwd=call.cwd or evt.cwd)))
     return found
 
 
