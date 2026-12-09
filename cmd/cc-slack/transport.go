@@ -108,18 +108,11 @@ func hearRowKey(owner int, channelID string) string {
 }
 
 func hearKeyOwner(key string) int {
-	rest, ok := strings.CutPrefix(key, hearKey)
+	raw, _, ok := strings.Cut(strings.TrimPrefix(key, hearKey), ":")
 	if !ok {
 		return 0
 	}
-	raw, _, ok := strings.Cut(rest, ":")
-	if !ok {
-		return 0
-	}
-	pid, err := strconv.Atoi(raw)
-	if err != nil || pid <= 0 {
-		return 0
-	}
+	pid, _ := strconv.Atoi(raw)
 	return pid
 }
 
@@ -143,17 +136,14 @@ func loadHearRows(ctx context.Context, q rowQuerier) ([]hearRow, error) {
 	if err != nil {
 		return nil, fmt.Errorf("transport: read the channels it hears: %w", err)
 	}
+	defer func() { _ = rows.Close() }()
 	var out []hearRow
 	for rows.Next() {
 		var r hearRow
 		if err := rows.Scan(&r.key, &r.channelID); err != nil {
-			_ = rows.Close()
 			return nil, err
 		}
 		out = append(out, r)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
 	}
 	return out, rows.Err()
 }
