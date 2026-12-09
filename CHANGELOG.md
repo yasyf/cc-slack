@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `cc-slack card-delete --waits <id> --card <permalink>` deletes a card cc-slack posted in your DM, with every page it was split into (each posted under `<id>:<n>`, such as a triage card's "2 of 3" and "3 of 3"), and forgets them. cc-present runs it when a card leaves the board, so the DM no longer keeps cards the board dropped. Like `card-answer`, it acts only on cards cc-slack posted and still tracks, so it needs no permission-hook ticket; a page already deleted by hand counts as deleted.
+- `cc-slack card-delete --waits <id> --card <permalink>` deletes a card cc-slack posted in your DM, with every page it was split into, and forgets them. A page belongs to the card when it was posted as a group card with `parent` set to the card's id, as cc-present posts a triage card's "2 of 3" and "3 of 3"; a card whose own id only looks like a page's, such as `triage:4`, is never taken with `triage`. A card none of whose pages names a parent, posted before cc-present sent one, still takes the pages posted under `<id>:<n>` that name no parent. cc-present runs it when a card leaves the board, so the DM no longer keeps cards the board dropped. Like `card-answer`, it acts only on cards cc-slack posted and still tracks, so it needs no permission-hook ticket; a page already deleted by hand counts as deleted.
 
 ### Fixed
 

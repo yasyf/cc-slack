@@ -286,30 +286,70 @@ func TestAPRCardRowNeedsAPR(t *testing.T) {
 	}
 }
 
-func TestCardDeleteTakesEveryPageTheCardWasSplitIntoAndNoOtherCard(t *testing.T) {
-	l := startDaemon(t)
-	loggedIn(t, l)
-	page := func(group string) postedCard {
-		card := groupCard(prRow(41))
-		card.Group = group
-		return postWaiting(t, l, card)
-	}
-	first, second, third, other := page("triage"), page("triage:2"), page("triage:3"), page("triage-b")
+func cardDeleted(t *testing.T, l *liveDaemon, waits string, first postedCard, want ...postedCard) {
+	t.Helper()
 	var res struct {
 		Deleted int `json:"deleted"`
 	}
-	if err := json.Unmarshal(l.do(opCardDelete, map[string]any{"waits": "triage", "url": first.url()}).Body, &res); err != nil || res.Deleted != 3 {
-		t.Fatalf("card-delete = %+v, %v; want its three pages deleted", res, err)
+	if err := json.Unmarshal(l.do(opCardDelete, map[string]any{"waits": waits, "url": first.url()}).Body, &res); err != nil || res.Deleted != len(want) {
+		t.Fatalf("card-delete = %+v, %v; want its %d pages deleted", res, err, len(want))
 	}
-	deletes := l.slack.deleted()
-	gone := make([]string, 0, len(deletes))
-	for _, d := range deletes {
+	gone := make([]string, 0, len(want))
+	for _, d := range l.slack.deleted() {
 		gone = append(gone, d.ts)
 	}
-	if want := []string{first.ts, second.ts, third.ts}; !slices.Equal(slices.Sorted(slices.Values(gone)), slices.Sorted(slices.Values(want))) {
-		t.Fatalf("deleted %q, want the card's pages %q and never %s", gone, want, other.ts)
+	wanted := make([]string, 0, len(want))
+	for _, w := range want {
+		wanted = append(wanted, w.ts)
 	}
-	if _, err := invoke(l.ctx, l.deps, testSession, "/any/cwd", opCardDelete, mustJSON(map[string]any{"waits": "triage", "url": first.url()})); err == nil {
+	if !slices.Equal(slices.Sorted(slices.Values(gone)), slices.Sorted(slices.Values(wanted))) {
+		t.Fatalf("deleted %q, want only the card's pages %q", gone, wanted)
+	}
+	if _, err := invoke(l.ctx, l.deps, testSession, "/any/cwd", opCardDelete, mustJSON(map[string]any{"waits": waits, "url": first.url()})); err == nil {
 		t.Fatal("a deleted card was found again: cc-slack kept it after deleting it")
+	}
+}
+
+func TestCardDeleteTakesThePagesRecordedForTheCardAndNoCardWhoseIDLooksLikeOne(t *testing.T) {
+	l := startDaemon(t)
+	loggedIn(t, l)
+	page := func(group, parent string) postedCard {
+		card := groupCard(prRow(41))
+		card.Group, card.Parent = group, parent
+		return postWaiting(t, l, card)
+	}
+	first, second, third := page("triage", "triage"), page("triage:2", "triage"), page("triage:3", "triage")
+	page("triage:4", "triage:4")
+	page("triage:4:2", "triage:4")
+	page("triage-b", "triage-b")
+	cardDeleted(t, l, "triage", first, first, second, third)
+}
+
+func TestCardDeleteTakesPagesPostedWithNoParentByTheirIDOnlyWhenNoneWasRecorded(t *testing.T) {
+	l := startDaemon(t)
+	loggedIn(t, l)
+	page := func(group, parent string) postedCard {
+		card := groupCard(prRow(41))
+		card.Group, card.Parent = group, parent
+		return postWaiting(t, l, card)
+	}
+	first, second, third := page("triage", ""), page("triage:2", ""), page("triage:3", "")
+	page("triage:4", "triage:4")
+	page("triage-b", "")
+	cardDeleted(t, l, "triage", first, first, second, third)
+}
+
+func TestAParentRidesOnlyAGroupCard(t *testing.T) {
+	card := statusCard{Status: "done", Title: "Login", Parent: "triage"}
+	if err := card.check(time.Now(), false, ""); err == nil {
+		t.Fatal("a parent on a card with no group was accepted")
+	}
+	card.Group = "triage:2"
+	if err := card.check(time.Now(), false, ""); err != nil {
+		t.Fatalf("a group page naming its card: %v", err)
+	}
+	card.Parent = "triage/2"
+	if err := card.check(time.Now(), false, ""); err == nil {
+		t.Fatal("a parent id with a slash was accepted")
 	}
 }

@@ -1323,7 +1323,7 @@ func cardDeleteCmd(d cmd.Deps) *cobra.Command {
 		},
 	}
 	f.bind(c)
-	c.Flags().StringVar(&waits, "waits", "", "the id the card was posted under; each page split off it, posted under <waits>:<n>, goes too")
+	c.Flags().StringVar(&waits, "waits", "", "the id the card was posted under; each page posted with it as its parent goes too")
 	c.Flags().StringVar(&card, "card", "", "the card's Slack permalink, its first page's for a split card")
 	return c
 }

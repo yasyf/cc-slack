@@ -1012,15 +1012,29 @@ func (l *liveCards) deleteCard(ctx context.Context, api slackAPI, channel, ts, w
 		return 0, fmt.Errorf("no card cc-slack keeps at %s in your DM", ts)
 	}
 	pages := map[string][]string{threadKey(t.Channel, t.Thread): {first.TS}}
+	recorded, unrecorded := map[string][]string{}, map[string][]string{}
+	known := first.Card.Parent == waits
 	for key, other := range l.threads {
 		for group, m := range other.Groups {
 			page, paged := strings.CutPrefix(group, waits+":")
-			if _, err := strconv.Atoi(page); other.Channel == channel && paged && err == nil {
-				pages[key] = append(pages[key], m.TS)
+			_, numbered := strconv.Atoi(page)
+			switch {
+			case other.Channel != channel || m.TS == first.TS:
+			case m.Card.Parent == waits:
+				known = true
+				recorded[key] = append(recorded[key], m.TS)
+			case m.Card.Parent == "" && paged && numbered == nil:
+				unrecorded[key] = append(unrecorded[key], m.TS)
 			}
 		}
 	}
 	l.mu.Unlock()
+	if !known {
+		recorded = unrecorded
+	}
+	for key, posts := range recorded {
+		pages[key] = append(pages[key], posts...)
+	}
 	deleted := 0
 	for key, posts := range pages {
 		n, err := l.deletePosts(ctx, api, channel, key, posts)
