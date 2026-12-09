@@ -14,7 +14,6 @@ on:
         default: false
 permissions:
   contents: write
-  actions: write
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
@@ -25,9 +24,3 @@ jobs:
       dry-run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
       strict: ${{ github.event_name == 'workflow_dispatch' && inputs.strict || false }}
       guard-plugins: "cc-slack"
-  release:
-    needs: autobump
-    uses: yasyf/cc-skills/.github/workflows/plugin-release-tag.yml@plugin-v1
-    with:
-      release-workflow: release.yml
-      dry-run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
