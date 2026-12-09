@@ -187,9 +187,6 @@ func socketFrames(h *shortcutHandler, p *poller, r *replayCursor) func(ctx conte
 				return err
 			}
 			r.nudged(tap.Seq)
-			if tap.User == id.UserID {
-				p.taps.run(context.WithoutCancel(ctx), tap.Channel+"/"+tap.MessageTS, func(ctx context.Context) { p.markTapped(ctx, id, tap) })
-			}
 			return nil
 		case cardActionEventType:
 			var action cardActionPush

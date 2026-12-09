@@ -148,13 +148,13 @@ func TestTransportHandsEveryTapEditDeleteAndReactionOfTheOperatorsToTheSubscribe
 	}
 }
 
-func TestATransportTapChecksItsCardAtOnceAndItsUndoTakesTheCheckAway(t *testing.T) {
+func TestATransportTapIsKeptButPutsNoReactionOnItsCardAndNorDoesItsUndo(t *testing.T) {
 	t.Parallel()
 	f := transportFixture(t, true)
 	pushFixture(t, f, "tap.json")
 	f.app.poller.taps.busy.Wait()
-	if got := f.slack.reactedTo("1800000000.000300"); !slices.Equal(got, []string{cardAnsweredReaction}) {
-		t.Fatalf("reactions on the tapped card = %q, want the answered one", got)
+	if got := f.slack.reactedTo("1800000000.000300"); len(got) != 0 {
+		t.Fatalf("reactions on the tapped card = %q, want none: the subscriber reacts with the react op", got)
 	}
 	undo := `{"event_type":"cc_slack_tap","event_payload":{"user":"` + testUser + `","channel":"C0123ABCDE","message_ts":"1800000000.000300","thread_ts":"1800000000.000100","action_id":"lane:dec-7:undo","value":"Undo","action_ts":"1800000003.000000","seq":"001800000003000-b1c2d4"}}`
 	if err := f.app.socket.onFrame(f.ctx, f.id, []byte(undo)); err != nil {
@@ -164,14 +164,8 @@ func TestATransportTapChecksItsCardAtOnceAndItsUndoTakesTheCheckAway(t *testing.
 	if got := f.slack.reactedTo("1800000000.000300"); len(got) != 0 {
 		t.Fatalf("reactions after the undo = %q, want none", got)
 	}
-	teammate := strings.Replace(undo, testUser, "UOTHER", 1)
-	teammate = strings.Replace(teammate, "lane:dec-7:undo", "lane:answer:dec-7:1", 1)
-	if err := f.app.socket.onFrame(f.ctx, f.id, []byte(teammate)); err != nil {
-		t.Fatal(err)
-	}
-	f.app.poller.taps.busy.Wait()
-	if got := f.slack.reactedTo("1800000000.000300"); len(got) != 0 {
-		t.Fatalf("reactions after a teammate's tap = %q, want none", got)
+	if _, bodies, err := f.app.transport.unacked(f.ctx, 0); err != nil || len(bodies) != 2 || !strings.Contains(bodies[0], `"kind":"tap"`) || !strings.Contains(bodies[1], "lane:dec-7:undo") {
+		t.Fatalf("kept %v (%v), want the tap and its undo handed to the subscriber", bodies, err)
 	}
 }
 
@@ -205,7 +199,7 @@ func TestTransportKeepsATeammatesMessageButNoneOfTheirTapsOrReactionsAndNothingW
 	}
 }
 
-func TestTransportHearsTheOperatorsRepliesAndMessagesInEveryChannelItPostedInAcrossARestart(t *testing.T) {
+func TestTransportHearsNoChannelItPostedInWithAKeyUntilHearNamesIt(t *testing.T) {
 	t.Parallel()
 	f := transportFixture(t, true)
 	path := filepath.Join(t.TempDir(), "transport.db")
@@ -237,6 +231,22 @@ func TestTransportHearsTheOperatorsRepliesAndMessagesInEveryChannelItPostedInAcr
 		pushFixture(t, f, name)
 	}
 	f.tick()
+	if got := f.app.transport.heard(f.id); len(got) != 0 {
+		t.Fatalf("after a keyed send and a restart the transport hears %v, want none: only hear names channels", got)
+	}
+	if rows, bodies, err := f.app.transport.unacked(f.ctx, 0); err != nil || len(rows) != 0 {
+		t.Fatalf("kept %v (%v), want nothing from a channel the transport only posted in", bodies, err)
+	}
+	var named transportReply
+	dialTransport(t, f, transportRequest{Op: "hear", Channels: []string{"C0LANE"}}).read(t, &named)
+	if !named.OK {
+		t.Fatalf("hear answered %+v", named)
+	}
+	reopen()
+	for _, name := range []string{"message_own_channel_reply.json", "message_channel.json", "message_own_other_channel.json"} {
+		pushFixture(t, f, name)
+	}
+	f.tick()
 
 	want := []transportEvent{
 		{ID: "message:C0LANE/1800000010.000200", Kind: "message", User: testUser, Channel: "C0LANE", TS: "1800000010.000200", ThreadTS: "1800000010.000100", Text: reply},
@@ -255,7 +265,7 @@ func TestTransportHearsTheOperatorsRepliesAndMessagesInEveryChannelItPostedInAcr
 		}
 	}
 	if rows, bodies, err := f.app.transport.unacked(f.ctx, 0); err != nil || len(rows) != len(want) {
-		t.Fatalf("kept %v (%v), want only the operator's two messages in the channel the transport posted in", bodies, err)
+		t.Fatalf("kept %v (%v), want only the operator's two messages in the channel hear named", bodies, err)
 	}
 	if owed, err := f.app.owed.list(f.ctx); err != nil || len(owed) != 0 {
 		t.Fatalf("owed replies %+v (%v), want none: the subscriber answers in its own channels", owed, err)

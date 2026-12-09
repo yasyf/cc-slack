@@ -369,7 +369,7 @@ func TestAMovedCardAsksInItsOperatorChannelAndItsDMCardLinksThere(t *testing.T) 
 	l.refused(opMoveCard, map[string]any{"url": c.url(), "channel_id": platformChannel}, "no open card")
 }
 
-func TestCanvasDrawsAChannelsOwnCanvasOnceAndRedrawsItAfter(t *testing.T) {
+func TestCanvasDrawsAnOperatorChannelsOwnCanvasOnceAndRedrawsItAfterAndRefusesAnyOtherChannel(t *testing.T) {
 	l := startDaemon(t)
 	loggedIn(t, l)
 	recordPlatformChannel(t)
@@ -386,15 +386,17 @@ func TestCanvasDrawsAChannelsOwnCanvasOnceAndRedrawsItAfter(t *testing.T) {
 	if redrawn.Created || redrawn.CanvasID != made.CanvasID || l.slack.canvasPages()[made.CanvasID].page != "# Status" {
 		t.Fatalf("redrawn %+v, want the same canvas redrawn by its id", redrawn)
 	}
-	team := drawCanvas(t, l, map[string]any{"name": "team", "text": "# Team", "channel_id": testChannel})
-	if page := l.slack.canvasPages()[team.CanvasID]; !team.Created || page.tab != testChannel || page.page != "# Team" {
-		t.Fatalf("made %+v drawing %+v, want the canvas of a channel the bot is in, as transport send posts there", team, page)
-	}
-	twin, _ := l.slack.TabCanvasContext(context.Background(), testChannel, "team", slack.DocumentContent{Markdown: "# Twin"})
-	other, _ := l.slack.TabCanvasContext(context.Background(), testChannel, "notes", slack.DocumentContent{Markdown: "# Notes"})
-	kept := drawCanvas(t, l, map[string]any{"name": "team", "text": "# Team again", "channel_id": testChannel})
+	twin, _ := l.slack.TabCanvasContext(context.Background(), platformChannel, "platform", slack.DocumentContent{Markdown: "# Twin"})
+	other, _ := l.slack.TabCanvasContext(context.Background(), platformChannel, "notes", slack.DocumentContent{Markdown: "# Notes"})
+	kept := drawCanvas(t, l, map[string]any{"name": "platform", "text": "# Platform again", "channel_id": platformChannel})
 	pages := l.slack.canvasPages()
-	if _, twinLeft := pages[twin]; kept.Created || kept.CanvasID != team.CanvasID || pages[team.CanvasID].page != "# Team again" || twinLeft || pages[other].page != "# Notes" {
+	if _, twinLeft := pages[twin]; kept.Created || kept.CanvasID != made.CanvasID || pages[made.CanvasID].page != "# Platform again" || twinLeft || pages[other].page != "# Notes" {
 		t.Fatalf("drawn %+v over %+v, want the first same-titled tab redrawn, its twin deleted, and another title's tab kept", kept, pages)
+	}
+	l.refused(opCanvas, map[string]any{"name": "team", "text": "# Team", "channel_id": testChannel}, "cc-slack transport canvas draws this app's tab in any other channel")
+	for canvasID, page := range l.slack.canvasPages() {
+		if page.tab == testChannel {
+			t.Fatalf("a refused canvas drew %s %+v in %s", canvasID, page, testChannel)
+		}
 	}
 }

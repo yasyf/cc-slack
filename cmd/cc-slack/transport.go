@@ -85,12 +85,11 @@ type transport struct {
 	now func() time.Time
 	log *log.Logger
 
-	mu    sync.Mutex
-	wake  chan struct{}
-	drop  context.CancelFunc
+	mu   sync.Mutex
+	wake chan struct{}
+	drop context.CancelFunc
+	// named is the set of channels the subscriber hears: the last hear's channels, and nothing else.
 	named map[string]bool
-	// spoke hears each channel a keyed post went to, until subscribers name their channels with hear.
-	spoke map[string]bool
 }
 
 func transportPath() string { return filepath.Join(appPaths().StateDir(), "transport.db") }
@@ -105,30 +104,23 @@ func openTransport(ctx context.Context, path string) (*transport, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open transport %s: %w", path, err)
 	}
-	rows, err := st.DB().QueryContext(ctx, `SELECT DISTINCT key GLOB 'hear:*', channel_id FROM transport_keys`)
+	rows, err := st.DB().QueryContext(ctx, `SELECT channel_id FROM transport_keys WHERE key GLOB 'hear:*'`)
 	if err != nil {
 		return nil, fmt.Errorf("transport: read the channels it hears: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	named, spoke := map[string]bool{}, map[string]bool{}
+	named := map[string]bool{}
 	for rows.Next() {
-		var (
-			isNamed   bool
-			channelID string
-		)
-		if err := rows.Scan(&isNamed, &channelID); err != nil {
+		var channelID string
+		if err := rows.Scan(&channelID); err != nil {
 			return nil, err
 		}
-		set := spoke
-		if isNamed {
-			set = named
-		}
-		set[channelID] = true
+		named[channelID] = true
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return &transport{st: st, now: time.Now, log: log.New(os.Stderr, "["+binaryName+" transport] ", log.LstdFlags), named: named, spoke: spoke}, nil
+	return &transport{st: st, now: time.Now, log: log.New(os.Stderr, "["+binaryName+" transport] ", log.LstdFlags), named: named}, nil
 }
 
 func (t *transport) Close() error { return t.st.Close() }
@@ -139,7 +131,7 @@ func (t *transport) hears(id identity, channelID string) bool {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.named[channelID] || t.spoke[channelID]
+	return t.named[channelID]
 }
 
 func (t *transport) heard(id identity) []string {
@@ -148,9 +140,7 @@ func (t *transport) heard(id identity) []string {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	heard := maps.Clone(t.spoke)
-	maps.Copy(heard, t.named)
-	return slices.Sorted(maps.Keys(heard))
+	return slices.Sorted(maps.Keys(t.named))
 }
 
 func (t *transport) name(ctx context.Context, channels []string) error {
@@ -669,9 +659,6 @@ func (a *app) transportPost(ctx context.Context, api slackAPI, id identity, chan
 		if _, err := db.ExecContext(ctx, `INSERT OR IGNORE INTO transport_keys(key, channel_id, ts, thread_ts) VALUES (?, ?, ?, ?)`, req.Key, ch, ts, target.ThreadTS); err != nil {
 			return target, fmt.Errorf("posted %s but did not keep its key, so a resend with %q posts again: %w", target.Permalink, req.Key, err)
 		}
-		a.transport.mu.Lock()
-		a.transport.spoke[ch] = true
-		a.transport.mu.Unlock()
 	}
 	return target, nil
 }
