@@ -650,3 +650,22 @@ func TestTransportCanvasDrawsTheAppsOwnTabInAChannelOnceAndRedrawsItAfter(t *tes
 		t.Fatalf("parse canvas flags: %v", err)
 	}
 }
+
+func TestTransportStatusShowsItsOneLineAndNothingElseForSlackToRotateAndClearsWithNone(t *testing.T) {
+	t.Parallel()
+	f := transportFixture(t, true)
+	var shown, cleared transportReply
+	dialTransport(t, f, transportRequest{Op: "status", Channel: "C0LANE", ThreadTS: "1.1", Status: "Reading the hold design, then the spike"}).read(t, &shown)
+	dialTransport(t, f, transportRequest{Op: "status", Channel: "C0LANE", ThreadTS: "1.1"}).read(t, &cleared)
+	if !shown.OK || !cleared.OK {
+		t.Fatalf("status replies %+v, %+v", shown, cleared)
+	}
+	f.slack.mu.Lock()
+	defer f.slack.mu.Unlock()
+	if got := f.slack.statuses[0].LoadingMessages; !slices.Equal(got, []string{"Reading the hold design‚ then the spike"}) {
+		t.Fatalf("loading messages = %q, want the line alone, so Slack shows it instead of its own rotating defaults", got)
+	}
+	if got := f.slack.statuses[1]; got.Status != "" || len(got.LoadingMessages) != 0 {
+		t.Fatalf("cleared line = %+v, want no status and no loading messages", got)
+	}
+}

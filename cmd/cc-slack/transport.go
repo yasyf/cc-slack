@@ -670,7 +670,11 @@ func transportStatus(ctx context.Context, api slackAPI, id identity, channelID s
 	if req.DryRun {
 		return nil
 	}
-	if failed := setWorkingLine(ctx, api, id, channelID, req.ThreadTS, req.Status, nil); failed != "" {
+	var line []string
+	if req.Status != "" {
+		line = []string{req.Status}
+	}
+	if failed := setWorkingLine(ctx, api, id, channelID, req.ThreadTS, req.Status, line); failed != "" {
 		return errors.New("Slack drew no loader: " + failed)
 	}
 	return nil
