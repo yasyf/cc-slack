@@ -411,31 +411,53 @@ func (c *apiClient) rawMessages(ctx context.Context, method string, query url.Va
 }
 
 func slackMessages(ctx context.Context, hc doer, token, method string, query url.Values) ([]json.RawMessage, string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, method+"?"+query.Encode(), http.NoBody)
-	if err != nil {
+	var answer struct {
+		Messages         []json.RawMessage      `json:"messages"`
+		ResponseMetadata slack.ResponseMetadata `json:"response_metadata"`
+	}
+	if err := slackCall(ctx, hc, token, http.MethodGet, method, query, &answer); err != nil {
 		return nil, "", err
+	}
+	return answer.Messages, answer.ResponseMetadata.Cursor, nil
+}
+
+func slackCall(ctx context.Context, hc doer, token, httpMethod, method string, params url.Values, answer any) error {
+	target, body := method+"?"+params.Encode(), io.Reader(http.NoBody)
+	if httpMethod == http.MethodPost {
+		target, body = method, strings.NewReader(params.Encode())
+	}
+	req, err := http.NewRequestWithContext(ctx, httpMethod, target, body)
+	if err != nil {
+		return err
+	}
+	if httpMethod == http.MethodPost {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := hc.Do(req) //nolint:gosec // G704: the request goes to the Slack API endpoint
 	if err != nil {
-		return nil, "", err
+		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusTooManyRequests {
 		retry, _ := strconv.Atoi(resp.Header.Get("Retry-After"))
-		return nil, "", &slack.RateLimitedError{RetryAfter: time.Duration(retry) * time.Second}
+		return &slack.RateLimitedError{RetryAfter: time.Duration(retry) * time.Second}
 	}
-	var answer struct {
-		slack.SlackResponse
-		Messages []json.RawMessage `json:"messages"`
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&answer); err != nil {
-		return nil, "", fmt.Errorf("%s: %s: %w", path.Base(method), resp.Status, err)
+	var status slack.SlackResponse
+	if err := json.Unmarshal(raw, &status); err != nil {
+		return fmt.Errorf("%s: %s: %w", path.Base(method), resp.Status, err)
 	}
-	if !answer.Ok {
-		return nil, "", slack.SlackErrorResponse{Err: answer.Error, Errors: answer.Errors, ResponseMetadata: answer.ResponseMetadata}
+	if !status.Ok {
+		return slack.SlackErrorResponse{Err: status.Error, Errors: status.Errors, ResponseMetadata: status.ResponseMetadata}
 	}
-	return answer.Messages, answer.ResponseMetadata.Cursor, nil
+	if err := json.Unmarshal(raw, answer); err != nil {
+		return fmt.Errorf("%s: %s: %w", path.Base(method), resp.Status, err)
+	}
+	return nil
 }
 
 const (

@@ -103,7 +103,7 @@ func subscribed(t *testing.T, f *fixture) *transportClient {
 	return c
 }
 
-func TestTransportHandsEveryTapEditDeleteAndReactionOfHisToTheSubscriberUntilAcked(t *testing.T) {
+func TestTransportHandsEveryTapEditDeleteAndReactionOfTheOperatorsToTheSubscriberUntilAcked(t *testing.T) {
 	t.Parallel()
 	f := transportFixture(t, true)
 	for _, name := range []string{"tap.json", "tap_wrote.json", "message_changed_own.json", "message_deleted_own.json", "reaction.json"} {
@@ -205,7 +205,7 @@ func TestTransportKeepsATeammatesMessageButNoneOfTheirTapsOrReactionsAndNothingW
 	}
 }
 
-func TestTransportHearsHisRepliesAndMessagesInEveryChannelItPostedInAcrossARestart(t *testing.T) {
+func TestTransportHearsTheOperatorsRepliesAndMessagesInEveryChannelItPostedInAcrossARestart(t *testing.T) {
 	t.Parallel()
 	f := transportFixture(t, true)
 	path := filepath.Join(t.TempDir(), "transport.db")
@@ -228,7 +228,7 @@ func TestTransportHearsHisRepliesAndMessagesInEveryChannelItPostedInAcrossAResta
 	}
 	reopen()
 
-	reply := "Other products not using something doesn't disqualify it. Are we looking at newer consensus protocols than raft?"
+	reply := "Is there newer prior art?"
 	f.slack.add("C0LANE", slack.Message{Msg: slack.Msg{BotID: "B0BOT", Timestamp: "1800000010.000100", Text: "Prior art is read"}})
 	f.slack.add("C0LANE", slack.Message{Msg: slack.Msg{User: testUser, Timestamp: "1800000010.000200", ThreadTimestamp: "1800000010.000100", Text: reply}})
 	f.slack.add("C0LANE", slack.Message{Msg: slack.Msg{User: testUser, Timestamp: "1800000011.000100", Text: "what about consensus?"}})
@@ -255,7 +255,7 @@ func TestTransportHearsHisRepliesAndMessagesInEveryChannelItPostedInAcrossAResta
 		}
 	}
 	if rows, bodies, err := f.app.transport.unacked(f.ctx, 0); err != nil || len(rows) != len(want) {
-		t.Fatalf("kept %v (%v), want only his two messages in the channel the transport posted in", bodies, err)
+		t.Fatalf("kept %v (%v), want only the operator's two messages in the channel the transport posted in", bodies, err)
 	}
 	if owed, err := f.app.owed.list(f.ctx); err != nil || len(owed) != 0 {
 		t.Fatalf("owed replies %+v (%v), want none: the subscriber answers in its own channels", owed, err)
