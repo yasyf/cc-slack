@@ -1,8 +1,19 @@
 name: Release cache
 
+# A release restores the newest warmed cache by prefix, so the cache needs
+# rewarming only when the module graph or the build config changes, plus weekly
+# so it never ages out. A release after an ordinary source change rebuilds only
+# this repo's packages on top of it.
 on:
   push:
     branches: [main]
+    paths:
+      - go.mod
+      - go.sum
+      - .goreleaser.yaml
+      - .github/workflows/release-cache.yml
+  schedule:
+    - cron: "41 8 * * 1"
   workflow_dispatch:
 
 concurrency:

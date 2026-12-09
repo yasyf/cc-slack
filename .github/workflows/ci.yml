@@ -1,9 +1,12 @@
 name: CI
 
-# Every PR runs the full suite on Linux. A push to main reruns it only when no
-# PR at the same tree passed CI first (a direct push), so each merge is graded
-# once. macOS runs weekly and on dispatch; the darwin-only files are vetted and
-# built from Linux on every run.
+# Every PR runs one Linux job: vet, the race suite, the darwin vet and build,
+# golangci-lint, govulncheck and the plugin checks. One job pays one checkout,
+# one setup-go and one minute of rounding instead of four. A push to main reruns
+# it only when no PR at the same tree passed CI first (a direct push), so each
+# merge is graded once. The weekly run skips it, since main was graded on its
+# PR, and runs only macOS and govulncheck, which can turn red with no code
+# change. Run workflow runs everything.
 on:
   push:
     branches: [main]
@@ -73,9 +76,9 @@ jobs:
 
   test:
     needs: gate
-    if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
+    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.gate.outputs.run != 'false' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
@@ -96,6 +99,36 @@ jobs:
         run: |
           go vet ./...
           go build ./...
+      # The checks below don't depend on the suite, so a red test still reports
+      # them in the same run.
+      - name: golangci-lint
+        if: ${{ !cancelled() }}
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: latest
+      - name: govulncheck
+        if: ${{ !cancelled() }}
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./...
+      - uses: astral-sh/setup-uv@v7
+        if: ${{ !cancelled() }}
+      - name: Plugin manifests parse and the descriptor template renders
+        if: ${{ !cancelled() }}
+        run: |
+          jq -e .name plugin/.claude-plugin/plugin.json .claude-plugin/marketplace.json
+          jq -e '.hooks.SessionStart | length == 2' plugin/hooks/hooks.json
+          test -L plugin/bin/cc-slack
+          tail -n +2 plugin/descriptor/cc-slack.binrun.tmpl | sed -E 's/__SIZE_[A-Z0-9_]+__/1/g' | jq -e '.platforms | length == 4'
+      - name: check-post
+        if: ${{ !cancelled() }}
+        run: python3 -m unittest discover -s plugin/skills/slack/scripts -p 'check_post_test.py'
+      - name: capt-hook pack
+        if: ${{ !cancelled() }}
+        run: uv run --python 3.13 --script plugin/capt-hook/hooks/tests/test_pack.py
+      - name: capt-hook pack inline tests
+        if: ${{ !cancelled() }}
+        run: uvx capt-hook pack test plugin
 
   test-macos:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -116,33 +149,14 @@ jobs:
       - name: Build
         run: go build ./...
 
-  lint:
-    needs: gate
-    if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.commit || github.sha }}
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: go.mod
-          cache: true
-      - name: golangci-lint
-        uses: golangci/golangci-lint-action@v9
-        with:
-          version: latest
-
+  # A new advisory can turn main red with no code change, so govulncheck also
+  # runs weekly on its own.
   vuln:
-    needs: gate
-    if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
+    if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.commit || github.sha }}
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -151,26 +165,3 @@ jobs:
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@latest
           govulncheck ./...
-
-  plugin:
-    needs: gate
-    if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.commit || github.sha }}
-      - uses: astral-sh/setup-uv@v7
-      - name: Plugin manifests parse and the descriptor template renders
-        run: |
-          jq -e .name plugin/.claude-plugin/plugin.json .claude-plugin/marketplace.json
-          jq -e '.hooks.SessionStart | length == 2' plugin/hooks/hooks.json
-          test -L plugin/bin/cc-slack
-          tail -n +2 plugin/descriptor/cc-slack.binrun.tmpl | sed -E 's/__SIZE_[A-Z0-9_]+__/1/g' | jq -e '.platforms | length == 4'
-      - name: check-post
-        run: python3 -m unittest discover -s plugin/skills/slack/scripts -p 'check_post_test.py'
-      - name: capt-hook pack
-        run: uv run --python 3.13 --script plugin/capt-hook/hooks/tests/test_pack.py
-      - name: capt-hook pack inline tests
-        run: uvx capt-hook pack test plugin
