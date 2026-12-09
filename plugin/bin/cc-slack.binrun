@@ -3,46 +3,46 @@
   "schema": 1,
   "name": "cc-slack",
   "kind": "release-binary",
-  "version": {"static": "0.23.0"},
+  "version": {"static": "0.23.1"},
   "platforms": {
     "macos-aarch64": {
-      "size": 12067433,
+      "size": 12067443,
       "hash": "sha256",
-      "digest": "07fbf60e3a06d70de1edea2ff648814c428fc5b707933011ea9db35616152407",
+      "digest": "48612502f58786c0b9ae1472d3014853b29ab911099653a0260af59a2536d149",
       "format": "tar.gz",
       "path": "cc-slack",
       "providers": [
-        {"type": "github-release", "repo": "yasyf/cc-slack", "tag": "v0.23.0", "name": "cc-slack_0.23.0_darwin_arm64.tar.gz"}
+        {"type": "github-release", "repo": "yasyf/cc-slack", "tag": "v0.23.1", "name": "cc-slack_0.23.1_darwin_arm64.tar.gz"}
       ]
     },
     "macos-x86_64": {
-      "size": 13124520,
+      "size": 13124511,
       "hash": "sha256",
-      "digest": "b2e5d934a73f237b54d925fb482bff54c0b675c0faef05aab03f85f93c18a96e",
+      "digest": "39233f426b7af926034e9e72f4265d8c680c7031873ec1cd78a9ba1f6614d607",
       "format": "tar.gz",
       "path": "cc-slack",
       "providers": [
-        {"type": "github-release", "repo": "yasyf/cc-slack", "tag": "v0.23.0", "name": "cc-slack_0.23.0_darwin_amd64.tar.gz"}
+        {"type": "github-release", "repo": "yasyf/cc-slack", "tag": "v0.23.1", "name": "cc-slack_0.23.1_darwin_amd64.tar.gz"}
       ]
     },
     "linux-x86_64": {
-      "size": 10136682,
+      "size": 10136673,
       "hash": "sha256",
-      "digest": "a4a2fc2b3f8edffc18348fe68e8d34349ffcac4b8337c2398b2b789eb92aba83",
+      "digest": "52f1c0dadf001eceb5c2649656cfd7dace352b26b023af7639706afcd8e54d6d",
       "format": "tar.gz",
       "path": "cc-slack",
       "providers": [
-        {"type": "github-release", "repo": "yasyf/cc-slack", "tag": "v0.23.0", "name": "cc-slack_0.23.0_linux_amd64.tar.gz"}
+        {"type": "github-release", "repo": "yasyf/cc-slack", "tag": "v0.23.1", "name": "cc-slack_0.23.1_linux_amd64.tar.gz"}
       ]
     },
     "linux-aarch64": {
-      "size": 9368297,
+      "size": 9368302,
       "hash": "sha256",
-      "digest": "bd01ed208383262366202d194b86f3d462528a0d9410eff13765b1917b0de74d",
+      "digest": "fc139c217b017a18d6b4940745f25dbf63e6307157d938ed0bee84627534fc0e",
       "format": "tar.gz",
       "path": "cc-slack",
       "providers": [
-        {"type": "github-release", "repo": "yasyf/cc-slack", "tag": "v0.23.0", "name": "cc-slack_0.23.0_linux_arm64.tar.gz"}
+        {"type": "github-release", "repo": "yasyf/cc-slack", "tag": "v0.23.1", "name": "cc-slack_0.23.1_linux_arm64.tar.gz"}
       ]
     }
   }
