@@ -66,6 +66,7 @@ type poller struct {
 	replay        *replayCursor
 	shortcuts     *shortcutHandler
 	cards         *liveCards
+	rooms         *roomIndex
 	steer         *cursorSteerStore
 	taps          tapQueue
 	applyingMu    sync.Mutex
@@ -92,12 +93,44 @@ type poller struct {
 }
 
 type messageNudge struct {
-	Channel  string         `json:"channel"`
-	TS       string         `json:"ts"`
-	ThreadTS string         `json:"thread_ts"`
-	Subtype  string         `json:"subtype"`
-	Seq      string         `json:"seq"`
-	Message  *slack.Message `json:"message,omitempty"`
+	Channel   string         `json:"channel"`
+	TS        string         `json:"ts"`
+	ThreadTS  string         `json:"thread_ts"`
+	Subtype   string         `json:"subtype"`
+	EditedTS  string         `json:"edited_ts,omitempty"`
+	DeletedTS string         `json:"deleted_ts,omitempty"`
+	Seq       string         `json:"seq"`
+	Message   *slack.Message `json:"message,omitempty"`
+}
+
+func (n messageNudge) targetTS() string {
+	var fromMsg string
+	if n.Message != nil {
+		fromMsg = cmp.Or(n.Message.DeletedTimestamp, subMsgTS(n.Message.SubMessage), subMsgTS(n.Message.PreviousMessage))
+	}
+	return cmp.Or(n.DeletedTS, n.EditedTS, fromMsg, n.TS)
+}
+
+func (n messageNudge) targetThreadTS() string {
+	var fromMsg string
+	if n.Message != nil {
+		fromMsg = cmp.Or(subMsgThreadTS(n.Message.SubMessage), subMsgThreadTS(n.Message.PreviousMessage))
+	}
+	return cmp.Or(n.ThreadTS, fromMsg)
+}
+
+func subMsgTS(m *slack.Msg) string {
+	if m == nil {
+		return ""
+	}
+	return m.Timestamp
+}
+
+func subMsgThreadTS(m *slack.Msg) string {
+	if m == nil {
+		return ""
+	}
+	return m.ThreadTimestamp
 }
 
 type watch struct {
