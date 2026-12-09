@@ -254,8 +254,11 @@ func (a *app) handleCanvas(hc daemon.HandlerCtx) daemon.Reply {
 	if b.Text == "" || b.FileID == "" && b.Name == "" {
 		return fail("canvas needs text, the page's markdown, and file_id, the canvas to redraw, or name, the title of a new one")
 	}
-	id, err := loadIdentity(hc.Ctx, hc.DB)
+	id, err := operatorIdentity(hc.Ctx, hc.DB, b.ChannelID)
 	if err != nil {
+		if b.ChannelID != "" {
+			return fail(err.Error() + "; cc-slack transport canvas draws this app's tab in any other channel")
+		}
 		return fail(err.Error())
 	}
 	api := a.newAPI(id.Token)
@@ -491,7 +494,7 @@ func canvasCmd(d cmd.Deps) *cobra.Command {
 	var title, canvas, channel string
 	c := &cobra.Command{
 		Use:   "canvas",
-		Short: "Redraw a canvas from the markdown on stdin, or create one as a tab in your DM with the app, or as the channel canvas of a channel the bot is in",
+		Short: "Redraw a canvas from the markdown on stdin, or create one as a tab in your DM with the app, or as the channel canvas of one of your operator channels",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			page, err := io.ReadAll(c.InOrStdin())
@@ -504,6 +507,6 @@ func canvasCmd(d cmd.Deps) *cobra.Command {
 	f.bind(c)
 	c.Flags().StringVar(&title, "title", "", "the title a new canvas gets, and the tab it shows as")
 	c.Flags().StringVar(&canvas, "canvas", "", "the canvas to redraw; with --title, one Slack no longer has is created again, and this app's own tab of that title that Slack calls full is deleted and created again")
-	c.Flags().StringVar(&channel, "channel", "", "id of a channel the bot is in, whose own canvas this draws: created the first time, and redrawn after, its id found from the channel when --canvas is left out")
+	c.Flags().StringVar(&channel, "channel", "", "id of the operator channel whose own canvas this draws: created the first time, and redrawn after, its id found from the channel when --canvas is left out; cc-slack transport canvas draws in any other channel")
 	return c
 }

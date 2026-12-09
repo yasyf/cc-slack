@@ -1368,16 +1368,6 @@ func (p *poller) react(ctx context.Context, id identity, r cardRef, name string)
 	}
 }
 
-func (p *poller) markTapped(ctx context.Context, id identity, tap cardActionPush) {
-	if !strings.HasSuffix(tap.ActionID, ":undo") {
-		p.react(ctx, id, tap.ref(), cardAnsweredReaction)
-		return
-	}
-	if err := p.newAPI(id.Token).RemoveReactionContext(ctx, cardAnsweredReaction, slack.NewRefToMessage(tap.Channel, tap.MessageTS)); err != nil && errorCode(err) != "no_reaction" {
-		p.log.Printf("card %s/%s: undone, but the %s reaction stays: %v", tap.Channel, tap.MessageTS, cardAnsweredReaction, err)
-	}
-}
-
 func (p *poller) answerSuperseded(ctx context.Context, id identity, w waitsAnswer) {
 	card := slackLink(id.permalink(w.card.channel, w.card.ts, w.card.thread), "the card")
 	p.noteSuperseded(ctx, id, p.cards.supersedes(w.card.channel, w.card.thread, w.card.ts),
