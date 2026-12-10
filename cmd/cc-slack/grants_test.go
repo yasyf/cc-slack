@@ -611,25 +611,35 @@ func TestAnswerCacheForPlaceRanksAndBounds(t *testing.T) {
 		return json.Marshal(rows)
 	}
 
-	ranked, err := c.forPlace(t.Context(), repo, []string{"D0OWNDM0001", "U0OWNER0001"}, nil, "cache migration rollout summary", 5)
+	all, ranked, err := c.forPlace(t.Context(), repo, []string{"D0OWNDM0001", "U0OWNER0001"}, nil, "cache migration rollout summary", 5)
 	if err != nil {
 		t.Fatal(err)
+	}
+	wantAll := []string{"dm-match", "peer-match", "noise-0", "noise-1", "noise-2", "noise-3", "noise-4", "noise-5", "noise-6", "noise-7", "both-dm", "tag-peer"}
+	if ids := answerIDs(t, all); !slices.Equal(ids, wantAll) {
+		t.Fatalf("all = %v, want %v", ids, wantAll)
 	}
 	if ids := answerIDs(t, ranked); !slices.Equal(ids, []string{"dm-match", "peer-match", "tag-peer", "both-dm", "noise-7"}) {
 		t.Fatalf("ranked = %v, want [dm-match peer-match tag-peer both-dm noise-7]", ids)
 	}
 
-	emptyQuery, err := c.forPlace(t.Context(), repo, []string{"D0OWNDM0001", "U0OWNER0001"}, nil, "", 3)
+	allEmpty, emptyQuery, err := c.forPlace(t.Context(), repo, []string{"D0OWNDM0001", "U0OWNER0001"}, nil, "", 3)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if ids := answerIDs(t, allEmpty); !slices.Equal(ids, wantAll) {
+		t.Fatalf("allEmpty = %v, want %v", ids, wantAll)
 	}
 	if ids := answerIDs(t, emptyQuery); !slices.Equal(ids, []string{"noise-7", "both-dm", "tag-peer"}) {
 		t.Fatalf("emptyQuery = %v, want [noise-7 both-dm tag-peer]", ids)
 	}
 
-	unmatched, err := c.forPlace(t.Context(), repo, []string{"D0OWNDM0001", "U0OWNER0001"}, nil, "unmatched", 5)
+	allUnmatched, unmatched, err := c.forPlace(t.Context(), repo, []string{"D0OWNDM0001", "U0OWNER0001"}, nil, "unmatched", 5)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if ids := answerIDs(t, allUnmatched); !slices.Equal(ids, wantAll) {
+		t.Fatalf("allUnmatched = %v, want %v", ids, wantAll)
 	}
 	if ids := answerIDs(t, unmatched); !slices.Equal(ids, []string{"tag-peer", "both-dm", "noise-7", "noise-6", "noise-5"}) {
 		t.Fatalf("unmatched = %v, want [tag-peer both-dm noise-7 noise-6 noise-5]", ids)

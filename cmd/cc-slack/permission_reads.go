@@ -27,14 +27,15 @@ type roomsAnnouncedResult struct {
 }
 
 type permissionReadsResult struct {
-	DMPeer      *permissionPart `json:"dm_peer"`
-	Grants      *permissionPart `json:"grants"`
-	Answers     *permissionPart `json:"answers"`
-	Board       *permissionPart `json:"board,omitempty"`
-	ChannelInfo *permissionPart `json:"channel_info,omitempty"`
-	Rooms       *permissionPart `json:"rooms,omitempty"`
-	Thread      *permissionPart `json:"thread,omitempty"`
-	ThreadSeen  *permissionPart `json:"thread_seen,omitempty"`
+	DMPeer        *permissionPart `json:"dm_peer"`
+	Grants        *permissionPart `json:"grants"`
+	Answers       *permissionPart `json:"answers"`
+	RankedAnswers *permissionPart `json:"ranked_answers"`
+	Board         *permissionPart `json:"board,omitempty"`
+	ChannelInfo   *permissionPart `json:"channel_info,omitempty"`
+	Rooms         *permissionPart `json:"rooms,omitempty"`
+	Thread        *permissionPart `json:"thread,omitempty"`
+	ThreadSeen    *permissionPart `json:"thread_seen,omitempty"`
 }
 
 func partFromReply(r daemon.Reply) *permissionPart {
@@ -110,7 +111,9 @@ func (a *app) handlePermissionReads(hc daemon.HandlerCtx) daemon.Reply {
 		if limit <= 0 {
 			limit = permissionAnswersLimit
 		}
-		res.Answers = partFromReply(a.placeAnswersFor(hc.Ctx, repo, channels, names, b.Query, limit))
+		allReply, rankedReply := a.placeAnswersFor(hc.Ctx, repo, channels, names, b.Query, limit)
+		res.Answers = partFromReply(allReply)
+		res.RankedAnswers = partFromReply(rankedReply)
 	}()
 	go func() {
 		defer wg.Done()

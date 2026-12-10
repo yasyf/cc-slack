@@ -161,22 +161,26 @@ func (a *answerCache) forChannel(ctx context.Context, repo, channel string, name
 	if channel == "" {
 		return []json.RawMessage{}, nil
 	}
-	return a.forPlace(ctx, repo, []string{channel}, names, "", 0)
-}
-
-func (a *answerCache) forPlace(ctx context.Context, repo string, channels, names []string, query string, limit int) ([]json.RawMessage, error) {
-	if len(channels) == 0 && len(names) == 0 {
-		return []json.RawMessage{}, nil
-	}
 	snap, ok, err := a.snapshot(ctx, repo)
 	if err != nil || !ok {
 		return []json.RawMessage{}, err
 	}
-	return snap.forPlace(channels, names, query, limit), nil
+	return snap.rawsFor(snap.indicesForPlace([]string{channel}, names)), nil
 }
 
-func (s answerSnapshot) forPlace(channels, names []string, query string, limit int) []json.RawMessage {
-	indices := s.indicesForPlace(channels, names)
+func (a *answerCache) forPlace(ctx context.Context, repo string, channels, names []string, query string, limit int) ([]json.RawMessage, []json.RawMessage, error) {
+	if len(channels) == 0 && len(names) == 0 {
+		return []json.RawMessage{}, []json.RawMessage{}, nil
+	}
+	snap, ok, err := a.snapshot(ctx, repo)
+	if err != nil || !ok {
+		return []json.RawMessage{}, []json.RawMessage{}, err
+	}
+	indices := snap.indicesForPlace(channels, names)
+	return snap.rawsFor(indices), snap.rankForPlace(indices, query, limit), nil
+}
+
+func (s answerSnapshot) rankForPlace(indices []int, query string, limit int) []json.RawMessage {
 	if len(indices) == 0 {
 		return []json.RawMessage{}
 	}
@@ -936,12 +940,13 @@ func (a *app) answersFor(ctx context.Context, repo, tag, channelID string) daemo
 	return ok(grantsResult{Answers: answers})
 }
 
-func (a *app) placeAnswersFor(ctx context.Context, repo string, channels, names []string, query string, limit int) daemon.Reply {
-	answers, err := a.answers.forPlace(ctx, repo, channels, names, query, limit)
+func (a *app) placeAnswersFor(ctx context.Context, repo string, channels, names []string, query string, limit int) (daemon.Reply, daemon.Reply) {
+	all, ranked, err := a.answers.forPlace(ctx, repo, channels, names, query, limit)
 	if err != nil {
-		return fail(err.Error())
+		reply := fail(err.Error())
+		return reply, reply
 	}
-	return ok(grantsResult{Answers: answers})
+	return ok(grantsResult{Answers: all}), ok(grantsResult{Answers: ranked})
 }
 
 func (a *app) handleAnswers(hc daemon.HandlerCtx) daemon.Reply {
