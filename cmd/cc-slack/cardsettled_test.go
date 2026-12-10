@@ -31,14 +31,12 @@ func TestASettledCardDrawsOnlyItsTitleAndOutcome(t *testing.T) {
 	v.tapped = line
 
 	blocks := card.replyBlocks(v)
-	if len(blocks) != 2 {
-		t.Fatalf("blocks = %s, want the header and the outcome", blocksJSON(t, blocks))
+	if len(blocks) != 1 {
+		t.Fatalf("blocks = %s, want one folded block", blocksJSON(t, blocks))
 	}
-	if h, ok := blocks[0].(*slack.HeaderBlock); !ok || h.Text.Text != card.Title {
-		t.Fatalf("first block %s, want the title with no needs-you emoji", blocksJSON(t, blocks[:1]))
-	}
-	if got := blocksJSON(t, blocks[1:]); !strings.Contains(got, line) {
-		t.Fatalf("second block %s, want the outcome", got)
+	s, ok := blocks[0].(*slack.SectionBlock)
+	if !ok || s.BlockID != cardFoldedBlock || s.Text == nil || s.Text.Text != "*"+card.Title+"* · "+line {
+		t.Fatalf("block %s, want folded title and outcome with no needs-you emoji", blocksJSON(t, blocks))
 	}
 	if got := card.replyText(v); got != card.Title {
 		t.Fatalf("text = %q, want the title alone", got)
@@ -55,6 +53,104 @@ func TestASettledCardDrawsOnlyItsTitleAndOutcome(t *testing.T) {
 		if !strings.Contains(live, part) {
 			t.Fatalf("a live card lost %q: %s", part, live)
 		}
+	}
+}
+
+func TestAnAnsweredWaitsCardDrawsCollapsedWithUndoUntilWindowCloses(t *testing.T) {
+	at := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+	card := exampleCard()
+
+	inside := cardView{
+		at:      at,
+		now:     at.Add(time.Minute),
+		answers: map[string]askAnswer{card.Waits: {At: at, Label: "No", Tap: "tap-1", UndoUntil: at.Add(cardUndoWindow)}},
+	}
+	blocks := card.replyBlocks(inside)
+	if err := checkBlocks(blocks); err != nil {
+		t.Fatalf("Slack would refuse it: %v", err)
+	}
+	if len(blocks) != 2 || blocks[0].ID() != cardFoldedBlock || blocks[1].ID() != cardUndoBlock {
+		t.Fatalf("inside window blocks = %s, want folded block plus Undo", blocksJSON(t, blocks))
+	}
+	got := blocksJSON(t, blocks)
+	if !strings.Contains(got, "*"+card.Title+"* · ✓ *No* · answered ") || !strings.Contains(got, cardUndoAction+card.Waits) {
+		t.Fatalf("inside window = %s, want folded Q+A with Undo", got)
+	}
+	if strings.Contains(got, "Why: Anubhav") || strings.Contains(got, cardWaitAction) {
+		t.Fatalf("inside window = %s, want body and options dropped", got)
+	}
+
+	after := inside
+	after.now = at.Add(cardUndoWindow + time.Second)
+	closed := card.replyBlocks(after)
+	if len(closed) != 1 || closed[0].ID() != cardFoldedBlock {
+		t.Fatalf("after window blocks = %s, want one folded block with no buttons", blocksJSON(t, closed))
+	}
+	if strings.Contains(blocksJSON(t, closed), cardUndoAction) {
+		t.Fatalf("after window = %s, still shows Undo", blocksJSON(t, closed))
+	}
+
+	variants := map[string]struct {
+		ans    askAnswer
+		tapped string
+		want   string
+	}{
+		"other":        {ans: askAnswer{At: at, Label: "Wait until Monday", Other: true}, want: "✓ *Other:* Wait until Monday · answered "},
+		"board":        {ans: askAnswer{At: at, Label: "No", Via: "http://127.0.0.1:7000/p/asks--ab12"}, want: "answered on <http://127.0.0.1:7000/p/asks--ab12|the board>"},
+		"dashboard":    {ans: askAnswer{At: at, Label: "No", Via: "http://127.0.0.1:8080/d/1"}, tapped: waitsAnswer{tap: askTap{Label: "No"}, at: at, via: "http://127.0.0.1:8080/d/1", viaName: "the dashboard"}.answeredLine(at.Add(time.Minute)), want: "answered on <http://127.0.0.1:8080/d/1|the dashboard>"},
+		"thread words": {ans: askAnswer{At: at, Label: "Merge after canary", Other: true, Settled: true, Via: "https://acme.slack.com/archives/D1/p1800000009000200"}, want: "✓ <https://acme.slack.com/archives/D1/p1800000009000200|Merge after canary>"},
+		"withdrawn":    {ans: askAnswer{At: at, Label: "removed from the board", Withdrawn: true}, want: "*Withdrawn:* removed from the board"},
+		"replaced":     {ans: askAnswer{At: at, Label: "asked again", Withdrawn: true, Via: "https://acme.slack.com/archives/D1/p1800000009000100"}, want: "*Replaced:* asked again"},
+	}
+	for name, tc := range variants {
+		v := cardView{at: at, now: at.Add(time.Minute), tapped: tc.tapped, answers: map[string]askAnswer{card.Waits: tc.ans}}
+		drawn := card.replyBlocks(v)
+		s, ok := drawn[0].(*slack.SectionBlock)
+		if len(drawn) != 1 || !ok || s.BlockID != cardFoldedBlock || !strings.Contains(s.Text.Text, tc.want) {
+			t.Fatalf("%s = %s, want one folded block containing %q", name, blocksJSON(t, drawn), tc.want)
+		}
+	}
+
+	clock := &testClock{}
+	clock.at.Store(time.Unix(1_800_000_100, 0).UnixNano())
+	l := startDaemon(t, func(a *app) { a.now, a.poller.now, a.cards.now = clock.now, clock.now, clock.now })
+	loggedIn(t, l)
+	c := postWaiting(t, l, mergeCard())
+
+	l.tap(c.id, cardActionPush{
+		User: testUser, Channel: c.id.DMChannelID, MessageTS: c.ts, ThreadTS: c.thread,
+		ActionID: cardWaitAction + "0:step-3:merge",
+		Value:    string(mustJSON(askTap{ID: "step-3:merge", Label: "Hold", Question: "Merge #41 now?"})),
+		ActionTS: fmt.Sprintf("%d.000100", clock.now().Unix()), Seq: "001800000100000-abce1001",
+	})
+	edits := editsOf(l.slack.edited(), c.ts)
+	if len(edits) == 0 {
+		t.Fatal("tap did not edit the card")
+	}
+	var tapped []map[string]any
+	if err := json.Unmarshal([]byte(edits[len(edits)-1]), &tapped); err != nil {
+		t.Fatal(err)
+	}
+	if len(tapped) != 2 || tapped[0]["block_id"] != cardFoldedBlock || tapped[1]["block_id"] != cardUndoBlock || !strings.Contains(edits[len(edits)-1], "✓ *Hold* · answered") {
+		t.Fatalf("tapped card = %s, want folded block plus Undo", edits[len(edits)-1])
+	}
+
+	clock.advance(cardUndoWindow + time.Second)
+	l.app.cards.tick(l.ctx)
+	afterEdits := editsOf(l.slack.edited(), c.ts)
+	if len(afterEdits) <= len(edits) {
+		t.Fatalf("closing Undo window did not redraw the card: %d edits", len(afterEdits))
+	}
+	last := afterEdits[len(afterEdits)-1]
+	var expired []map[string]any
+	if err := json.Unmarshal([]byte(last), &expired); err != nil {
+		t.Fatal(err)
+	}
+	if len(expired) != 1 || expired[0]["block_id"] != cardFoldedBlock || strings.Contains(last, cardUndoAction) || !strings.Contains(last, "✓ *Hold* · answered") {
+		t.Fatalf("after Undo window = %s, want one folded block with no buttons", last)
+	}
+	if dels := l.slack.deleted(); len(dels) != 0 {
+		t.Fatalf("deleted = %+v, want no deletions", dels)
 	}
 }
 
@@ -103,12 +199,12 @@ func TestEverySettleRouteCollapsesTheCardOnceAndPostsNothingInItsThread(t *testi
 			if err := json.Unmarshal([]byte(last), &drawn); err != nil {
 				t.Fatal(err)
 			}
-			blocks := 2
+			blocks := 1
 			if route.undo {
 				blocks++
 			}
-			if len(drawn) != blocks || !strings.Contains(last, "Merge #41 now?") || !strings.Contains(last, route.want) || strings.Contains(last, cardUndoAction) != route.undo {
-				t.Fatalf("last edit %s, want the title and %q alone, with Undo only after his own tap", last, route.want)
+			if len(drawn) != blocks || drawn[0]["block_id"] != cardFoldedBlock || !strings.Contains(last, "Merge #41 now?") || !strings.Contains(last, route.want) || strings.Contains(last, cardUndoAction) != route.undo {
+				t.Fatalf("last edit %s, want the folded title and %q alone, with Undo only after his own tap", last, route.want)
 			}
 			if strings.Contains(last, "CI is green.") || strings.Contains(last, cardWaitAction) {
 				t.Fatalf("last edit %s keeps the body or the buttons", last)
@@ -356,7 +452,10 @@ func TestAWithdrawalAgainLinksItsEventOnACardWithdrawnWithoutTheLink(t *testing.
 func drawnOutcome(t *testing.T, edit string) string {
 	t.Helper()
 	type block struct {
-		ID       string `json:"block_id"`
+		ID   string `json:"block_id"`
+		Text *struct {
+			Text string `json:"text"`
+		} `json:"text"`
 		Elements []struct {
 			Text string `json:"text"`
 		} `json:"elements"`
@@ -365,11 +464,16 @@ func drawnOutcome(t *testing.T, edit string) string {
 	if err := json.Unmarshal([]byte(edit), &blocks); err != nil {
 		t.Fatal(err)
 	}
-	at := slices.IndexFunc(blocks, func(b block) bool { return b.ID == cardTappedBlock+cardActionsBlock })
-	if at < 0 {
-		t.Fatalf("card %s draws no outcome line", edit)
+	if at := slices.IndexFunc(blocks, func(b block) bool { return b.ID == cardTappedBlock+cardActionsBlock }); at >= 0 {
+		return blocks[at].Elements[0].Text
 	}
-	return blocks[at].Elements[0].Text
+	if at := slices.IndexFunc(blocks, func(b block) bool { return b.ID == cardFoldedBlock && b.Text != nil }); at >= 0 {
+		if out := foldedOutcome(blocks[at].Text.Text); out != "" {
+			return out
+		}
+	}
+	t.Fatalf("card %s draws no outcome line", edit)
+	return ""
 }
 
 func TestAnAnsweredRowFoldsToItsPRLine(t *testing.T) {

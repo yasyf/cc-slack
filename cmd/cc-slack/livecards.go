@@ -196,7 +196,7 @@ type canvas struct {
 }
 
 func (t *liveThread) view(m *liveMessage, now time.Time, d canvas) cardView {
-	v := cardView{tag: m.Tag, at: m.At, now: now, refs: d.refs, answers: t.Answers, tapped: m.Tapped, hint: m.Hint, final: m.Final, unfolded: m.Unfolded, pictures: d.pictures, links: d.links}
+	v := cardView{ts: m.TS, prCard: slices.Contains(t.PRCards, m), tag: m.Tag, at: m.At, now: now, refs: d.refs, answers: t.Answers, tapped: m.Tapped, hint: m.Hint, final: m.Final, unfolded: m.Unfolded, pictures: d.pictures, links: d.links}
 	if m == t.Root {
 		v.asks, v.timeline = t.openAsks(now), t.Timeline
 	}
@@ -1804,10 +1804,12 @@ type cardWrite struct {
 }
 
 func (l *liveCards) write(t *liveThread, m *liveMessage, now time.Time, root bool) cardWrite {
-	text, blocks := t.replyMessage(m, now, l.canvas())
-	prs := m.Card.prEntities(t.view(m, now, l.canvas()))
+	d := l.canvas()
+	v := t.view(m, now, d)
+	text, blocks := m.Card.replyText(v), m.Card.replyBlocks(v)
+	prs := m.Card.prEntities(v)
 	if root {
-		text, blocks = t.rootMessage(now, l.canvas())
+		text, blocks = t.rootMessage(now, d)
 		prs = nil
 	}
 	w := cardWrite{m: m, ts: m.TS, text: text, blocks: blocks}
@@ -1817,7 +1819,7 @@ func (l *liveCards) write(t *liveThread, m *liveMessage, now time.Time, root boo
 		w.carrier, w.held = true, slices.Clone(t.Continued)
 		prs = append(prs, carried...)
 	}
-	if m.Tapped == "" {
+	if _, settled := m.Card.settledOutcome(v); !settled {
 		w.entities = m.Card.entities(prs...)
 	}
 	return w

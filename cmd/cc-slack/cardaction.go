@@ -1919,6 +1919,10 @@ func (p *poller) confirmTap(ctx context.Context, id identity, r cardRef, blockID
 			if title, settled := settledMessage(blocks, line); settled != nil {
 				return title, settled
 			}
+			if slices.ContainsFunc(blocks, func(b slack.Block) bool { return b.ID() == cardFoldedBlock }) {
+				title := messageTitle(slack.Message{Msg: slack.Msg{Text: text, Blocks: slack.Blocks{BlockSet: blocks}}})
+				return foldedCard(title, line)
+			}
 		}
 		return text, tappedBlocks(blocks, blockID, line)
 	})
@@ -1965,11 +1969,15 @@ func settledMessage(blocks []slack.Block, line string) (string, []slack.Block) {
 }
 
 func outcomeLine(blocks []slack.Block) string {
-	at := slices.IndexFunc(blocks, func(b slack.Block) bool { return b.ID() == cardTappedBlock+cardActionsBlock })
-	if at < 0 {
-		return ""
+	if at := slices.IndexFunc(blocks, func(b slack.Block) bool { return b.ID() == cardTappedBlock+cardActionsBlock }); at >= 0 {
+		return strings.Join(blockTexts(slack.Blocks{BlockSet: blocks[at : at+1]}), "")
 	}
-	return strings.Join(blockTexts(slack.Blocks{BlockSet: blocks[at : at+1]}), "")
+	for _, block := range blocks {
+		if b, ok := block.(*slack.SectionBlock); ok && b.BlockID == cardFoldedBlock && b.Text != nil {
+			return foldedOutcome(b.Text.Text)
+		}
+	}
+	return ""
 }
 
 func warnedBlocks(blocks []slack.Block, blockID, line string) []slack.Block {

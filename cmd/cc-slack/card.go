@@ -967,6 +967,8 @@ func gitCardTag(ctx context.Context, session, dir string) cardTag {
 }
 
 type cardView struct {
+	ts       string
+	prCard   bool
 	tag      cardTag
 	at       time.Time
 	now      time.Time
@@ -1556,14 +1558,39 @@ func (c statusCard) unworded() statusCard {
 	return c
 }
 
+func (c statusCard) foldsWhenSettled(v cardView) bool {
+	return c.Waits != "" && c.Group == "" && len(c.PRs) == 0 && !v.prCard
+}
+
+func (c statusCard) settledOutcome(v cardView) (string, bool) {
+	if v.tapped != "" {
+		return c.outcome(v), true
+	}
+	if c.Waits != "" {
+		if ans, done := v.answers[c.Waits]; done {
+			v.tapped = ans.line(v.ts, v.now)
+			return c.outcome(v), true
+		}
+	}
+	if ended := c.ended(v.refs); ended != "" {
+		return ended, true
+	}
+	return "", false
+}
+
 func (c statusCard) replyBlocks(v cardView) []slack.Block {
 	blocks, _ := c.layout(v)
 	return blocks
 }
 
 func (c statusCard) replyText(v cardView) string {
-	if cmp.Or(v.tapped, c.ended(v.refs)) == "" {
+	outcome, settled := c.settledOutcome(v)
+	if !settled {
 		return c.text()
+	}
+	if c.foldsWhenSettled(v) && len(openAsks(c.Asks, v.answers, v.now)) == 0 {
+		text, _ := foldedCard(cmp.Or(withoutHidden(c.Title), c.emoji()), outcome)
+		return text
 	}
 	return withoutHidden(c.Title)
 }
@@ -1600,10 +1627,11 @@ func (c statusCard) ended(refs map[string]refState) string {
 
 func (c statusCard) layout(v cardView) ([]slack.Block, [][]slack.Block) {
 	c = c.visible(v.links)
-	if ended := c.ended(v.refs); v.tapped != "" || ended != "" {
-		outcome := ended
-		if v.tapped != "" {
-			outcome = c.outcome(v)
+	if outcome, settled := c.settledOutcome(v); settled {
+		asks := askBlocks(openAsks(c.Asks, v.answers, v.now), v)
+		if c.foldsWhenSettled(v) && len(asks) == 0 {
+			_, blocks := foldedCard(cmp.Or(c.Title, c.emoji()), outcome)
+			return append(blocks, c.undo(v)...), nil
 		}
 		title := []slack.Block{header(cmp.Or(c.Title, c.emoji()))}
 		var prs []slack.Block
@@ -1614,9 +1642,8 @@ func (c statusCard) layout(v cardView) ([]slack.Block, [][]slack.Block) {
 			}
 			prs = sections(strings.Join(lines, "\n"))
 		}
-		asks := askBlocks(openAsks(c.Asks, v.answers, v.now), v)
 		if v.answers[c.Waits].Withdrawn && len(prs) > 0 {
-			return slices.Concat(title, []slack.Block{mrkdwn(cardTappedBlock+cardActionsBlock, v.tapped)}, prs, asks), nil
+			return slices.Concat(title, []slack.Block{mrkdwn(cardTappedBlock+cardActionsBlock, cmp.Or(v.tapped, outcome))}, prs, asks), nil
 		}
 		return slices.Concat(title, prs, asks, []slack.Block{mrkdwn(cardTappedBlock+cardActionsBlock, outcome)}, c.undo(v)), nil
 	}
@@ -1780,6 +1807,47 @@ func stripCardEmoji(text string) string {
 	return text
 }
 
+func foldedOutcome(text string) string {
+	if isSettledText(text) {
+		return text
+	}
+	if !strings.HasPrefix(text, "*") {
+		return ""
+	}
+	const sep = "* · "
+	rest := text[1:]
+	first := ""
+	for {
+		i := strings.Index(rest, sep)
+		if i < 0 {
+			return first
+		}
+		after := rest[i+len(sep):]
+		if isSettledText(after) {
+			return after
+		}
+		if first == "" {
+			first = after
+		}
+		rest = after
+	}
+}
+
+func foldedTitle(text string) string {
+	if !strings.HasPrefix(text, "*") {
+		return ""
+	}
+	if out := foldedOutcome(text); out != "" {
+		if title, ok := strings.CutSuffix(text, "* · "+out); ok {
+			return strings.TrimPrefix(title, "*")
+		}
+	}
+	if title, ok := strings.CutSuffix(text[1:], "*"); ok {
+		return title
+	}
+	return ""
+}
+
 func messageTitle(m slack.Message) string {
 	for _, block := range m.Blocks.BlockSet {
 		if text, ok := cardTitle(block); ok {
@@ -1789,7 +1857,17 @@ func messageTitle(m slack.Message) string {
 		}
 	}
 	first, _, _ := strings.Cut(strings.TrimSpace(withoutHidden(m.Text)), "\n")
-	return stripCardEmoji(first)
+	if clean := stripCardEmoji(first); clean != "" {
+		return clean
+	}
+	for _, block := range m.Blocks.BlockSet {
+		if b, ok := block.(*slack.SectionBlock); ok && b.BlockID == cardFoldedBlock && b.Text != nil {
+			if clean := stripCardEmoji(foldedTitle(b.Text.Text)); clean != "" {
+				return clean
+			}
+		}
+	}
+	return ""
 }
 
 func settledLineFromBlocks(blocks []slack.Block) string {
@@ -1828,5 +1906,5 @@ func blockSettledLines(block slack.Block) []string {
 }
 
 func isSettledText(text string) bool {
-	return strings.HasPrefix(text, "✓ ") || strings.HasPrefix(text, "*Withdrawn:*") || strings.HasPrefix(text, "*Replaced:*")
+	return strings.HasPrefix(text, "✓ ") || strings.HasPrefix(text, "*Withdrawn:*") || strings.HasPrefix(text, "*Replaced:*") || strings.HasPrefix(text, "↪ *Replaced:*") || strings.HasPrefix(text, "⏳ ") || strings.HasPrefix(text, "⌛ ")
 }
