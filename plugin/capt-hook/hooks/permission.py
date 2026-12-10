@@ -27,7 +27,7 @@ from captain_hook.conditions import UserSaid
 from captain_hook.context import VERDICT_TIMEOUT_SECONDS, record_decide_failure
 from captain_hook.events import BaseHookEvent, ToolHookEvent
 from captain_hook.prompt import dedent_text
-from captain_hook.tickets import Answer, Context, CustomTicketCondition, Deny, Evidence, Holds, Proposal, Reach, Rule, Ticket, Tickets, UserAnswered, holds, store
+from captain_hook.tickets import Context, CustomTicketCondition, Deny, Evidence, Holds, Proposal, Reach, Rule, Ticket, Tickets, UserAnswered, holds, store
 from captain_hook.tickets.conditions import found
 from captain_hook.tickets.context import CARD_SERVER, ccn_answer, instruction_words, ruling_evidence, said_evidence, written_at
 from captain_hook.tickets.decide import JEV_UNSETTLED, Verdict, cited, decision_stage, quick_verdict, unsure
@@ -73,6 +73,7 @@ GATE = "slack_writes_need_permission"
 KIND = "slack.write"
 WINDOW = 240
 SHOWN = 300
+LATEST_SHOWN = 3
 SHORTCUT_BRIEF = "[cc-slack shortcut brief]"
 CHECK_SECONDS = 8
 KEPT_SECONDS = 600
@@ -81,12 +82,7 @@ DEADLINE_MARGIN = 5
 DRIVE_WRITE = "a drive session's Slack write, which the drive checks itself"
 CHECK_FAILURES = (OSError, LookupError, ValueError, RuntimeError, TypeError, AttributeError, subprocess.SubprocessError, sqlite3.Error, DecideError)
 JEV_MODEL = Provider("jev", "jev-1.14.0")
-MAX_EVIDENCE = 20
-RECENT_UNMATCHED = 5
-MIN_TIME = datetime.min.replace(tzinfo=UTC)
-PROJECTION_BRIEF = re.compile(r'^\s*\{"now":\s*"[^"]+",\s*"events":\s*\[', re.S)
-CHANNEL_TOKEN = re.compile(r"[a-z0-9]{4,}", re.I)
-GENERIC_CHANNEL_TOKENS = frozenset({"incident", "alerts", "platform", "proj", "team", "channel", "slack", "internal", "external", "general", "cloud", "test", "staging", "prod", "feedback"})
+MAX_EVIDENCE = 254
 UNPERMITTED = "none"
 NO_EVIDENCE_PERMITS = "No entry in `evidence` permits this Slack write."
 PERMITS_ASK = (
@@ -127,9 +123,6 @@ CHANNEL_ID = re.compile(r"[CG][A-Z0-9]{8,}")
 BOARD_ANSWER = "board-answer"
 HIS_WORDS = frozenset({"prompt", "queued", "plan", "ask", "card", "board", "owner-ledger"})
 DM_ORDER = "dm-order"
-DM_DELIVERED = "the user's own Slack message to this session, as cc-slack delivered it"
-DM_READ_BACK = "the user's own message in their DM with the app, read back from Slack"
-DM_CARD_PREFIX = "the user's answer on the app's card in their DM with it, which reads: "
 ASKED_HERE = "the user's own message in the thread this write goes to, read back from Slack"
 DM_LINK = re.compile(r"https://[\w.-]+\.slack\.com/archives/(D[A-Z0-9]{8,})/p(\d{10})(\d{6})(?:\?thread_ts=(\d{10}\.\d{6}))?")
 SLACK_MESSAGE = "slack.message"
@@ -413,10 +406,6 @@ class Refusal(str):
     pass
 
 
-class JudgeStateChars(int):
-    pass
-
-
 class UnreadEvidence(RuntimeError):
     pass
 
@@ -674,59 +663,24 @@ def destination_of(ctx: Context) -> str:
     if not conv.thread:
         return place
     thread = thread_of(ctx)
-    if not thread.readable or not thread.messages:
+    if not thread.readable:
         return f"{place}, thread {conv.thread}"
     opener = next((message for message in thread.messages if message.ts == conv.thread), thread.messages[0])
     opened = f"opened by the user, {opener.user_name}" if opener.operator else f"opened by {opener.user_name}, whose words are never the user's"
-    return f"{place}, thread {conv.thread}, {opened}: {opener.text[:SHOWN]}"
+    humans = [message for message in thread.messages if message.human and message is not opener][-LATEST_SHOWN:]
+    latest = "".join(f"\n{message.user_name}: {message.text[:SHOWN]}" for message in humans)
+    return f"{place}, thread {conv.thread}, {opened}: {opener.text[:SHOWN]}" + (f"\nlatest replies from others in the thread, never the user's words:{latest}" if latest else "")
 
 
 def judge_write(ctx: Context) -> dict[str, Any]:
     return {"destination": destination_of(ctx)} | {key: value for key, value in ctx.action.payload.items() if value}
 
 
-def answer_context(item: Evidence) -> str:
-    first = item.quote.splitlines()[0].strip() if item.quote.strip() else ""
-    if isinstance(item, Answer):
-        parts: list[str] = []
-        if item.source == "board" and item.detail.startswith("board card: "):
-            title = item.detail.splitlines()[0]
-            if title.removeprefix("board card: ").strip() != item.question.strip():
-                parts.append(title)
-        if item.question:
-            parts.append(f"question: {item.question}")
-        if item.chosen and ", ".join(item.chosen) != first:
-            parts.append(f"chosen: {', '.join(item.chosen)}")
-        return "\n".join(parts)
-    title = next((line for line in item.detail.splitlines() if line.startswith("board card: ")), "")
-    question = next((line for line in item.detail.splitlines() if line.startswith("question: ")), "")
-    parts = [line for line in (title if title and title.removeprefix("board card: ").strip() != question.removeprefix("question: ").strip() else "", question) if line]
-    chosen = [line.removeprefix("option (chosen) ").partition(":")[0].strip() for line in item.detail.splitlines() if line.startswith("option (chosen) ")]
-    if chosen and ", ".join(chosen) != first:
-        parts.append(f"chosen: {', '.join(chosen)}")
-    return "\n".join(parts)
-
-
-def item_context(item: Evidence) -> str:
-    if item.source in ("prompt", "queued", "plan", "instruction", "owner-ledger"):
-        return ""
-    if item.source == DM_ORDER:
-        if item.detail == ASKED_HERE:
-            return "in this thread"
-        if item.detail.startswith(DM_CARD_PREFIX):
-            return item.detail.removeprefix(DM_CARD_PREFIX)
-        return ""
-    if isinstance(item, Answer) or item.source in ("ask", "board", "card"):
-        return answer_context(item)
-    return item.detail
-
-
 def judge_item(item: Evidence) -> dict[str, Any]:
-    context = item_context(item)
     return (
         {"source": item.source}
         | ({"said_at": store.stamp(item.said_at)} if item.said_at else {})
-        | ({"context": context} if context else {})
+        | ({"context": item.detail} if item.detail else {})
         | {"words": item.quote}
     )
 
@@ -743,104 +697,17 @@ def permits_question(items: Sequence[Evidence]) -> Label:
     return Label(PERMITS_ASK, {UNPERMITTED: NO_EVIDENCE_PERMITS} | dict.fromkeys(item.id for item in items))
 
 
-def is_projection_brief(text: str) -> bool:
-    return PROJECTION_BRIEF.match(text) is not None and '"projection":' in text[:600]
-
-
-def channel_tokens(names: Sequence[str]) -> tuple[str, ...]:
-    tokens = {
-        low
-        for name in names
-        for token in CHANNEL_TOKEN.findall(name.lstrip("#"))
-        if not (low := token.casefold()).isdigit() and low not in GENERIC_CHANNEL_TOKENS
-    }
-    return tuple(sorted(tokens))
-
-
-def opener_name_of(ctx: Context, conv: Conversation) -> str:
-    if not conv.thread:
-        return ""
-    thread = thread_of(ctx)
-    if not thread.readable or not thread.messages:
-        return ""
-    opener = next((message for message in thread.messages if message.ts == conv.thread), thread.messages[0])
-    return opener.user_name
-
-
-def target_score(item: Evidence, ctx: Context, conv: Conversation, ch_names: list[str], bare_names: list[str], tokens: tuple[str, ...], opener_name: str) -> int:
-    own = "\n".join(part for part in (item.quote, item.question if isinstance(item, Answer) else "") if part)
-    full = f"{own}\n{item.detail}" if item.detail else own
-    if conv.thread and any(holds_name(full, stamp) for stamp in conv.stamps):
-        return 3
-    if conv.linkable and "slack.com/archives/" in full and Linked().matches(full, ctx):
-        return 3
-
-    def names_target(text: str) -> bool:
-        return conv.named_in(text, ch_names) or any(holds_name(text, bare) for bare in bare_names) or (bool(opener_name) and names_person(text, opener_name))
-
-    if names_target(own):
-        return 2
-    if (item.detail and names_target(item.detail)) or any(holds_name(full, token) for token in tokens):
-        return 1
-    return 0
-
-
-def item_score(condition: TCondition, item: Evidence, ctx: Context, conv: Conversation, ch_names: list[str], bare_names: list[str], tokens: tuple[str, ...], opener_name: str) -> int:
-    if isinstance(condition, (StandingGrant, GrantCited, OwnerOrdered, EarlierWords)):
-        return 3
-    if isinstance(condition, DmOrdered):
-        if item.detail in (ASKED_HERE, DM_READ_BACK) or item.detail.startswith(DM_CARD_PREFIX):
-            return 3
-        return target_score(item, ctx, conv, ch_names, bare_names, tokens, opener_name)
-    if isinstance(condition, RecordedWords):
-        full = f"{item.detail}\n{item.quote}" if item.detail else item.quote
-        return 3 if conv.thread and any(holds_name(full, stamp) for stamp in conv.stamps) else 2
-    return target_score(item, ctx, conv, ch_names, bare_names, tokens, opener_name)
-
-
 @dataclass(frozen=True, slots=True)
 class Judged(CustomTicketCondition):
     over: tuple[TCondition, ...]
 
     def items(self, ctx: Context) -> list[Evidence]:
-        conv = conversation_of(ctx)
-        ch_names = channel_of(ctx).names
-        bare_names = [name.lstrip("#") for name in ch_names]
-        tokens = channel_tokens(ch_names)
-        opener_name = opener_name_of(ctx, conv)
-        collected: dict[str, tuple[int, int, Evidence]] = {}
-        pos = 0
-        for condition in self.over:
-            if not (part := found(condition, ctx)):
-                continue
-            for item in part:
-                if isinstance(condition, UserSaid) and is_projection_brief(item.quote):
-                    continue
-                score = item_score(condition, item, ctx, conv, ch_names, bare_names, tokens, opener_name)
-                prev = collected.get(item.id)
-                if prev is None:
-                    collected[item.id] = (score, pos, item)
-                else:
-                    chosen = prev[2] if isinstance(prev[2], Answer) and not isinstance(item, Answer) else item
-                    collected[item.id] = (max(prev[0], score), pos, chosen)
-                pos += 1
-        entries = list(collected.values())
-        matched = sorted(
-            (entry for entry in entries if entry[0] > 0),
-            key=lambda entry: (entry[0], entry[2].said_at or MIN_TIME, entry[1]),
-            reverse=True,
-        )
-        unmatched = sorted(
-            (entry for entry in entries if entry[0] == 0 and entry[2].source != "board"),
-            key=lambda entry: (entry[2].said_at or MIN_TIME, entry[1]),
-            reverse=True,
-        )[:RECENT_UNMATCHED]
-        return [entry[2] for entry in (matched + unmatched)[:MAX_EVIDENCE]]
+        collected = {item.id: item for condition in self.over if (part := found(condition, ctx)) for item in part}
+        return list(collected.values())[-MAX_EVIDENCE:]
 
     def verdict(self, ctx: Context, items: Sequence[Evidence]) -> Verdict:
         evt = live(ctx)
         state = judge_context(ctx, items)
-        ctx.facts[JudgeStateChars] = JudgeStateChars(len(json.dumps(state, ensure_ascii=False)))
         question = permits_question(items)
         try:
             with decision_stage(ctx.kind, "jev"):
@@ -859,7 +726,7 @@ class Judged(CustomTicketCondition):
             return None
         verdict = self.verdict(ctx, items)
         if not verdict.allow:
-            logger.bind(kind=ctx.kind, reason=verdict.reason, state_chars=int(ctx.facts[JudgeStateChars])).info("the judge refused")
+            logger.bind(kind=ctx.kind, reason=verdict.reason).info("the judge refused")
             ctx.facts[Refusal] = Refusal(verdict.explained)
             return None
         return cited(items, verdict.relied_on) or None
@@ -977,7 +844,7 @@ def delivered_orders(ctx: Context) -> list[Evidence]:
     with sessions(ctx.sources) as read:
         texts = [text for source in read if source.prompts_are_user for text in channel_texts(source)]
     lines = [json.loads(match["payload"]) for text in texts if (match := ORDER_LINE.fullmatch(text.strip()))]
-    return [order(line["channel_id"], line["ts"], line["text"], DM_DELIVERED) for line in lines if line.get("operator")]
+    return [order(line["channel_id"], line["ts"], line["text"], "the user's own Slack message to this session, as cc-slack delivered it") for line in lines if line.get("operator")]
 
 
 def own_dm(channel: str) -> bool:
@@ -1002,9 +869,9 @@ def linked_orders(ctx: Context, delivered: set[str]) -> list[Evidence]:
             unread(ctx, "his DM thread", exc)
             continue
         found += [
-            order(channel, message.ts, message.text, DM_READ_BACK)
+            order(channel, message.ts, message.text, "the user's own message in their DM with the app, read back from Slack")
             if message.operator
-            else order(channel, message.ts, message.answer, f"{DM_CARD_PREFIX}{message.text}")
+            else order(channel, message.ts, message.answer, f"the user's answer on the app's card in their DM with it, which reads: {message.text}")
             for message in messages
             if (channel, thread, message.ts) in links and (message.operator or message.answer)
         ]
@@ -1246,9 +1113,7 @@ def judged(evt: PreToolUseEvent, write: Write, resolved: list[Conversation]) -> 
         return evt.block(refused(write, ctx), system_message=f"{GATE}: a revocation newer than ticket {verdict.id} withdraws it.")
     if isinstance(verdict, Deny) and (failed := ctx.facts.get(UnreadEvidence)) is not None:
         raise failed
-    chars = ctx.facts.get(JudgeStateChars)
-    extra = {"state_chars": int(chars)} if chars is not None else {}
-    logger.bind(hook=GATE, agent=evt.agent_id or "main", tool=evt.tool_name, allowed=isinstance(verdict, Ticket), detail=verdict.detail if isinstance(verdict, Deny) else f"{verdict.id} ({verdict.rule})", **extra).info("slack write checked")
+    logger.bind(hook=GATE, agent=evt.agent_id or "main", tool=evt.tool_name, allowed=isinstance(verdict, Ticket), detail=verdict.detail if isinstance(verdict, Deny) else f"{verdict.id} ({verdict.rule})").info("slack write checked")
     if isinstance(verdict, Deny):
         return evt.block(refused(write, ctx), system_message=f"{GATE}: {verdict.detail}" if verdict.detail else None)
     if not write.daemon:
