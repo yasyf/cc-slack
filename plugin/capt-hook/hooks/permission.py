@@ -829,9 +829,21 @@ def read_brief(path: Path) -> str | None:
         return None
 
 
+def first_prompt(evt: BaseHookEvent) -> str:
+    if (path := evt.ctx.transcript_path) is None:
+        return ""
+    with Path(path).open(encoding="utf-8") as handle:
+        for line in handle:
+            record = json.loads(line)
+            if record.get("type") == "user" and isinstance(content := record.get("message", {}).get("content"), str):
+                return content
+    return ""
+
+
 def brief_texts(ctx: Context) -> list[str]:
     def read(ctx: Context) -> BriefTexts:
         prompts = [
+            first_prompt(live(ctx)),
             *(item.quote for item in ctx.said),
             *(prompt for touch in ctx.touches if touch.tool in ("Agent", "Task") and isinstance(prompt := touch.input.get("prompt"), str)),
         ]
@@ -1761,6 +1773,10 @@ def briefed(ts: str = ORDER_TS) -> dict[str, Any]:
     return {"transcript": [T.user(f"tell dana the fix landed, {order_url(ts)}")], "root_transcript": [T.user("status?"), T.assistant(call), T.user(T.result("launched", of=call))], "agent_id": "a-lane"}
 
 
+def briefed_long_ago(path: Path) -> dict[str, Any]:
+    return {"transcript": [T.user(str(path)), *(T.assistant(f"step {step} done") for step in range(WINDOW + 10))]}
+
+
 def briefed_path(path: Path) -> dict[str, Any]:
     call = T.tool("Agent", description="post release warning", prompt=str(path))
     return {"transcript": [T.user(str(path))], "root_transcript": [T.user("status?"), T.assistant(call), T.user(T.result("launched", of=call))], "agent_id": "a-lane"}
@@ -2116,6 +2132,7 @@ on(
             case(WARNING, tool=DRIVE_SAY, transcript=relayed(CITING_RECORD), commands=grant_shown(INCIDENT_GRANT | {"superseded_by": ["0a0a0a0a0a0a0a0a"]}), decide=CITED_PERMITS) >> DENY,
             case(WARNING, tool=DRIVE_SAY, transcript=relayed(CITING_RECORD), commands=grant_shown() | {"ccn answer show": (3, "no answer 7a3c2f1")}, decide=CITED_PERMITS) >> DENY,
             case(WARNING, **said(str(GRANT_BRIEF)), commands=grant_shown(), decide=CITED_PERMITS) >> ALLOW,
+            case(WARNING, **briefed_long_ago(GRANT_BRIEF), commands=grant_shown(), decide=CITED_PERMITS) >> ALLOW,
             case(WARNING, tool=DRIVE_SAY, **said(str(GRANT_BRIEF)), commands=grant_shown(), decide=CITED_PERMITS) >> Allow(),
             case(WARNING, **briefed_path(GRANT_BRIEF), commands=grant_shown(), decide=CITED_PERMITS) >> Rewrite(ticket_agent="a-lane"),
             case(WARNING, **said(str(GRANT_BRIEF)), commands=grant_shown(INCIDENT_GRANT | {"tags": ["scope:durable"]}), decide=CITED_PERMITS) >> DENY,
