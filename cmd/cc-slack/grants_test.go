@@ -132,21 +132,40 @@ func TestAnswerCacheServesGrantsTagsAndChannelsAndInvalidatesOnChange(t *testing
 	if err := os.WriteFile(answerRef, []byte("2222222222222222222222222222222222222222\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(gitDir, "cc-notes-managed", "authority-v3.db"), []byte("v2-larger"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.grants(t.Context(), wtRepo); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("non-answer mutation invalidated cache (calls = %d, want 1)", calls.Load())
+	}
+
+	stampPath := filepath.Join(gitDir, "cc-notes-managed", "answers.stamp")
+	if err := os.WriteFile(stampPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := c.grants(t.Context(), wtRepo); err != nil {
 		t.Fatal(err)
 	}
 	if calls.Load() != 2 {
-		t.Fatalf("answer ref mutation did not invalidate cache (calls = %d, want 2)", calls.Load())
+		t.Fatalf("creating answers.stamp did not invalidate cache (calls = %d, want 2)", calls.Load())
 	}
 
-	if err := os.WriteFile(filepath.Join(gitDir, "cc-notes-managed", "authority-v3.db"), []byte("v2-larger"), 0o600); err != nil {
+	info, err := os.Stat(stampPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := info.ModTime().Add(time.Nanosecond)
+	if err := os.Chtimes(stampPath, next, next); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := c.forChannel(t.Context(), mainRepo, "C0APPFOLLOW"); err != nil {
 		t.Fatal(err)
 	}
 	if calls.Load() != 3 {
-		t.Fatalf("db mutation did not invalidate cache (calls = %d, want 3)", calls.Load())
+		t.Fatalf("touching answers.stamp did not invalidate cache (calls = %d, want 3)", calls.Load())
 	}
 
 	nonGit := t.TempDir()
@@ -198,7 +217,7 @@ func TestAnswerCacheWatchRefreshesChangedStoreInBackground(t *testing.T) {
 	})
 
 	version.Store(2)
-	if err := os.WriteFile(filepath.Join(gitDir, "cc-notes-managed", "authority-v3.db"), []byte("v2-changed"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(gitDir, "cc-notes-managed", "answers.stamp"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -375,5 +394,147 @@ func TestGrantingChannelsExcludesRevokedSubtaggedAndBoardAnswers(t *testing.T) {
 	got := grantingChannels(raws)
 	if !slices.Equal(got, []string{"C0GRANTED01"}) {
 		t.Fatalf("grantingChannels = %v, want [C0GRANTED01]", got)
+	}
+}
+
+func TestStoreStampIgnoresNonAnswerWrites(t *testing.T) {
+	t.Parallel()
+	gitDir := initFakeGitRepo(t, filepath.Join(t.TempDir(), "repo"))
+	stampPath := filepath.Join(gitDir, "cc-notes-managed", "answers.stamp")
+	if err := os.WriteFile(stampPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{
+		filepath.Join(gitDir, "refs", "heads"),
+		filepath.Join(gitDir, "refs", "cc-notes-source-v2"),
+	} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sourceLive := filepath.Join(gitDir, "refs", "heads", "cc-notes-source-live-v2")
+	sourceHead := filepath.Join(gitDir, "refs", "cc-notes-source-v2", "head")
+	packedRefs := filepath.Join(gitDir, "packed-refs")
+	answerRef := filepath.Join(gitDir, "refs", "cc-notes", "answers", "a1")
+	for path, body := range map[string]string{
+		sourceLive: "1111111111111111111111111111111111111111\n",
+		sourceHead: "1111111111111111111111111111111111111111\n",
+		packedRefs: "1111111111111111111111111111111111111111 refs/cc-notes/notes/n1\n",
+		answerRef:  "1111111111111111111111111111111111111111\n",
+	} {
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	before := storeStamp(gitDir)
+	if before == "" {
+		t.Fatal("storeStamp returned empty string")
+	}
+
+	authorityDB := filepath.Join(gitDir, "cc-notes-managed", "authority-v3.db")
+	extraDB := filepath.Join(gitDir, "cc-notes-managed", "extra.db")
+	for path, body := range map[string]string{
+		authorityDB: "note-and-task-write-payload",
+		extraDB:     "another-db",
+		sourceLive:  "2222222222222222222222222222222222222222\n",
+		sourceHead:  "3333333333333333333333333333333333333333\n",
+		packedRefs:  "4444444444444444444444444444444444444444 refs/cc-notes/tasks/t1\n",
+		answerRef:   "5555555555555555555555555555555555555555\n",
+	} {
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if after := storeStamp(gitDir); after != before {
+		t.Fatalf("non-answer write changed stamp: %q -> %q", before, after)
+	}
+}
+
+func TestStoreStampChangesOnNanosecondTouch(t *testing.T) {
+	t.Parallel()
+	gitDir := initFakeGitRepo(t, filepath.Join(t.TempDir(), "repo"))
+	stampPath := filepath.Join(gitDir, "cc-notes-managed", "answers.stamp")
+	if err := os.WriteFile(stampPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Unix(1700000000, 100000000)
+	if err := os.Chtimes(stampPath, t0, t0); err != nil {
+		t.Fatal(err)
+	}
+	before := storeStamp(gitDir)
+
+	t1 := t0.Add(time.Nanosecond)
+	if err := os.Chtimes(stampPath, t1, t1); err != nil {
+		t.Fatal(err)
+	}
+	if after := storeStamp(gitDir); after == before {
+		t.Fatalf("nanosecond touch left stamp unchanged: %q", before)
+	}
+}
+
+func TestStoreStampMissingAnswersStampStableAndCreationChangesIt(t *testing.T) {
+	t.Parallel()
+	gitDir := initFakeGitRepo(t, filepath.Join(t.TempDir(), "repo"))
+	first := storeStamp(gitDir)
+	second := storeStamp(gitDir)
+	if first == "" {
+		t.Fatal("storeStamp returned empty string when answers.stamp is missing")
+	}
+	if first != second {
+		t.Fatalf("missing answers.stamp was not stable: %q vs %q", first, second)
+	}
+
+	stampPath := filepath.Join(gitDir, "cc-notes-managed", "answers.stamp")
+	if err := os.WriteFile(stampPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if created := storeStamp(gitDir); created == first {
+		t.Fatalf("creating answers.stamp left stamp unchanged: %q", first)
+	}
+}
+
+func TestStoreStampChangesWhenResolvedCCNBinarySwapsBehindSymlink(t *testing.T) {
+	root := t.TempDir()
+	gitDir := initFakeGitRepo(t, filepath.Join(root, "repo"))
+	binDir := filepath.Join(root, "bin")
+	v1Dir := filepath.Join(root, "v1")
+	v2Dir := filepath.Join(root, "v2")
+	for _, dir := range []string{binDir, v1Dir, v2Dir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v1Bin := filepath.Join(v1Dir, "ccn")
+	v2Bin := filepath.Join(v2Dir, "ccn")
+	ts := time.Unix(1700000000, 0)
+	for _, bin := range []string{v1Bin, v2Bin} {
+		if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(bin, ts, ts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(binDir, "ccn")
+	if err := os.Symlink(v1Bin, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+
+	before := storeStamp(gitDir)
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(v2Bin, link); err != nil {
+		t.Fatal(err)
+	}
+	after := storeStamp(gitDir)
+	if after == before {
+		t.Fatalf("swapping ccn binary behind symlink left stamp unchanged: %q", before)
+	}
+	if again := storeStamp(gitDir); again != after {
+		t.Fatalf("stamp after swap was not stable: %q vs %q", after, again)
 	}
 }
