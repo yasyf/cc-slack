@@ -128,7 +128,7 @@ func root() *cobra.Command {
 		threadSeenCmd(d),
 		dmStatusCmd(d),
 		cardAnswerCmd(d),
-		cardDeleteCmd(d),
+		cardFoldCmd(d),
 		cardReopenCmd(d),
 		dmRelayCmd(d),
 		cardCmd(),

@@ -1309,22 +1309,22 @@ func dmStatusCmd(d cmd.Deps) *cobra.Command {
 	return c
 }
 
-func cardDeleteCmd(d cmd.Deps) *cobra.Command {
+func cardFoldCmd(d cmd.Deps) *cobra.Command {
 	var (
 		f           sessionFlags
 		waits, card string
 	)
 	c := &cobra.Command{
-		Use:   "card-delete",
-		Short: "Delete a card cc-slack posted, with every page it was split into, folding any page with a human reply down to one line",
+		Use:   "card-fold",
+		Short: "Collapse a card cc-slack posted in place to its question and settled line, without deleting it",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
-			return runOp(c, d, f, opCardDelete, map[string]any{"waits": waits, "url": card})
+			return runOp(c, d, f, opCardFold, map[string]any{"waits": waits, "url": card})
 		},
 	}
 	f.bind(c)
-	c.Flags().StringVar(&waits, "waits", "", "the id the card was posted under; each page posted with it as its parent goes too")
 	c.Flags().StringVar(&card, "card", "", "the card's Slack permalink, its first page's for a split card")
+	c.Flags().StringVar(&waits, "waits", "", "optional id the card was posted under; each page posted with it as its parent folds too")
 	return c
 }
 

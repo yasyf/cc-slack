@@ -29,7 +29,7 @@ a short conversational answer to the user's DM reply. The CLI takes
 | `recommended` | the one option you recommend, on an ask card or a reply card; the card shows it first, marked (Recommended). An ask card needs one; on a reply card nothing waits on it |
 | `meanwhile` | with `waits`, one line of up to 300 characters saying what is done while the user decides, such as `Being built on a branch while you decide, paused on your pick.`; the card draws it above its buttons in place of the line saying the asking lane is stopped |
 | `group`, `rows` | a cc-present board's group of pull requests: up to 20 `{id, text, buttons}` rows, or 8 carrying a `pr` shaped as in `prs`, each with up to 4 buttons |
-| `parent` | with `group`, the id of the card this group card is a page of, such as a triage card split into "2 of 3"; `cc-slack card-delete` with that id deletes every page that names it |
+| `parent` | with `group`, the id of the card this group card is a page of, such as a triage card split into "2 of 3"; `cc-slack card-fold` with that id folds every page that names it |
 | `key` | an id for a reply card that is neither waiting nor a group: posting a card with the same `key` again edits that card in place |
 
 A card's `body` takes markdown or Slack mrkdwn up to 40,000 characters and renders in Block Kit: bold, links, lists, tables, sections split under Slack's 3,000 limit. Every table draws as its own Slack table block, which Slack also draws in the preview under a link to the card. A table past Slack's 100 rows or 10,000 characters goes on in parts of at most 100 rows and 9,000 characters, each opening with the table's header and each in a message of its own, and a header with no row under it draws as one line; Slack refuses a message whose tables together run past 10,000 characters. A table is a markdown pipe table, or columns laid out in a code block: a line at the block's left edge with three or more columns two spaces apart, and two or more lines under it whose words start in those columns, draw as the table; any other line of the block stays code. A PR card's Show me draws the same way, each table as its own table block. A card shows the first 9,000 characters of its body, ending on a whole sentence, above its PRs. The rest stays behind Explain more, which posts it in the card's thread; nothing is cut.
@@ -61,7 +61,8 @@ A card with a `group` id is one group of rows on a cc-present board.
 cc-present posts it; you never write one by hand. Posting the same `group`
 again edits its card in place, unless the card gains a row its earlier card
 did not carry: then it posts as a new message at the bottom of the thread,
-so the user is notified, and the earlier card is deleted. A group with no
+so the user is notified, and the earlier card folds in place to link the new
+card. A group with no
 rows is posted only to edit an earlier card. A tap on a row's button goes to the board as that
 row's verdict through `cc-present slack-sync decided`, not to the session,
 and the row shows its answer. When the board refuses the tap, the row says
@@ -216,5 +217,6 @@ The user answers on whichever surface is in front of them. Whichever
 answer lands first wins. The other surface shows it, and the session gets
 one `slack.action` capture either way. A board answer's capture names the
 board, and its `via` carries the board's URL. `cc-slack card-answer` is
-the verb cc-present runs for a board answer, and `cc-slack card-delete` the
-one it runs when a card leaves the board; a session never needs either.
+the verb cc-present runs for a board answer, and `cc-slack card-fold`
+collapses a card in place to its question and settled line without deleting it;
+a session never needs either.
