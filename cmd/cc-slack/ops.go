@@ -3382,15 +3382,14 @@ func (a *app) handleCardDelete(hc daemon.HandlerCtx) daemon.Reply {
 	if b.URL == "" || b.Waits == "" {
 		return fail("card-delete needs url, the card's Slack permalink, and waits, the id it was posted under")
 	}
-	ref, err := parsePermalink(b.URL)
-	if err != nil {
-		return fail(err.Error())
+	if b.ChannelID == "" || b.TS == "" {
+		return fail(fmt.Sprintf("card-delete url %q names no Slack message", b.URL))
 	}
 	id, err := loadIdentity(hc.Ctx, hc.DB)
 	if err != nil {
 		return fail(err.Error())
 	}
-	deleted, err := a.cards.deleteCard(hc.Ctx, a.newAPI(id.Token), id.DMChannelID, ref.ts, b.Waits)
+	deleted, err := a.cards.deleteCard(hc.Ctx, a.newAPI(id.Token), id, b.ChannelID, b.messageThread(), b.TS, b.Waits)
 	if err != nil {
 		return fail(err.Error())
 	}

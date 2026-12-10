@@ -1316,7 +1316,7 @@ func cardDeleteCmd(d cmd.Deps) *cobra.Command {
 	)
 	c := &cobra.Command{
 		Use:   "card-delete",
-		Short: "Delete a card cc-slack posted in your DM, with every page it was split into, once the surface it mirrors, such as a cc-present board, drops it",
+		Short: "Delete a card cc-slack posted, with every page it was split into, once the surface it mirrors, such as a cc-present board, drops it",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			return runOp(c, d, f, opCardDelete, map[string]any{"waits": waits, "url": card})
