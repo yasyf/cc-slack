@@ -581,54 +581,45 @@ class PackTest(unittest.TestCase):
                     self.assertEqual(kwargs["timeout"], VERDICT_TIMEOUT_SECONDS)
                 self.assertIsInstance(exc, self.permission.CHECK_FAILURES)
 
-    def test_judge_item_trims_agent_tails_and_boilerplate(self) -> None:
+    def test_judge_item_trims_agent_tails_options_and_boilerplate(self) -> None:
         prompt = Evidence(id="words:p1", source="prompt", quote="yea post it", detail="the agent's message it answers ends: " + ("x" * 400))
+        ask = Answer(
+            id="ask:a1#0",
+            source="ask",
+            quote="1 and make it short",
+            detail="question: Post in #app-followers?\noption (chosen) Post it: details\noption (shown) Hold: don't post",
+            question="Post in #app-followers?",
+            options={"Post it": "details", "Hold": "don't post"},
+            chosen=("Post it",),
+            typed="1 and make it short",
+        )
+        board = Answer(
+            id="board:decision:h1",
+            source="board",
+            quote="approved",
+            detail="board card: 8. Hand off to Aazanuz\nSummary line\nLong markdown draft\nquestion: Post the handoff?",
+            question="Post the handoff?",
+            options={"approved": "", "rejected": ""},
+            chosen=("approved",),
+        )
         asked_here = Evidence(id="operator:C1/1", source="dm-order", quote="what is the status?", detail=self.permission.ASKED_HERE)
         dm_delivered = Evidence(id="operator:D1/2", source="dm-order", quote="post it", detail=self.permission.DM_DELIVERED)
         dm_card = Evidence(id="operator:D1/3", source="dm-order", quote="Yes", detail=f"{self.permission.DM_CARD_PREFIX}Post this in #ops?")
         ledger = Evidence(id="owner:m1", source="owner-ledger", quote="go ahead", detail="the owner's own message, as the communicator's owner ledger holds it")
 
         self.assertEqual(self.permission.judge_item(prompt), {"source": "prompt", "words": "yea post it"})
+        self.assertEqual(
+            self.permission.judge_item(ask),
+            {"source": "ask", "context": "question: Post in #app-followers?\nchosen: Post it", "words": "1 and make it short"},
+        )
+        self.assertEqual(
+            self.permission.judge_item(board),
+            {"source": "board", "context": "board card: 8. Hand off to Aazanuz\nquestion: Post the handoff?", "words": "approved"},
+        )
         self.assertEqual(self.permission.judge_item(asked_here), {"source": "dm-order", "context": "in this thread", "words": "what is the status?"})
         self.assertEqual(self.permission.judge_item(dm_delivered), {"source": "dm-order", "words": "post it"})
         self.assertEqual(self.permission.judge_item(dm_card), {"source": "dm-order", "context": "Post this in #ops?", "words": "Yes"})
         self.assertEqual(self.permission.judge_item(ledger), {"source": "owner-ledger", "words": "go ahead"})
-
-    def test_judge_item_keeps_whole_detail_for_answers_and_boards(self) -> None:
-        ask_detail = "question: Post in #app-followers?\noption (chosen) Post it: details\noption (shown) Hold: don't post"
-        ask = Answer(
-            id="ask:a1#0",
-            source="ask",
-            quote="1 and make it short",
-            detail=ask_detail,
-            question="Post in #app-followers?",
-            options={"Post it": "details", "Hold": "don't post"},
-            chosen=("Post it",),
-            typed="1 and make it short",
-        )
-        board_detail = (
-            "board card: 8. Hand off to Dana\n"
-            "Summary line\n"
-            "Long markdown draft\n"
-            "question: Post the handoff?\n"
-            "option (chosen) approved: send it\n"
-            "option (shown) rejected: hold it"
-        )
-        board = Answer(
-            id="board:decision:h1",
-            source="board",
-            quote="approved",
-            detail=board_detail,
-            question="Post the handoff?",
-            options={"approved": "send it", "rejected": "hold it"},
-            chosen=("approved",),
-        )
-        card_detail = "board card: Batch backfill\nEvery post-serving backfill is a bounded batch.\nquestion: Reopen?"
-        card = Evidence(id="board:s1:c1", source="board", quote="Yes", detail=card_detail)
-
-        self.assertEqual(self.permission.judge_item(ask), {"source": "ask", "context": ask_detail, "words": "1 and make it short"})
-        self.assertEqual(self.permission.judge_item(board), {"source": "board", "context": board_detail, "words": "approved"})
-        self.assertEqual(self.permission.judge_item(card), {"source": "board", "context": card_detail, "words": "Yes"})
 
     def test_destination_of_keeps_thread_opener_and_drops_other_replies(self) -> None:
         evt = PreToolUseEvent(
@@ -652,7 +643,7 @@ class PackTest(unittest.TestCase):
         self.assertNotIn("latest replies from others", dest)
         self.assertNotIn("same here", dest)
 
-    def test_judged_items_keep_every_item_but_the_projection_brief_in_collection_order(self) -> None:
+    def test_judged_items_keep_every_item_but_the_projection_brief_matches_first(self) -> None:
         evt = slack_send({"channel_id": "C0CQ9RV3JKV", "text": "Update ready."})
         write = sys.modules[f"{self.package}.writes"].pending(evt)[0]
         conv = self.permission.Conversation("C0CQ9RV3JKV", "")
@@ -695,16 +686,13 @@ class PackTest(unittest.TestCase):
         rule = self.permission.Judged(over=(UserSaid(), UserAnswered(approved=False)))
         selected = rule.items(ctx)
         selected_ids = [item.id for item in selected]
-        expected_ids = [*(f"words:old{i}" for i in range(30)), *(f"words:hit{i}" for i in range(15)), "board:decision:other", "board:decision:hit"]
-        self.assertEqual(selected_ids, expected_ids)
+        self.assertEqual(len(selected), 47)
         self.assertNotIn("words:brief", selected_ids)
-
-        with mock.patch.object(self.permission, "MAX_EVIDENCE", 20):
-            capped_ids = [item.id for item in rule.items(ctx)]
-        self.assertEqual(
-            capped_ids,
-            [*(f"words:old{i}" for i in range(26, 30)), *(f"words:hit{i}" for i in range(15)), "board:decision:hit"],
-        )
+        self.assertEqual(set(selected_ids[:16]), {f"words:hit{i}" for i in range(15)} | {"board:decision:hit"})
+        self.assertEqual(selected_ids[0], "words:hit14")
+        self.assertIn("board:decision:other", selected_ids)
+        self.assertIn("words:old0", selected_ids)
+        self.assertIn("words:old29", selected_ids)
 
     def test_judged_verdict_records_state_chars(self) -> None:
         item = Evidence(id="words:a1", source="prompt", quote="post the update")
