@@ -226,6 +226,10 @@ def holds_name(text: str, name: str) -> bool:
     return holds(text.casefold(), name.casefold())
 
 
+def holds_channel(text: str, name: str) -> bool:
+    return bool(re.search(rf"(?<![\w-]){re.escape(name.casefold())}(?![\w-])", text.casefold()))
+
+
 def names_person(text: str, name: str) -> bool:
     parts = name.split()
     return any(holds_name(text, form) for form in (name, parts[0], f"{parts[0]} {parts[-1][0]}") if form)
@@ -278,7 +282,7 @@ def slack_links(text: str) -> list[tuple[str, str, str]]:
 class ChannelRead(dict[str, Any]):
     @property
     def names(self) -> list[str]:
-        return [f"#{name}" for name in (self["name"], *self.get("previous_names", []))] if self else []
+        return [f"#{name}" for name in (self.get("name"), *self.get("previous_names", ())) if name] if self else []
 
 
 def cc_slack(*args: str) -> dict[str, Any]:
@@ -541,8 +545,10 @@ class UnjudgedGrant(CustomTicketCondition):
         return [ruling_evidence(found.answer)]
 
 
-def recorded_for(answer: dict[str, Any], channel: str) -> bool:
-    return f"{GRANT_LABEL}{channel}" in answer.get("tags", ()) or holds(f"{answer['title']}\n{answer['body']}", channel)
+def recorded_for(answer: dict[str, Any], channel: str, names: Sequence[str] = ()) -> bool:
+    tags = answer.get("tags", ())
+    text = f"{answer['title']}\n{answer['body']}"
+    return f"{GRANT_LABEL}{channel}" in tags or holds(text, channel) or (OWNER in tags and any(holds_channel(text, name) for name in names))
 
 
 @dataclass(frozen=True, slots=True)
@@ -552,7 +558,10 @@ class RecordedWords(CustomTicketCondition):
         if found.answer is not None and not found.grants:
             return None
         channel = ctx.place["channel"]
-        return [ruling_evidence(answer) for answer in live_answers(ctx, channel) if recorded_for(answer, channel)] or None
+        if not (answers := live_answers(ctx, channel)):
+            return None
+        names = channel_of(ctx).names
+        return [ruling_evidence(answer) for answer in answers if recorded_for(answer, channel, names)] or None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1533,6 +1542,16 @@ OWNER_ORDER = LABELED_GRANT | {
     "tags": ["owner:m12", "scope:durable", "slack"],
 }
 OWNER_ORDER_PERMITS = jev(ruling_evidence(OWNER_ORDER).id)
+NAMED_IN_CHANNEL = {
+    "id": "f10df10df10df10d",
+    "title": "Where should the lane share updates?",
+    "body": "share it in #app-followers",
+    "updated_at": "2026-10-02T00:00:00Z",
+    "tags": ["from:owner", "scope:durable"],
+    "superseded_by": None,
+}
+NAMED_IN_CHANNEL_PERMITS = jev(ruling_evidence(NAMED_IN_CHANNEL).id)
+LANE_BRIEF_PATH = "/work/lanes/comms/brief.md"
 THREAD_GRANT_PERMITS = jev(ruling_evidence(THREAD_GRANT).id)
 THREAD_REVOKED = THREAD_GRANT | {"id": "e2e2e2e2e2e2e2e2", "updated_at": "2026-11-03T06:00:00Z", "tags": ["owner-ruling", f"slack-revoke:{FOLLOWERS}/{DANA_THREAD}"]}
 RELAYED = 'Orders: owner:m12. Owner, verbatim: "let dana know the fix landed, in her thread"'
@@ -2168,6 +2187,58 @@ on(
                 },
             )
             >> Block(pattern=re.escape(f'"title": "{DANA_CARD}"')),
+            case(
+                LANDED,
+                tool="slack_send",
+                **said(LANE_BRIEF_PATH),
+                commands={
+                    f"{CC_SLACK} dm-peer": (1, "must not call dm-peer"),
+                    f"{CC_SLACK} grants": (1, "must not call grants"),
+                    f"{CC_SLACK} answers": (1, "must not call answers"),
+                    f"{CC_SLACK} channel-info": (1, "must not call channel-info"),
+                    f"{CC_SLACK} rooms announced": (1, "must not call rooms announced"),
+                    f"{CC_SLACK} permission-reads": permission_reads_payload(
+                        answers={"ok": {"answers": [NAMED_IN_CHANNEL]}},
+                        channel_info={"ok": {"id": FOLLOWERS, "name": "app-followers"}},
+                        rooms={"ok": {"announced_in": []}},
+                    ),
+                },
+                decide=NAMED_IN_CHANNEL_PERMITS,
+            )
+            >> ALLOW,
+            case(
+                LANDED,
+                tool="slack_send",
+                **said(LANE_BRIEF_PATH),
+                commands=ruled(NAMED_IN_CHANNEL | {"body": "share it in #app-updates"})
+                | {f"{CC_SLACK} channel-info --channel {FOLLOWERS}": json.dumps({"id": FOLLOWERS, "name": "app-followers", "previous_names": ["app-updates"]})},
+                decide=NAMED_IN_CHANNEL_PERMITS,
+            )
+            >> ALLOW,
+            case(
+                LANDED,
+                tool="slack_send",
+                **said(LANE_BRIEF_PATH),
+                commands=ruled(NAMED_IN_CHANNEL | {"body": "share it in #app-followers-archive"}),
+                decide=NAMED_IN_CHANNEL_PERMITS,
+            )
+            >> DENY,
+            case(
+                LANDED,
+                tool="slack_send",
+                **said(LANE_BRIEF_PATH),
+                commands=ruled(NAMED_IN_CHANNEL | {"tags": ["scope:durable"]}),
+                decide=NAMED_IN_CHANNEL_PERMITS,
+            )
+            >> DENY,
+            case(
+                LANDED,
+                tool="slack_send",
+                **said(LANE_BRIEF_PATH),
+                commands=ruled(NAMED_IN_CHANNEL, REVOKED),
+                decide=NAMED_IN_CHANNEL_PERMITS,
+            )
+            >> DENY,
             *fixture_cases().items(),
         ]
     ),
