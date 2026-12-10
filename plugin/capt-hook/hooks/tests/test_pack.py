@@ -643,7 +643,7 @@ class PackTest(unittest.TestCase):
         self.assertNotIn("latest replies from others", dest)
         self.assertNotIn("same here", dest)
 
-    def test_judged_items_drops_projection_brief_ranks_matches_and_caps(self) -> None:
+    def test_judged_items_keep_every_item_but_the_projection_brief_matches_first(self) -> None:
         evt = slack_send({"channel_id": "C0CQ9RV3JKV", "text": "Update ready."})
         write = sys.modules[f"{self.package}.writes"].pending(evt)[0]
         conv = self.permission.Conversation("C0CQ9RV3JKV", "")
@@ -686,14 +686,13 @@ class PackTest(unittest.TestCase):
         rule = self.permission.Judged(over=(UserSaid(), UserAnswered(approved=False)))
         selected = rule.items(ctx)
         selected_ids = [item.id for item in selected]
-        self.assertEqual(len(selected), self.permission.MAX_EVIDENCE)
+        self.assertEqual(len(selected), 47)
         self.assertNotIn("words:brief", selected_ids)
-        self.assertNotIn("board:decision:other", selected_ids)
-        self.assertNotIn("words:old0", selected_ids)
-        self.assertIn("words:hit14", selected_ids)
-        self.assertIn("board:decision:hit", selected_ids)
-        self.assertIn("words:old29", selected_ids)
+        self.assertEqual(set(selected_ids[:16]), {f"words:hit{i}" for i in range(15)} | {"board:decision:hit"})
         self.assertEqual(selected_ids[0], "words:hit14")
+        self.assertIn("board:decision:other", selected_ids)
+        self.assertIn("words:old0", selected_ids)
+        self.assertIn("words:old29", selected_ids)
 
     def test_judged_verdict_records_state_chars(self) -> None:
         item = Evidence(id="words:a1", source="prompt", quote="post the update")
