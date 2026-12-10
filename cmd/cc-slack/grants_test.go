@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -580,5 +581,57 @@ func TestAnswerCacheForChannelMatchesOwnerHashNames(t *testing.T) {
 	}
 	if ids := answerIDs(t, byText); !slices.Equal(ids, []string{"cur", "nonowner", "both"}) {
 		t.Fatalf("forChannel(#app-followers) = %v, want [cur nonowner both]", ids)
+	}
+}
+
+func TestAnswerCacheForPlaceRanksAndBounds(t *testing.T) {
+	t.Parallel()
+	repo := filepath.Join(t.TempDir(), "repo")
+	initFakeGitRepo(t, repo)
+
+	rows := []map[string]any{
+		{"id": "dm-match", "title": "Cache rollout?", "body": "Post the cache migration rollout summary in D0OWNDM0001", "updated_at": "2026-10-01T00:00:00Z", "tags": []string{"from:owner", "scope:durable"}},
+		{"id": "peer-match", "title": "Notify owner", "body": "Tell U0OWNER0001 when done", "retrieval_text": "cache migration", "updated_at": "2026-10-01T00:01:00Z", "tags": []string{"from:owner", "scope:durable"}},
+		{"id": "both-dm", "title": "DM note", "body": "D0OWNDM0001 for U0OWNER0001", "updated_at": "2026-10-16T10:08:00Z", "tags": []string{"from:owner"}},
+		{"id": "tag-peer", "title": "Peer grant", "body": "Allowed", "updated_at": "2026-10-16T10:09:00Z", "tags": []string{"slack-grant:U0OWNER0001"}},
+		{"id": "other-chan", "title": "Other", "body": "Post the cache migration rollout summary in C0OTHER0001", "updated_at": "2026-10-16T10:10:00Z", "tags": []string{"from:owner"}},
+	}
+	for i := range 8 {
+		rows = append(rows, map[string]any{
+			"id":         fmt.Sprintf("noise-%d", i),
+			"title":      "Billing check",
+			"body":       "Hold billing alert in D0OWNDM0001",
+			"updated_at": fmt.Sprintf("2026-10-16T10:%02d:00Z", i),
+			"tags":       []string{"from:owner", "scope:ephemeral"},
+		})
+	}
+
+	c := newAnswerCache()
+	c.run = func(_ context.Context, _ string) ([]byte, error) {
+		return json.Marshal(rows)
+	}
+
+	ranked, err := c.forPlace(t.Context(), repo, []string{"D0OWNDM0001", "U0OWNER0001"}, nil, "cache migration rollout summary", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids := answerIDs(t, ranked); !slices.Equal(ids, []string{"dm-match", "peer-match", "tag-peer", "both-dm", "noise-7"}) {
+		t.Fatalf("ranked = %v, want [dm-match peer-match tag-peer both-dm noise-7]", ids)
+	}
+
+	emptyQuery, err := c.forPlace(t.Context(), repo, []string{"D0OWNDM0001", "U0OWNER0001"}, nil, "", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids := answerIDs(t, emptyQuery); !slices.Equal(ids, []string{"noise-7", "both-dm", "tag-peer"}) {
+		t.Fatalf("emptyQuery = %v, want [noise-7 both-dm tag-peer]", ids)
+	}
+
+	unmatched, err := c.forPlace(t.Context(), repo, []string{"D0OWNDM0001", "U0OWNER0001"}, nil, "unmatched", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids := answerIDs(t, unmatched); !slices.Equal(ids, []string{"tag-peer", "both-dm", "noise-7", "noise-6", "noise-5"}) {
+		t.Fatalf("unmatched = %v, want [tag-peer both-dm noise-7 noise-6 noise-5]", ids)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -405,5 +406,85 @@ func TestPermissionReadsAnswersIncludesOwnerHashNames(t *testing.T) {
 	dmAnswers := decodePart[grantsResult](t, dm, "answers")
 	if ids := answerIDs(t, dmAnswers.Answers); len(ids) != 0 {
 		t.Fatalf("DM answers = %v, want empty", ids)
+	}
+}
+
+func TestPermissionReadsRanksAndBoundsDMAndChannelAnswers(t *testing.T) {
+	repo := filepath.Join(t.TempDir(), "repo")
+	initFakeGitRepo(t, repo)
+	const (
+		followers = "C0APPFOLLOW"
+		priyaDM   = "D0PRIYADM01"
+		priyaUser = "U0PRIYA0001"
+	)
+	payload := []map[string]any{
+		{"id": "dm-conv", "title": "Search outage", "body": "Post the search outage summary in " + priyaDM, "updated_at": "2026-10-01T00:00:00Z", "tags": []string{"from:owner", "scope:durable"}, "superseded_by": nil},
+		{"id": "dm-peer", "title": "Priya update", "body": "Tell <@" + priyaUser + "> the search outage is fixed", "updated_at": "2026-10-01T00:01:00Z", "tags": []string{"from:owner", "scope:durable"}, "superseded_by": nil},
+		{"id": "ch-hash", "title": "Search outage update", "body": "Share the search outage update in #app-followers", "updated_at": "2026-10-01T00:00:00Z", "tags": []string{"from:owner", "scope:durable"}, "superseded_by": nil},
+		{"id": "ch-id", "title": "Incident notes", "body": "Post search outage notes in " + followers, "updated_at": "2026-10-01T00:01:00Z", "tags": []string{"scope:durable"}, "superseded_by": nil},
+	}
+	for i := range 8 {
+		payload = append(payload,
+			map[string]any{
+				"id":            fmt.Sprintf("dm-noise-%d", i),
+				"title":         "Weekly metric",
+				"body":          "Hold weekly metric in " + priyaDM,
+				"updated_at":    fmt.Sprintf("2026-10-16T10:%02d:00Z", i),
+				"tags":          []string{"from:owner", "scope:ephemeral"},
+				"superseded_by": nil,
+			},
+			map[string]any{
+				"id":            fmt.Sprintf("ch-noise-%d", i),
+				"title":         "Weekly metric",
+				"body":          "Hold weekly metric in #app-followers",
+				"updated_at":    fmt.Sprintf("2026-10-16T10:%02d:00Z", i),
+				"tags":          []string{"from:owner", "scope:ephemeral"},
+				"superseded_by": nil,
+			},
+		)
+	}
+
+	l := startDaemon(t, func(a *app) {
+		a.answers.run = func(_ context.Context, _ string) ([]byte, error) {
+			return json.Marshal(payload)
+		}
+	})
+	loggedIn(t, l)
+	l.slack.list(slack.Channel{
+		GroupConversation: slack.GroupConversation{
+			Conversation: slack.Conversation{ID: followers, PreviousNames: []string{"app-updates"}},
+			Name:         "app-followers",
+		},
+	})
+	l.slack.setUser(&slack.User{ID: priyaUser, Name: "priya", RealName: "Priya Example"})
+	l.slack.setDM(priyaDM, priyaUser)
+
+	dm := callPermissionReads(t, l, map[string]any{
+		"repo_root":  repo,
+		"channel_id": priyaDM,
+		"query":      "The search outage summary is ready",
+	})
+	dmAnswers := decodePart[grantsResult](t, dm, "answers")
+	if ids := answerIDs(t, dmAnswers.Answers); !slices.Equal(ids, []string{"dm-conv", "dm-peer", "dm-noise-7", "dm-noise-6", "dm-noise-5"}) {
+		t.Fatalf("DM ranked answers = %v, want [dm-conv dm-peer dm-noise-7 dm-noise-6 dm-noise-5]", ids)
+	}
+
+	dmNoQuery := callPermissionReads(t, l, map[string]any{
+		"repo_root":  repo,
+		"channel_id": priyaDM,
+	})
+	dmBounded := decodePart[grantsResult](t, dmNoQuery, "answers")
+	if ids := answerIDs(t, dmBounded.Answers); !slices.Equal(ids, []string{"dm-noise-3", "dm-noise-4", "dm-noise-5", "dm-noise-6", "dm-noise-7"}) {
+		t.Fatalf("DM bounded answers = %v, want [dm-noise-3 dm-noise-4 dm-noise-5 dm-noise-6 dm-noise-7]", ids)
+	}
+
+	ch := callPermissionReads(t, l, map[string]any{
+		"repo_root":  repo,
+		"channel_id": followers,
+		"query":      "The search outage update is live",
+	})
+	chAnswers := decodePart[grantsResult](t, ch, "answers")
+	if ids := answerIDs(t, chAnswers.Answers); !slices.Equal(ids, []string{"ch-hash", "ch-id", "ch-noise-7", "ch-noise-6", "ch-noise-5"}) {
+		t.Fatalf("channel ranked answers = %v, want [ch-hash ch-id ch-noise-7 ch-noise-6 ch-noise-5]", ids)
 	}
 }

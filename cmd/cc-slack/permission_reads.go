@@ -92,15 +92,25 @@ func (a *app) handlePermissionReads(hc daemon.HandlerCtx) daemon.Reply {
 		defer wg.Done()
 		peerRes, peerReply := a.dmPeerFor(hc.Ctx, hc.DB, b.ChannelID)
 		res.DMPeer = partFromReply(peerReply)
+		channels := []string{b.ChannelID}
 		var names []string
-		if peerReply.OK && peerRes.Peer == "" {
-			info, infoReply := a.channelInfoFor(hc.Ctx, hc.DB, b.ChannelID)
-			res.ChannelInfo = partFromReply(infoReply)
-			if infoReply.OK {
-				names = channelNames(info)
+		if peerReply.OK {
+			switch {
+			case peerRes.Peer == "":
+				info, infoReply := a.channelInfoFor(hc.Ctx, hc.DB, b.ChannelID)
+				res.ChannelInfo = partFromReply(infoReply)
+				if infoReply.OK {
+					names = channelNames(info)
+				}
+			case peerRes.Peer != b.ChannelID:
+				channels = append(channels, peerRes.Peer)
 			}
 		}
-		res.Answers = partFromReply(a.answersFor(hc.Ctx, repo, "", b.ChannelID, names...))
+		limit := b.Limit
+		if limit <= 0 {
+			limit = permissionAnswersLimit
+		}
+		res.Answers = partFromReply(a.placeAnswersFor(hc.Ctx, repo, channels, names, b.Query, limit))
 	}()
 	go func() {
 		defer wg.Done()
@@ -134,7 +144,7 @@ func (a *app) handlePermissionReads(hc daemon.HandlerCtx) daemon.Reply {
 
 func permissionReadsCmd(d cmd.Deps) *cobra.Command {
 	var f sessionFlags
-	var repo, channel, thread, tag, owner, since string
+	var repo, channel, thread, tag, owner, since, query string
 	c := &cobra.Command{
 		Use:    "permission-reads",
 		Hidden: true,
@@ -148,6 +158,7 @@ func permissionReadsCmd(d cmd.Deps) *cobra.Command {
 				"tag":        tag,
 				"owner":      owner,
 				"since_ts":   since,
+				"query":      query,
 			})
 		},
 	}
@@ -158,5 +169,6 @@ func permissionReadsCmd(d cmd.Deps) *cobra.Command {
 	c.Flags().StringVar(&tag, "tag", "", "exact cc-notes tag for the board part (omits board when empty)")
 	c.Flags().StringVar(&owner, "owner", "", "the agent id the message reached, empty for the top-level session")
 	c.Flags().StringVar(&since, "since", "", "count the thread's cached messages newer than this ts")
+	c.Flags().StringVar(&query, "query", "", "write text used to rank candidate answers")
 	return c
 }
