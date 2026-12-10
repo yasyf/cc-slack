@@ -688,7 +688,19 @@ def destination_of(ctx: Context) -> str:
 
 
 def judge_write(ctx: Context) -> dict[str, Any]:
-    return {"destination": destination_of(ctx)} | {key: value for key, value in ctx.action.payload.items() if value}
+    return {"destination": destination_of(ctx)} | {key: value for key, value in ctx.action.payload.items() if value} | replaced_message(ctx)
+
+
+def replaced_message(ctx: Context) -> dict[str, str]:
+    write = pending(live(ctx))[0]
+    if write.verb not in ("edit", "delete"):
+        return {}
+    conv = conversation_of(ctx)
+    messages = thread_of(ctx).messages if conv.thread else read_thread(Conversation(conv.channel, write.ts)).messages
+    if (message := next((found for found in messages if found.ts == write.ts), None)) is None:
+        return {}
+    author = "the agent's own message" if message.from_claude else f"a message by {message.user_name}"
+    return {"replaces": f"{author}, now reading: {message.text[:SHOWN]}"}
 
 
 def judge_item(item: Evidence) -> dict[str, Any]:
