@@ -2179,7 +2179,7 @@ func TestDMPeerNamesThePersonADMReaches(t *testing.T) {
 	if err := json.Unmarshal(l.do(opChannelInfo, map[string]string{"channel_id": testChannel}).Body, &cached); err != nil {
 		t.Fatal(err)
 	}
-	if cached.ID != testChannel || cached.Name != strings.ToLower(testChannel) {
+	if want := strings.ToLower(testChannel); cached.ID != testChannel || cached.Name != want {
 		t.Fatalf("channel-info after dm-peer = %+v, want cached %s", cached, testChannel)
 	}
 }
