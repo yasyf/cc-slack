@@ -999,32 +999,35 @@ func (l *liveCards) forget(t *liveThread, ts string) {
 	maps.DeleteFunc(t.Waiting, at)
 	maps.DeleteFunc(t.Groups, at)
 	maps.DeleteFunc(t.Keyed, at)
+	t.PRCards = slices.DeleteFunc(t.PRCards, func(m *liveMessage) bool { return m.TS == ts })
 	if t.Root == nil && t.Reply == nil && len(t.Waiting)+len(t.Groups)+len(t.Keyed)+len(t.PRCards) == 0 {
 		delete(l.threads, threadKey(t.Channel, t.Thread))
 	}
 }
 
-func (l *liveCards) deleteCard(ctx context.Context, api slackAPI, id identity, channel, thread, ts, waits string) (int, error) {
+func (l *liveCards) deleteCard(ctx context.Context, api slackAPI, id identity, channel, thread, ts, waits string) (int, int, error) {
 	l.mu.Lock()
 	t, first := l.liveMessage(channel, ts)
 	pages := l.cardPages(channel, t, first, ts, waits)
 	l.mu.Unlock()
-	deleted := 0
+	deleted, folded := 0, 0
 	if first == nil {
-		n, err := deleteForgottenCard(ctx, api, id, channel, thread, ts, waits)
-		deleted += n
+		d, f, err := deleteForgottenCard(ctx, api, id, channel, thread, ts, waits)
+		deleted += d
+		folded += f
 		if err != nil {
-			return deleted, err
+			return deleted, folded, err
 		}
 	}
-	for key, posts := range pages {
-		n, err := l.deletePosts(ctx, api, channel, key, posts)
-		deleted += n
+	for _, key := range slices.Sorted(maps.Keys(pages)) {
+		d, f, err := l.deletePosts(ctx, api, id, channel, key, pages[key])
+		deleted += d
+		folded += f
 		if err != nil {
-			return deleted, err
+			return deleted, folded, err
 		}
 	}
-	return deleted, nil
+	return deleted, folded, nil
 }
 
 func (l *liveCards) cardPages(channel string, t *liveThread, first *liveMessage, ts, waits string) map[string][]string {
@@ -1057,26 +1060,64 @@ func (l *liveCards) cardPages(channel string, t *liveThread, first *liveMessage,
 	return pages
 }
 
-func deleteForgottenCard(ctx context.Context, api slackAPI, id identity, channel, thread, ts, waits string) (int, error) {
-	m, found, err := fetchCardMessage(ctx, api, channel, thread, ts)
+func deleteForgottenCard(ctx context.Context, api slackAPI, id identity, channel, thread, ts, waits string) (int, int, error) {
+	m, found, humanReply, err := fetchCardThread(ctx, api, id, channel, thread, ts)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	if !found {
-		return 1, nil
+		return 1, 0, nil
 	}
 	if err := checkCardMessage(id, m, ts, waits); err != nil {
-		return 0, err
+		return 0, 0, err
+	}
+	if humanReply {
+		return foldCardMessage(ctx, api, channel, ts, m, "", "")
 	}
 	if _, _, err := api.DeleteMessageContext(ctx, channel, ts); err != nil && !goneCardCodes[errorCode(err)] {
-		return 0, fmt.Errorf("delete card %s: %w", ts, err)
+		return 0, 0, fmt.Errorf("delete card %s: %w", ts, err)
 	}
-	return 1, nil
+	return 1, 0, nil
 }
 
-func fetchCardMessage(ctx context.Context, api slackAPI, channel, thread, ts string) (slack.Message, bool, error) {
+func fetchCardThread(ctx context.Context, api slackAPI, id identity, channel, thread, ts string) (slack.Message, bool, bool, error) {
+	if thread != "" && thread != ts {
+		m, found, err := fetchCardReply(ctx, api, channel, thread, ts)
+		return m, found, false, err
+	}
+	var card slack.Message
+	cursor := ""
+	for range maxPages {
+		msgs, more, next, err := api.GetConversationRepliesContext(ctx, &slack.GetConversationRepliesParameters{
+			ChannelID: channel, Timestamp: ts, Cursor: cursor, Limit: pageLimit, IncludeAllMetadata: true,
+		})
+		if err != nil {
+			if goneCardCodes[errorCode(err)] {
+				return slack.Message{}, false, false, nil
+			}
+			return slack.Message{}, false, false, fmt.Errorf("read card %s: %w", ts, err)
+		}
+		if cursor == "" {
+			at := slices.IndexFunc(msgs, func(m slack.Message) bool { return m.Timestamp == ts })
+			if at < 0 || msgs[at].SubType == "tombstone" {
+				return slack.Message{}, false, false, nil
+			}
+			card = msgs[at]
+		}
+		if slices.ContainsFunc(msgs, func(r slack.Message) bool { return r.Timestamp != ts && isHumanReply(id, r) }) {
+			return card, true, true, nil
+		}
+		if !more || next == "" {
+			return card, true, false, nil
+		}
+		cursor = next
+	}
+	return slack.Message{}, false, false, fmt.Errorf("read card %s: thread runs past %d messages", ts, maxPages*pageLimit)
+}
+
+func fetchCardReply(ctx context.Context, api slackAPI, channel, thread, ts string) (slack.Message, bool, error) {
 	msgs, _, _, err := api.GetConversationRepliesContext(ctx, &slack.GetConversationRepliesParameters{
-		ChannelID: channel, Timestamp: cmp.Or(thread, ts), Oldest: ts, Latest: ts, Inclusive: true, Limit: pageLimit, IncludeAllMetadata: true,
+		ChannelID: channel, Timestamp: thread, Oldest: ts, Latest: ts, Inclusive: true, Limit: pageLimit, IncludeAllMetadata: true,
 	})
 	if err != nil {
 		if goneCardCodes[errorCode(err)] {
@@ -1089,6 +1130,11 @@ func fetchCardMessage(ctx context.Context, api slackAPI, channel, thread, ts str
 		return slack.Message{}, false, nil
 	}
 	return msgs[at], true, nil
+}
+
+func isHumanReply(id identity, m slack.Message) bool {
+	m = dashboardWords(id, m)
+	return m.User != "" && m.BotID == "" && m.SubType != "bot_message" && routedSubtypes[m.SubType] && !id.fromClaude(m)
 }
 
 func checkCardMessage(id identity, m slack.Message, ts, waits string) error {
@@ -1133,6 +1179,9 @@ func cardBlockMarker(block slack.Block) (bool, string) {
 	case *slack.ActionBlock:
 		return actionBlockMarker(b)
 	case *slack.SectionBlock:
+		if b.BlockID == cardFoldedBlock {
+			return true, ""
+		}
 		if strings.HasPrefix(b.BlockID, cardOptionBlock) && b.Accessory != nil && b.Accessory.ButtonElement != nil {
 			if w, ok := actionWaitsID(b.Accessory.ButtonElement.ActionID); ok {
 				return true, w
@@ -1181,15 +1230,19 @@ func actionWaitsID(actionID string) (string, bool) {
 	return "", false
 }
 
-func (l *liveCards) deletePosts(ctx context.Context, api slackAPI, channel, key string, posts []string) (int, error) {
+func (l *liveCards) deletePosts(ctx context.Context, api slackAPI, id identity, channel, key string, posts []string) (int, int, error) {
 	defer l.drawLock(key)()
 	var gone []string
+	var deleted, folded int
 	var failed error
 	for _, post := range posts {
-		if _, _, err := api.DeleteMessageContext(ctx, channel, post); err != nil && !goneCardCodes[errorCode(err)] {
-			failed = fmt.Errorf("delete card %s: %w", post, err)
+		d, f, err := l.deleteOrFoldPost(ctx, api, id, channel, key, post)
+		if err != nil {
+			failed = err
 			break
 		}
+		deleted += d
+		folded += f
 		gone = append(gone, post)
 	}
 	l.mu.Lock()
@@ -1200,7 +1253,83 @@ func (l *liveCards) deletePosts(ctx context.Context, api slackAPI, channel, key 
 		}
 	}
 	l.save([]string{key}, nil)
-	return len(gone), failed
+	return deleted, folded, failed
+}
+
+func (l *liveCards) deleteOrFoldPost(ctx context.Context, api slackAPI, id identity, channel, key, post string) (int, int, error) {
+	thread, title, settled := l.storeFoldInfo(key, post)
+	m, found, humanReply, err := fetchCardThread(ctx, api, id, channel, thread, post)
+	if err != nil {
+		return 0, 0, err
+	}
+	if !found {
+		return 1, 0, nil
+	}
+	if humanReply {
+		return foldCardMessage(ctx, api, channel, post, m, title, settled)
+	}
+	if _, _, err := api.DeleteMessageContext(ctx, channel, post); err != nil && !goneCardCodes[errorCode(err)] {
+		return 0, 0, fmt.Errorf("delete card %s: %w", post, err)
+	}
+	return 1, 0, nil
+}
+
+func (l *liveCards) storeFoldInfo(key, post string) (thread, title, settled string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	t, ok := l.threads[key]
+	if !ok {
+		return "", "", ""
+	}
+	thread = t.Thread
+	var m *liveMessage
+	for _, msg := range t.messages() {
+		if msg != nil && msg.TS == post {
+			m = msg
+			break
+		}
+	}
+	if m == nil {
+		return thread, "", ""
+	}
+	now := l.now()
+	title = withoutHidden(m.Card.Title)
+	switch {
+	case m.Tapped != "":
+		settled = m.Tapped
+	case m.Card.Waits != "":
+		if ans, done := t.Answers[m.Card.Waits]; done {
+			settled = ans.line(m.TS, now)
+		}
+	case m.Card.Group != "":
+		var lines []string
+		for _, r := range m.Card.Rows {
+			if ans, done := t.Answers[r.ID]; done {
+				lines = append(lines, ans.line(m.TS, now))
+			}
+		}
+		settled = strings.Join(lines, " · ")
+	}
+	if settled == "" {
+		settled = m.Card.ended(l.refs)
+	}
+	return thread, title, settled
+}
+
+func foldCardMessage(ctx context.Context, api slackAPI, channel, ts string, m slack.Message, title, settled string) (int, int, error) {
+	if alreadyFolded(m.Blocks.BlockSet) {
+		return 0, 1, nil
+	}
+	title = cmp.Or(withoutHidden(title), messageTitle(m))
+	settled = cmp.Or(settled, settledLineFromBlocks(m.Blocks.BlockSet))
+	text, blocks := foldedCard(title, settled)
+	if err := updateMessage(ctx, api, channel, ts, text, blocks); err != nil {
+		if goneCardCodes[errorCode(err)] {
+			return 1, 0, nil
+		}
+		return 0, 0, fmt.Errorf("fold card %s: %w", ts, err)
+	}
+	return 0, 1, nil
 }
 
 func (l *liveCards) dropReplaced(into *liveThread, replaces string, placed *liveMessage) []string {

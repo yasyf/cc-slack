@@ -1273,6 +1273,9 @@ func (p *poller) settleWaits(ctx context.Context, id identity, w waitsAnswer) (c
 }
 
 func (w waitsAnswer) answeredLine(now time.Time) string {
+	if !w.other && w.via == "" {
+		return answeredLine(w.tap.Label, w.at, now)
+	}
 	answer := "✓ *" + mrkdwnEscapes.Replace(w.tap.Label) + "* · answered "
 	if w.other {
 		answer = "✓ *Other:* " + mrkdwnEscapes.Replace(clipRunes(w.tap.Label, cardMaxDetailLen)) + " · answered "
