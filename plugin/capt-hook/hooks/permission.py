@@ -684,28 +684,6 @@ def judge_write(ctx: Context) -> dict[str, Any]:
     return {"destination": destination_of(ctx)} | {key: value for key, value in ctx.action.payload.items() if value}
 
 
-def answer_context(item: Evidence) -> str:
-    first = item.quote.splitlines()[0].strip() if item.quote.strip() else ""
-    if isinstance(item, Answer):
-        parts: list[str] = []
-        if item.source == "board" and item.detail.startswith("board card: "):
-            title = item.detail.splitlines()[0]
-            if title.removeprefix("board card: ").strip() != item.question.strip():
-                parts.append(title)
-        if item.question:
-            parts.append(f"question: {item.question}")
-        if item.chosen and ", ".join(item.chosen) != first:
-            parts.append(f"chosen: {', '.join(item.chosen)}")
-        return "\n".join(parts)
-    title = next((line for line in item.detail.splitlines() if line.startswith("board card: ")), "")
-    question = next((line for line in item.detail.splitlines() if line.startswith("question: ")), "")
-    parts = [line for line in (title if title and title.removeprefix("board card: ").strip() != question.removeprefix("question: ").strip() else "", question) if line]
-    chosen = [line.removeprefix("option (chosen) ").partition(":")[0].strip() for line in item.detail.splitlines() if line.startswith("option (chosen) ")]
-    if chosen and ", ".join(chosen) != first:
-        parts.append(f"chosen: {', '.join(chosen)}")
-    return "\n".join(parts)
-
-
 def item_context(item: Evidence) -> str:
     if item.source in ("prompt", "queued", "plan", "instruction", "owner-ledger"):
         return ""
@@ -715,8 +693,6 @@ def item_context(item: Evidence) -> str:
         if item.detail.startswith(DM_CARD_PREFIX):
             return item.detail.removeprefix(DM_CARD_PREFIX)
         return ""
-    if isinstance(item, Answer) or item.source in ("ask", "board", "card"):
-        return answer_context(item)
     return item.detail
 
 
@@ -824,7 +800,7 @@ class Judged(CustomTicketCondition):
                     collected[item.id] = (max(prev[0], score), pos, chosen)
                 pos += 1
         ranked = sorted(collected.values(), key=lambda entry: (entry[0], entry[2].said_at or MIN_TIME, entry[1]), reverse=True)
-        return [entry[2] for entry in ranked[:MAX_EVIDENCE]]
+        return [entry[2] for entry in sorted(ranked[:MAX_EVIDENCE], key=lambda entry: entry[1])]
 
     def verdict(self, ctx: Context, items: Sequence[Evidence]) -> Verdict:
         evt = live(ctx)
