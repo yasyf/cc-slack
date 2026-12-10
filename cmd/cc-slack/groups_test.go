@@ -287,13 +287,16 @@ func TestAPRCardRowNeedsAPR(t *testing.T) {
 	}
 }
 
+type cardDeleteResult struct {
+	Deleted int `json:"deleted"`
+	Folded  int `json:"folded"`
+}
+
 func cardDeleted(t *testing.T, l *liveDaemon, waits string, first postedCard, want ...postedCard) {
 	t.Helper()
-	var res struct {
-		Deleted int `json:"deleted"`
-	}
-	if err := json.Unmarshal(l.do(opCardDelete, map[string]any{"waits": waits, "url": first.url()}).Body, &res); err != nil || res.Deleted != len(want) {
-		t.Fatalf("card-delete = %+v, %v; want its %d pages deleted", res, err, len(want))
+	var res cardDeleteResult
+	if err := json.Unmarshal(l.do(opCardDelete, map[string]any{"waits": waits, "url": first.url()}).Body, &res); err != nil || res.Deleted != len(want) || res.Folded != 0 {
+		t.Fatalf("card-delete = %+v, %v; want its %d pages deleted and 0 folded", res, err, len(want))
 	}
 	gone := make([]string, 0, len(want))
 	for _, d := range l.slack.deleted() {
@@ -321,15 +324,32 @@ func cardDeleted(t *testing.T, l *liveDaemon, waits string, first postedCard, wa
 	}
 }
 
-func deleteCardCount(t *testing.T, l *liveDaemon, waits, link string) int {
+func deleteCardResult(t *testing.T, l *liveDaemon, waits, link string) cardDeleteResult {
 	t.Helper()
-	var res struct {
-		Deleted int `json:"deleted"`
-	}
+	var res cardDeleteResult
 	if err := json.Unmarshal(l.do(opCardDelete, map[string]any{"waits": waits, "url": link}).Body, &res); err != nil {
 		t.Fatalf("card-delete %s: %v", link, err)
 	}
+	return res
+}
+
+func deleteCardCount(t *testing.T, l *liveDaemon, waits, link string) int {
+	t.Helper()
+	res := deleteCardResult(t, l, waits, link)
+	if res.Folded != 0 {
+		t.Fatalf("card-delete %s folded %d, want 0", link, res.Folded)
+	}
 	return res.Deleted
+}
+
+func slackMessage(l *liveDaemon, channel, ts string) (slack.Message, bool) {
+	l.slack.mu.Lock()
+	defer l.slack.mu.Unlock()
+	at := slices.IndexFunc(l.slack.channels[channel], func(m slack.Message) bool { return m.Timestamp == ts })
+	if at < 0 {
+		return slack.Message{}, false
+	}
+	return l.slack.channels[channel][at], true
 }
 
 func forgetAllCards(l *liveDaemon) {
@@ -707,5 +727,319 @@ func TestAParentRidesOnlyAGroupCard(t *testing.T) {
 	card.Parent = "triage/2"
 	if err := card.check(time.Now(), false, ""); err == nil {
 		t.Fatal("a parent id with a slash was accepted")
+	}
+}
+
+func TestCardDeleteFoldsCardWithHumanReply(t *testing.T) {
+	l := startDaemon(t)
+	loggedIn(t, l)
+	c := postWaiting(t, l, mergeCard())
+	l.do(opCardAnswer, map[string]any{"waits": "step-3:merge", "url": c.url(), "label": "Hold", "via": "http://127.0.0.1:7000/p/asks--ab12"})
+	replyTS := "1800000099.000100"
+	l.slack.add(c.id.DMChannelID, slack.Message{Msg: slack.Msg{
+		Timestamp: replyTS, ThreadTimestamp: c.ts, User: testUser, Text: "Wait on staging first",
+	}})
+
+	updatesBefore := l.slack.callCount("chat.update")
+	deletesBefore := l.slack.callCount("chat.delete")
+	got := deleteCardResult(t, l, "step-3:merge", c.url())
+	if got != (cardDeleteResult{Deleted: 0, Folded: 1}) {
+		t.Fatalf("card-delete = %+v, want {Deleted:0 Folded:1}", got)
+	}
+	if updates := l.slack.callCount("chat.update") - updatesBefore; updates != 1 {
+		t.Fatalf("chat.update calls = %d, want 1", updates)
+	}
+	if deletes := l.slack.callCount("chat.delete") - deletesBefore; deletes != 0 {
+		t.Fatalf("chat.delete calls = %d, want 0", deletes)
+	}
+
+	msg, ok := slackMessage(l, c.id.DMChannelID, c.ts)
+	if !ok {
+		t.Fatal("folded card message was removed from Slack")
+	}
+	if len(msg.Blocks.BlockSet) != 1 || msg.Blocks.BlockSet[0].ID() != cardFoldedBlock {
+		t.Fatalf("folded blocks = %s, want one %s block", blocksJSON(t, msg.Blocks.BlockSet), cardFoldedBlock)
+	}
+	if buttons := cardButtons(t, msg.Blocks.BlockSet); len(buttons) != 0 {
+		t.Fatalf("folded card kept %d buttons, want 0", len(buttons))
+	}
+	drawn := strings.Join(blockTexts(msg.Blocks), "\n")
+	if strings.Contains(drawn, "\n") || !strings.Contains(drawn, "*Merge #41 now?*") || !strings.Contains(drawn, "✓ *Hold* · answered") {
+		t.Fatalf("folded line = %q, want one line with title and answered pick", drawn)
+	}
+	reply, ok := slackMessage(l, c.id.DMChannelID, replyTS)
+	if !ok || reply.ThreadTimestamp != c.ts || reply.Text != "Wait on staging first" {
+		t.Fatalf("thread reply = %+v (found=%v), want it preserved under %s", reply, ok, c.ts)
+	}
+
+	l.app.cards.mu.Lock()
+	_, kept := l.app.cards.liveMessage(c.id.DMChannelID, c.ts)
+	l.app.cards.mu.Unlock()
+	if kept != nil {
+		t.Fatal("cc-slack kept the folded card in live-cards store")
+	}
+
+	updatesAfter := l.slack.callCount("chat.update")
+	again := deleteCardResult(t, l, "step-3:merge", c.url())
+	if again != (cardDeleteResult{Deleted: 0, Folded: 1}) {
+		t.Fatalf("second card-delete = %+v, want {Deleted:0 Folded:1}", again)
+	}
+	if got := l.slack.callCount("chat.update"); got != updatesAfter {
+		t.Fatalf("second card-delete called chat.update %d times, want 0", got-updatesAfter)
+	}
+}
+
+func TestCardDeleteDeletesCardWithOnlyBotRepliesOrNoThread(t *testing.T) {
+	cases := []struct {
+		name    string
+		replies func(id identity, cardTS string) []slack.Message
+	}{
+		{
+			name: "only bot replies",
+			replies: func(id identity, cardTS string) []slack.Message {
+				return []slack.Message{
+					{Msg: slack.Msg{Timestamp: "1800000099.000100", ThreadTimestamp: cardTS, User: id.BotUserID, BotID: id.BotID, Text: "Explanation from cc-slack"}},
+					{Msg: slack.Msg{Timestamp: "1800000099.000200", ThreadTimestamp: cardTS, BotID: "B0OTHER", SubType: "bot_message", Text: "Bot status update"}},
+				}
+			},
+		},
+		{
+			name:    "no thread",
+			replies: func(identity, string) []slack.Message { return nil },
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			l := startDaemon(t)
+			loggedIn(t, l)
+			c := postWaiting(t, l, mergeCard())
+			for _, r := range tc.replies(c.id, c.ts) {
+				l.slack.add(c.id.DMChannelID, r)
+			}
+			updatesBefore := l.slack.callCount("chat.update")
+			got := deleteCardResult(t, l, "step-3:merge", c.url())
+			if got != (cardDeleteResult{Deleted: 1, Folded: 0}) {
+				t.Fatalf("card-delete = %+v, want {Deleted:1 Folded:0}", got)
+			}
+			if deletes := l.slack.callCount("chat.delete"); deletes != 1 {
+				t.Fatalf("chat.delete calls = %d, want 1", deletes)
+			}
+			if updates := l.slack.callCount("chat.update") - updatesBefore; updates != 0 {
+				t.Fatalf("chat.update calls = %d, want 0", updates)
+			}
+			if _, ok := slackMessage(l, c.id.DMChannelID, c.ts); ok {
+				t.Fatal("deleted card still present in Slack")
+			}
+			l.app.cards.mu.Lock()
+			_, kept := l.app.cards.liveMessage(c.id.DMChannelID, c.ts)
+			l.app.cards.mu.Unlock()
+			if kept != nil {
+				t.Fatal("cc-slack kept the deleted card")
+			}
+		})
+	}
+}
+
+func TestCardDeleteFallbackFoldsForgottenCardWithHumanReply(t *testing.T) {
+	l := startDaemon(t)
+	loggedIn(t, l)
+	id, err := loadIdentity(l.ctx, l.srv.DB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+	row := prRow(41)
+
+	cases := []struct {
+		name, ts, replyTS, waits, text, want string
+		blocks                               []slack.Block
+	}{
+		{
+			name: "settled waiting card with undo button", ts: "1796000001.000100", replyTS: "1796000001.000200",
+			waits: "step-3:merge", text: "Merge #41 now?", want: "*Merge #41 now?* · ✓ *Hold* · answered 12:00pm",
+			blocks: mergeCard().replyBlocks(cardView{
+				at: at, now: at.Add(time.Minute), tapped: "✓ *Hold* · answered 12:00pm",
+				answers: map[string]askAnswer{"step-3:merge": {At: at, Label: "Hold", UndoUntil: at.Add(cardUndoWindow)}},
+			}),
+		},
+		{
+			name: "withdrawn waiting card", ts: "1796000002.000100", replyTS: "1796000002.000200",
+			waits: "step-3:merge", text: "Merge #41 now?", want: "*Merge #41 now?* · *Withdrawn:* superseded · 12:00pm",
+			blocks: mergeCard().replyBlocks(cardView{at: at, now: at, tapped: "*Withdrawn:* superseded · 12:00pm"}),
+		},
+		{
+			name: "replaced waiting card", ts: "1796000003.000100", replyTS: "1796000003.000200",
+			waits: "step-3:merge", text: "Merge #41 now?",
+			want:   "*Merge #41 now?* · *Replaced:* asked anew · 12:00pm · <https://acme.slack.com/archives/D1/p1|what replaced it>",
+			blocks: mergeCard().replyBlocks(cardView{at: at, now: at, tapped: "*Replaced:* asked anew · 12:00pm · <https://acme.slack.com/archives/D1/p1|what replaced it>"}),
+		},
+		{
+			name: "open waiting card", ts: "1796000004.000100", replyTS: "1796000004.000200",
+			waits: "step-3:merge", text: "Merge #41 now?", want: "*Merge #41 now?*",
+			blocks: mergeCard().replyBlocks(cardView{at: at, now: at}),
+		},
+		{
+			name: "answered group card", ts: "1796000005.000100", replyTS: "1796000005.000200",
+			waits: "pg:login", text: "Login", want: "*Login* · ✓ *Approve* · answered ",
+			blocks: groupCard(row).replyBlocks(cardView{at: at, now: at, answers: map[string]askAnswer{row.ID: {At: at, Label: "Approve"}}}),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			l.slack.add(id.DMChannelID, slack.Message{Msg: slack.Msg{
+				Timestamp: tc.ts, User: id.BotUserID, BotID: id.BotID, Text: tc.text,
+				Blocks: slack.Blocks{BlockSet: tc.blocks},
+			}})
+			l.slack.add(id.DMChannelID, slack.Message{Msg: slack.Msg{
+				Timestamp: tc.replyTS, ThreadTimestamp: tc.ts, User: testUser, Text: "Keeping context here",
+			}})
+			updatesBefore := l.slack.callCount("chat.update")
+			deletesBefore := l.slack.callCount("chat.delete")
+
+			got := deleteCardResult(t, l, tc.waits, id.permalink(id.DMChannelID, tc.ts, ""))
+			if got != (cardDeleteResult{Deleted: 0, Folded: 1}) {
+				t.Fatalf("card-delete = %+v, want {Deleted:0 Folded:1}", got)
+			}
+			if updates := l.slack.callCount("chat.update") - updatesBefore; updates != 1 {
+				t.Fatalf("chat.update calls = %d, want 1", updates)
+			}
+			if deletes := l.slack.callCount("chat.delete") - deletesBefore; deletes != 0 {
+				t.Fatalf("chat.delete calls = %d, want 0", deletes)
+			}
+			msg, ok := slackMessage(l, id.DMChannelID, tc.ts)
+			if !ok {
+				t.Fatal("folded card was removed")
+			}
+			if len(msg.Blocks.BlockSet) != 1 || msg.Blocks.BlockSet[0].ID() != cardFoldedBlock {
+				t.Fatalf("folded blocks = %s, want one %s block", blocksJSON(t, msg.Blocks.BlockSet), cardFoldedBlock)
+			}
+			if buttons := cardButtons(t, msg.Blocks.BlockSet); len(buttons) != 0 {
+				t.Fatalf("folded card kept %d buttons, want 0", len(buttons))
+			}
+			drawn := strings.Join(blockTexts(msg.Blocks), "\n")
+			if strings.Contains(drawn, "\n") || !strings.Contains(drawn, tc.want) {
+				t.Fatalf("folded line = %q, want one line containing %q", drawn, tc.want)
+			}
+			if _, ok := slackMessage(l, id.DMChannelID, tc.replyTS); !ok {
+				t.Fatal("human reply was removed")
+			}
+		})
+	}
+}
+
+func TestCardDeleteFoldEditErrors(t *testing.T) {
+	l := startDaemon(t)
+	loggedIn(t, l)
+
+	goneCard := postWaiting(t, l, mergeCard())
+	l.slack.add(goneCard.id.DMChannelID, slack.Message{Msg: slack.Msg{
+		Timestamp: "1800000099.000100", ThreadTimestamp: goneCard.ts, User: testUser, Text: "Reply",
+	}})
+	l.slack.fail("chat.update", slack.SlackErrorResponse{Err: "cant_update_message"})
+	got := deleteCardResult(t, l, "step-3:merge", goneCard.url())
+	if got != (cardDeleteResult{Deleted: 1, Folded: 0}) {
+		t.Fatalf("gone fold edit = %+v, want {Deleted:1 Folded:0}", got)
+	}
+	l.app.cards.mu.Lock()
+	_, keptGone := l.app.cards.liveMessage(goneCard.id.DMChannelID, goneCard.ts)
+	l.app.cards.mu.Unlock()
+	if keptGone != nil {
+		t.Fatal("cc-slack kept card after gone fold edit")
+	}
+
+	failCard := mergeCard()
+	failCard.Waits = "step-4:merge"
+	posted := postWaiting(t, l, failCard)
+	l.slack.add(posted.id.DMChannelID, slack.Message{Msg: slack.Msg{
+		Timestamp: "1800000099.000200", ThreadTimestamp: posted.ts, User: testUser, Text: "Reply",
+	}})
+	l.slack.fail("chat.update", slack.SlackErrorResponse{Err: "ratelimited"})
+	if _, err := invoke(l.ctx, l.deps, testSession, "/any/cwd", opCardDelete, mustJSON(map[string]any{
+		"waits": "step-4:merge", "url": posted.url(),
+	})); err == nil || !strings.Contains(err.Error(), "ratelimited") {
+		t.Fatalf("non-gone fold edit err = %v, want ratelimited", err)
+	}
+	l.app.cards.mu.Lock()
+	_, keptFailed := l.app.cards.liveMessage(posted.id.DMChannelID, posted.ts)
+	l.app.cards.mu.Unlock()
+	if keptFailed == nil {
+		t.Fatal("cc-slack forgot card whose fold edit failed")
+	}
+}
+
+func TestCardDeleteMultiPageDeletesUnrepliedAndFoldsRepliedPage(t *testing.T) {
+	l := startDaemon(t)
+	loggedIn(t, l)
+	row1 := prRow(41)
+	row2 := prRow(42)
+	page := func(group string, row cardRow) postedCard {
+		card := groupCard(row)
+		card.Group, card.Parent = group, "triage"
+		return postWaiting(t, l, card)
+	}
+	first := page("triage", row1)
+	second := page("triage:2", row2)
+
+	at := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+	l.app.cards.mu.Lock()
+	l.app.cards.threads[threadKey(second.id.DMChannelID, second.thread)].Answers = map[string]askAnswer{
+		row2.ID: {At: at, Label: "Approve"},
+	}
+	l.app.cards.mu.Unlock()
+
+	replyTS := "1800000099.000100"
+	l.slack.add(second.id.DMChannelID, slack.Message{Msg: slack.Msg{
+		Timestamp: replyTS, ThreadTimestamp: second.ts, User: testUser, Text: "Hold PR 42 until Monday",
+	}})
+
+	updatesBefore := l.slack.callCount("chat.update")
+	deletesBefore := l.slack.callCount("chat.delete")
+	got := deleteCardResult(t, l, "triage", first.url())
+	if got != (cardDeleteResult{Deleted: 1, Folded: 1}) {
+		t.Fatalf("card-delete = %+v, want {Deleted:1 Folded:1}", got)
+	}
+	if deletes := l.slack.callCount("chat.delete") - deletesBefore; deletes != 1 {
+		t.Fatalf("chat.delete calls = %d, want 1", deletes)
+	}
+	if deleted := l.slack.deleted(); len(deleted) != 1 || deleted[0].ts != first.ts {
+		t.Fatalf("Slack deletes = %+v, want only page 1 (%s)", deleted, first.ts)
+	}
+	if updates := l.slack.callCount("chat.update") - updatesBefore; updates != 1 {
+		t.Fatalf("chat.update calls = %d, want 1", updates)
+	}
+	if edits := editsOf(l.slack.edited(), second.ts); len(edits) != 1 {
+		t.Fatalf("edits of page 2 = %d, want 1", len(edits))
+	}
+
+	if _, ok := slackMessage(l, first.id.DMChannelID, first.ts); ok {
+		t.Fatal("page 1 was not deleted from Slack")
+	}
+	msg, ok := slackMessage(l, second.id.DMChannelID, second.ts)
+	if !ok {
+		t.Fatal("page 2 was deleted instead of folded")
+	}
+	if len(msg.Blocks.BlockSet) != 1 || msg.Blocks.BlockSet[0].ID() != cardFoldedBlock {
+		t.Fatalf("page 2 blocks = %s, want one %s block", blocksJSON(t, msg.Blocks.BlockSet), cardFoldedBlock)
+	}
+	if buttons := cardButtons(t, msg.Blocks.BlockSet); len(buttons) != 0 {
+		t.Fatalf("page 2 kept %d buttons, want 0", len(buttons))
+	}
+	drawn := strings.Join(blockTexts(msg.Blocks), "\n")
+	if strings.Contains(drawn, "\n") || !strings.Contains(drawn, "*Login*") || !strings.Contains(drawn, "✓ *Approve* · answered") {
+		t.Fatalf("page 2 folded line = %q, want one line with title and answered pick", drawn)
+	}
+	reply, ok := slackMessage(l, second.id.DMChannelID, replyTS)
+	if !ok || reply.ThreadTimestamp != second.ts {
+		t.Fatalf("page 2 human reply = %+v (found=%v), want it preserved", reply, ok)
+	}
+
+	l.app.cards.mu.Lock()
+	_, keptFirst := l.app.cards.liveMessage(first.id.DMChannelID, first.ts)
+	_, keptSecond := l.app.cards.liveMessage(second.id.DMChannelID, second.ts)
+	l.app.cards.mu.Unlock()
+	if keptFirst != nil || keptSecond != nil {
+		t.Fatal("cc-slack kept a page in live-cards store after card-delete")
 	}
 }
