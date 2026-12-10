@@ -31,6 +31,7 @@ const (
 	cardOptionBlock   = "card-option-"
 	cardFoldBlock     = "card-fold"
 	cardUndoBlock     = "card-undo"
+	cardTagBlock      = "card-tag"
 	cardAckAction     = cardActionPrefix + ":ack"
 	cardFoldAction    = cardActionPrefix + ":fold"
 	cardPauseAction   = cardActionPrefix + ":pause"
@@ -1045,7 +1046,7 @@ func (c statusCard) context(tag cardTag, now time.Time, stamp string) slack.Bloc
 		parts = append(parts, c.Phase)
 	}
 	parts = append(parts, stamp+now.In(pacific).Format(cardTimeLayout))
-	return mrkdwn("card-tag", strings.Join(parts, " · "))
+	return mrkdwn(cardTagBlock, strings.Join(parts, " · "))
 }
 
 func clipRunes(text string, limit int) string {

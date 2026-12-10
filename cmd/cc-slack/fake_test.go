@@ -584,8 +584,9 @@ func (f *fakeSlack) GetConversationRepliesContext(_ context.Context, params *sla
 			out = append([]slack.Message{m}, out...)
 			continue
 		}
-		if m.ThreadTimestamp == params.Timestamp && (params.Oldest == "" || tsLess(params.Oldest, m.Timestamp) ||
-			params.Inclusive && params.Oldest == m.Timestamp) {
+		afterOldest := params.Oldest == "" || tsLess(params.Oldest, m.Timestamp) || params.Inclusive && params.Oldest == m.Timestamp
+		beforeLatest := params.Latest == "" || tsLess(m.Timestamp, params.Latest) || params.Inclusive && params.Latest == m.Timestamp
+		if m.ThreadTimestamp == params.Timestamp && afterOldest && beforeLatest {
 			out = append(out, m)
 		}
 	}
@@ -617,7 +618,9 @@ func (f *fakeSlack) GetConversationHistoryContext(_ context.Context, params *sla
 			m.Metadata = slack.SlackMetadata{}
 		}
 		top := m.ThreadTimestamp == "" || m.ThreadTimestamp == m.Timestamp
-		if top && (params.Oldest == "" || tsLess(params.Oldest, m.Timestamp)) && (params.Latest == "" || tsLess(m.Timestamp, params.Latest)) {
+		afterOldest := params.Oldest == "" || tsLess(params.Oldest, m.Timestamp) || params.Inclusive && params.Oldest == m.Timestamp
+		beforeLatest := params.Latest == "" || tsLess(m.Timestamp, params.Latest) || params.Inclusive && params.Latest == m.Timestamp
+		if top && afterOldest && beforeLatest {
 			m.LatestReply = cmp.Or(latestReply(msgs, m.Timestamp), m.LatestReply)
 			resp.Messages = append(resp.Messages, m)
 		}
