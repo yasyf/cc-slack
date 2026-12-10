@@ -8,6 +8,7 @@ on:
     types: [opened, synchronize, reopened, closed]
   schedule:
     - cron: "17 9 * * 1"
+    - cron: "37 10 * * *"
   workflow_dispatch:
     inputs:
       commit:
@@ -16,7 +17,7 @@ on:
         type: string
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'schedule' || github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && github.event.schedule || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -26,7 +27,9 @@ permissions:
 
 jobs:
   test:
-    if: ${{ github.event_name != 'schedule' && github.event.action != 'closed' }}
+    if: >-
+      ${{ github.event.action != 'closed'
+      && (github.event_name != 'schedule' || github.event.schedule == '37 10 * * *') }}
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -35,38 +38,59 @@ jobs:
     timeout-minutes: 20
     steps:
       - id: check
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || github.event_name == 'schedule'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
+          EVENT: ${{ github.event_name }}
         run: |
           mode=full
-          if heads="$(gh api "repos/$REPO/commits/$SHA/pulls" --jq '.[] | select(.merged_at != null) | .head.sha')" &&
-            [ -n "$heads" ] &&
-            tree="$(gh api "repos/$REPO/git/commits/$SHA" --jq .tree.sha)"; then
-            for head in $heads; do
-              run_ids="$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$head&event=pull_request&status=success&per_page=10" --jq '.workflow_runs[].id')" || continue
-              passed=false
-              for run_id in $run_ids; do
-                graded="$(gh api "repos/$REPO/actions/runs/$run_id/jobs" --jq '[.jobs[] | select(.conclusion == "success") | .steps[]? | select(.name == "Test (race)" and .conclusion == "success")] | length')" || continue
-                if [ "${graded:-0}" -gt 0 ]; then
-                  passed=true
+          if [ "$EVENT" = "push" ]; then
+            if heads="$(gh api "repos/$REPO/commits/$SHA/pulls" --jq '.[] | select(.merged_at != null) | .head.sha')" &&
+              [ -n "$heads" ] &&
+              tree="$(gh api "repos/$REPO/git/commits/$SHA" --jq .tree.sha)"; then
+              for head in $heads; do
+                run_ids="$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$head&event=pull_request&status=success&per_page=10" --jq '.workflow_runs[].id')" || continue
+                passed=false
+                for run_id in $run_ids; do
+                  graded="$(gh api "repos/$REPO/actions/runs/$run_id/jobs" --jq '[.jobs[] | select(.conclusion == "success") | .steps[]? | select(.name == "Test (race)" and .conclusion == "success")] | length')" || continue
+                  if [ "${graded:-0}" -gt 0 ]; then
+                    passed=true
+                    break
+                  fi
+                done
+                [ "$passed" = true ] || continue
+                head_tree="$(gh api "repos/$REPO/git/commits/$head" --jq .tree.sha)" || continue
+                if [ "$head_tree" = "$tree" ]; then
+                  echo "$SHA has the tree of PR head $head, whose Go-graded CI passed; skipping the rerun"
+                  mode=skip
                   break
                 fi
+                echo "$SHA merged PR head $head, whose Go-graded CI passed on a different tree; running merge-skew checks"
+                mode=skew
               done
-              [ "$passed" = true ] || continue
-              head_tree="$(gh api "repos/$REPO/git/commits/$head" --jq .tree.sha)" || continue
-              if [ "$head_tree" = "$tree" ]; then
-                echo "$SHA has the tree of PR head $head, whose Go-graded CI passed; skipping the rerun"
-                mode=skip
-                break
-              fi
-              echo "$SHA merged PR head $head, whose Go-graded CI passed on a different tree; running merge-skew checks"
-              mode=skew
-            done
+            fi
+            [ "$mode" != full ] || echo "$SHA has no passing Go-graded PR run; running the full suite"
+          else
+            if tree="$(gh api "repos/$REPO/git/commits/$SHA" --jq .tree.sha)" &&
+              runs="$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?branch=main&status=success&per_page=10" --jq '.workflow_runs[] | "\(.id) \(.head_sha)"')"; then
+              while read -r run_id run_sha; do
+                [ -n "$run_id" ] || continue
+                if [ "$run_sha" != "$SHA" ]; then
+                  run_tree="$(gh api "repos/$REPO/git/commits/$run_sha" --jq .tree.sha)" || continue
+                  [ "$run_tree" = "$tree" ] || continue
+                fi
+                graded="$(gh api "repos/$REPO/actions/runs/$run_id/jobs" --jq '[.jobs[] | select(.conclusion == "success") | .steps[]? | select(.name == "Test (race)" and .conclusion == "success")] | length')" || continue
+                if [ "${graded:-0}" -gt 0 ]; then
+                  echo "$SHA already has passing full run $run_id at its tree; skipping nightly rerun"
+                  mode=skip
+                  break
+                fi
+              done <<< "$runs"
+            fi
+            [ "$mode" = skip ] || echo "$SHA has no passing full run on main at its tree; running the full suite"
           fi
-          [ "$mode" != full ] || echo "$SHA has no passing Go-graded PR run; running the full suite"
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
       - if: ${{ !cancelled() && github.event_name == 'push' }}
         uses: yasyf/cc-skills/.github/actions/release-owed@14bae48af8f2c6c1cf2ebdb6ff039915eb5b2fe4
@@ -168,10 +192,8 @@ jobs:
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.check.outputs.mode != 'skip' && steps.check.outputs.mode != 'skew' }}
         run: uvx capt-hook pack test plugin
 
-  # A new advisory can turn main red with no code change, so govulncheck also
-  # runs weekly on its own.
   vuln:
-    if: github.event_name == 'schedule'
+    if: github.event_name == 'schedule' && github.event.schedule == '17 9 * * 1'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
