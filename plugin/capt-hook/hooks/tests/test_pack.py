@@ -1,5 +1,5 @@
 # /// script
-# dependencies = ["capt-hook>=12.104.0"]
+# dependencies = ["capt-hook>=12.122.10"]
 # ///
 
 from __future__ import annotations
@@ -17,12 +17,13 @@ from pathlib import Path
 
 from captain_hook import Action, Event, app
 from captain_hook.context import VERDICT_TIMEOUT_SECONDS
+from captain_hook.events import PreToolUseEvent
 from captain_hook.loader import discover_pack
 from captain_hook.packs.manager import pack_module_name
 from captain_hook.session import SessionStore
-from captain_hook.testing.helpers import mock_event, mock_tool_event
+from captain_hook.testing.helpers import build_context, mock_event, mock_tool_event
 from captain_hook.tickets import Evidence, store
-from captain_hook.tickets.decide import JEV_UNSETTLED
+from captain_hook.tickets.decide import JEV_UNSETTLED, FailedOpen, Verdict
 from spawnllm import DecideError, Decision, LabelAnswer, Refused
 
 HOOKS = Path(__file__).resolve().parents[1]
@@ -30,6 +31,9 @@ PLUGIN_ROOT = Path(__file__).resolve().parents[3]
 TOOLS = "mcp__plugin_cc-slack_cc-slack__"
 THREAD = {"channel_id": "C0APPTHREAD", "thread_ts": "1790210144.444179"}
 
+
+def slack_send(tool_input: dict[str, object]) -> PreToolUseEvent:
+    return PreToolUseEvent(_raw={"session_id": "fixture", "tool_name": TOOLS + "slack_send", "tool_input": tool_input}, ctx=build_context())
 
 class PackTest(unittest.TestCase):
     @classmethod
@@ -498,25 +502,35 @@ class PackTest(unittest.TestCase):
             self.assertTrue(perms.enabled)
             self.assertEqual(perms.proof_channels, ("outage*",))
 
-    def test_jev_verdict_maps_decision_answers(self) -> None:
-        cases = (
-            ("allow", LabelAnswer("words:a1", {"words:a1": 0.97, "none": 0.03}, 0.9), True, ["words:a1"]),
-            ("split-allow", LabelAnswer("ccn:a1", {"ccn:a1": 0.72, "ccn:a2": 0.21, "none": 0.07}, 0.65), True, ["ccn:a1"]),
-            ("none", LabelAnswer("none", {"none": 0.95, "words:a1": 0.05}, 0.9), False, []),
-            ("diffuse-top-choice", LabelAnswer("words:a1", {"words:a1": 0.55, "words:a2": 0.35, "none": 0.10}, 0.2), False, []),
-            ("unsure-none-mass", LabelAnswer("words:a1", {"words:a1": 0.75, "none": 0.25}, 0.5), False, []),
-            ("refused", Refused(), False, []),
-        )
-        for label, answer, allow, relied_on in cases:
+    def test_judge_allows_when_sure_refuses_when_sure_and_fails_open_otherwise(self) -> None:
+        item = Evidence(id="words:a1", source="prompt", quote="post the update")
+        evt = slack_send({"channel_id": "C0CQ9RV3JKV", "text": "Update ready."})
+        write = sys.modules[f"{self.package}.writes"].pending(evt)[0]
+        ctx = self.permission.context_of(evt, write, self.permission.Conversation("C0CQ9RV3JKV", ""))
+        ctx.facts[self.permission.ChannelRead] = self.permission.ChannelRead({"id": "C0CQ9RV3JKV", "name": "sandsql-v2-planning"})
+        rule = self.permission.Judged(over=())
+
+        def judged(answer: LabelAnswer | Refused) -> Verdict:
+            with mock.patch.object(evt.ctx, "decide", return_value=Decision({"permits": answer}, "jev-1.14.0", 100, 90.0)):
+                return rule.verdict(ctx, [item])
+
+        for label, answer, pick in (
+            ("allow", LabelAnswer("words:a1", {"words:a1": 0.97, "none": 0.03}, 0.9), "words:a1"),
+            ("split-allow", LabelAnswer("ccn:a1", {"ccn:a1": 0.72, "ccn:a2": 0.21, "none": 0.07}, 0.65), "ccn:a1"),
+            ("permit-mass-over-two-items", LabelAnswer("words:a1", {"words:a1": 0.55, "words:a2": 0.35, "none": 0.10}, 0.2), "words:a1"),
+        ):
             with self.subTest(label):
-                verdict = self.permission.jev_verdict(Decision({"permits": answer}, "jev-1.14.0", 100, 90.0))
-                self.assertEqual(verdict.allow, allow)
-                self.assertEqual(verdict.relied_on, relied_on)
-                if not allow:
-                    self.assertEqual(verdict.explained, JEV_UNSETTLED)
+                verdict = judged(answer)
+                self.assertEqual((verdict.allow, verdict.relied_on), (True, [pick]))
+        with self.subTest("sure-none"):
+            verdict = judged(LabelAnswer("none", {"none": 0.95, "words:a1": 0.05}, 0.9))
+            self.assertEqual((verdict.allow, verdict.explained), (False, JEV_UNSETTLED))
+        for label, answer in (("unsure-none-mass", LabelAnswer("words:a1", {"words:a1": 0.75, "none": 0.25}, 0.5)), ("refused", Refused())):
+            with self.subTest(label), self.assertRaisesRegex(FailedOpen, "jev-1.14.0 was not sure"):
+                judged(answer)
 
     def test_judge_context_builds_named_fields_and_permits_question(self) -> None:
-        evt = mock_tool_event(TOOLS + "slack_send", tool_input={"channel_id": "C0CQ9RV3JKV", "text": "Update ready.", "no_watch": True})
+        evt = slack_send({"channel_id": "C0CQ9RV3JKV", "text": "Update ready.", "no_watch": True})
         write = sys.modules[f"{self.package}.writes"].pending(evt)[0]
         conv = self.permission.Conversation("C0CQ9RV3JKV", "")
         ctx = self.permission.context_of(evt, write, conv)
@@ -544,7 +558,7 @@ class PackTest(unittest.TestCase):
 
     def test_decide_calls_jev_and_fails_open_on_timeout_or_error(self) -> None:
         item = Evidence(id="words:a1", source="prompt", quote="post the update")
-        evt = mock_tool_event(TOOLS + "slack_send", tool_input={"channel_id": "C0CQ9RV3JKV", "text": "Update ready."})
+        evt = slack_send({"channel_id": "C0CQ9RV3JKV", "text": "Update ready."})
         write = sys.modules[f"{self.package}.writes"].pending(evt)[0]
         conv = self.permission.Conversation("C0CQ9RV3JKV", "")
         ctx = self.permission.context_of(evt, write, conv)
