@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/slack-go/slack"
+
+	"github.com/yasyf/cc-interact/agent"
 )
 
 func callPermissionReads(t *testing.T, l *liveDaemon, body map[string]any) map[string]permissionPart {
@@ -85,6 +87,12 @@ func TestPermissionReadsPartPresence(t *testing.T) {
 	if len(rooms.AnnouncedIn) != 0 || string(parts["rooms"].OK) != `{"announced_in":[]}` {
 		t.Fatalf("rooms = %+v (%s)", rooms, parts["rooms"].OK)
 	}
+	if _, present := parts["thread"]; present {
+		t.Fatalf("thread should be absent without thread_ts, got %+v", parts["thread"])
+	}
+	if _, present := parts["thread_seen"]; present {
+		t.Fatalf("thread_seen should be absent without thread_ts, got %+v", parts["thread_seen"])
+	}
 
 	threaded := callPermissionReads(t, l, map[string]any{
 		"repo_root":  repo,
@@ -100,6 +108,8 @@ func TestPermissionReadsPartPresence(t *testing.T) {
 	if _, present := threaded["channel_info"]; !present {
 		t.Fatalf("channel_info missing for non-DM channel")
 	}
+	decodePart[threadResult](t, threaded, "thread")
+	decodePart[threadSeenResult](t, threaded, "thread_seen")
 
 	dm := callPermissionReads(t, l, map[string]any{
 		"repo_root":  repo,
@@ -221,6 +231,77 @@ func TestPermissionReadsFailingPartLeavesOthersOK(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("thread-error", func(t *testing.T) {
+		repo := filepath.Join(t.TempDir(), "repo")
+		initFakeGitRepo(t, repo)
+		l := startDaemon(t, func(a *app) {
+			a.answers.run = func(_ context.Context, _ string) ([]byte, error) {
+				return json.Marshal(payload)
+			}
+		})
+		loggedIn(t, l)
+		l.slack.fail(repliesOf(roomTarget, "1800000000.000100"), slack.SlackErrorResponse{Err: "thread_not_found"})
+
+		parts := callPermissionReads(t, l, map[string]any{
+			"repo_root":  repo,
+			"channel_id": roomTarget,
+			"thread_ts":  "1800000000.000100",
+			"tag":        boardTag,
+		})
+		if parts["thread"].Error == "" || len(parts["thread"].OK) != 0 {
+			t.Fatalf("thread should fail, got %+v", parts["thread"])
+		}
+		decodePart[dmPeerResult](t, parts, "dm_peer")
+		decodePart[channelInfo](t, parts, "channel_info")
+		decodePart[grantsResult](t, parts, "grants")
+		decodePart[grantsResult](t, parts, "answers")
+		decodePart[grantsResult](t, parts, "board")
+		decodePart[threadSeenResult](t, parts, "thread_seen")
+	})
+}
+
+func TestPermissionReadsThreadAndThreadSeen(t *testing.T) {
+	repo := filepath.Join(t.TempDir(), "repo")
+	initFakeGitRepo(t, repo)
+	l := startDaemon(t, func(a *app) {
+		a.answers.run = func(_ context.Context, _ string) ([]byte, error) {
+			return json.Marshal([]map[string]any{})
+		}
+	})
+	loggedIn(t, l)
+	l.slack.setUser(&slack.User{ID: "UOTHER", Name: "teammate", RealName: "Teammate"})
+	msgs := []slack.Message{
+		rootMessage(testThread, "root"),
+		{Msg: slack.Msg{Timestamp: "1800000000.000300", ThreadTimestamp: testThread, User: "UOTHER", Text: "ship it"}},
+		{Msg: slack.Msg{Timestamp: "1800000000.000400", ThreadTimestamp: testThread, User: "UOTHER", Text: "and this"}},
+	}
+	for _, m := range msgs {
+		l.slack.add(testChannel, m)
+	}
+	if err := l.app.cache.save(l.ctx, testChannel, testThread, threadEntry{msgs: msgs}); err != nil {
+		t.Fatal(err)
+	}
+	l.deliver(agent.TopLevel, "1800000000.000400", "and this")
+	if _, err := l.srv.DB().ExecContext(l.ctx, `INSERT OR REPLACE INTO cursors(channel_id, thread_ts, oldest_ts, next_poll_at) VALUES (?, ?, ?, 0)`, testChannel, testThread, "1800000000.000400"); err != nil {
+		t.Fatal(err)
+	}
+
+	parts := callPermissionReads(t, l, map[string]any{
+		"repo_root":  repo,
+		"channel_id": testChannel,
+		"thread_ts":  testThread,
+		"owner":      agent.TopLevel,
+		"since_ts":   "1800000000.000300",
+	})
+	thread := decodePart[threadResult](t, parts, "thread")
+	if len(thread.Messages) != 3 || thread.Messages[0].TS != testThread {
+		t.Fatalf("thread = %+v, want all 3 messages unaffected by since_ts", thread)
+	}
+	seen := decodePart[threadSeenResult](t, parts, "thread_seen")
+	if seen.Newest != "1800000000.000400" || !seen.Delivered || seen.After != 1 {
+		t.Fatalf("thread_seen = %+v, want newest 1800000000.000400 delivered=true after=1", seen)
+	}
 }
 
 func TestPermissionReadsAnnouncedInReadsGrantedChannelsOnly(t *testing.T) {

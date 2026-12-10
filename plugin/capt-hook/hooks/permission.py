@@ -50,6 +50,9 @@ from .writes import (
     STREAM_VERBS,
     TOOL_VERBS,
     USER_TOOLS,
+    PermissionReads,
+    ThreadRead,
+    ThreadReads,
     Write,
     canonical_tool_name,
     capture,
@@ -59,6 +62,8 @@ from .writes import (
     pending,
     permalink,
     permissions,
+    read_key,
+    remember_reads,
     session_id_of,
     shell_cmd,
 )
@@ -309,12 +314,7 @@ def message_thread(write: Write) -> str:
     return "" if parent == write.ts else parent
 
 
-def read_thread(conv: Conversation) -> Thread:
-    if not conv.thread:
-        return Thread()
-    if not (out := capture([CC_SLACK, "thread", "--json", "--channel", conv.channel, "--thread", conv.thread], timeout=5)):
-        return Thread(readable=False)
-    read = json.loads(out)
+def thread_from_payload(read: dict[str, Any]) -> Thread:
     return Thread(
         tuple(
             Message(message["ts"], message.get("user", ""), message.get("user_name", ""), message.get("text", ""), bool(message.get("from_user")), bool(message.get("from_claude")), bool(message.get("from_bot")), message.get("answer", ""))
@@ -323,37 +323,43 @@ def read_thread(conv: Conversation) -> Thread:
     )
 
 
+def read_thread(conv: Conversation) -> Thread:
+    if not conv.thread:
+        return Thread()
+    if not (out := capture([CC_SLACK, "thread", "--json", "--channel", conv.channel, "--thread", conv.thread], timeout=5)):
+        return Thread(readable=False)
+    return thread_from_payload(json.loads(out))
+
+
 def conversation_of(ctx: Context) -> Conversation:
     return ctx.fact(Conversation, lambda ctx: conversation(pending(live(ctx))[0]))
 
 
 def thread_of(ctx: Context) -> Thread:
-    return ctx.fact(Thread, lambda ctx: read_thread(conversation_of(ctx)))
+    def read(ctx: Context) -> Thread:
+        conv = conversation_of(ctx)
+        if not conv.thread:
+            return Thread()
+        if (batched := ctx.facts.get(PermissionReads)) is not None and conv.channel == batched.channel and conv.thread == batched.thread and batched.has("thread"):
+            try:
+                return thread_from_payload(batched.part("thread"))
+            except CHECK_FAILURES:
+                return Thread(readable=False)
+        return read_thread(conv)
 
-
-@dataclass(frozen=True, slots=True)
-class PermissionReads:
-    channel: str
-    tag: str
-    parts: dict[str, dict[str, Any]]
-
-    def has(self, name: str) -> bool:
-        return name in self.parts
-
-    def part(self, name: str) -> dict[str, Any]:
-        if (entry := self.parts.get(name)) is None:
-            raise RuntimeError(f"permission-reads omitted {name}")
-        if "error" in entry:
-            raise RuntimeError(f"`cc-slack {name}` failed: {entry['error']}")
-        return entry["ok"]
+    return ctx.fact(Thread, read)
 
 
 def permission_reads(evt: BaseHookEvent, write: Write) -> PermissionReads:
     tag = f"{BOARD_CARD}{card_id(write, {'channel': write.channel, 'thread': write.thread})}"
     args = ["permission-reads", "--repo", str(evt.cwd or reqenv.cwd()), "--channel", write.channel, "--tag", tag]
+    since = ""
     if write.thread:
         args.extend(["--thread", write.thread])
-    return PermissionReads(write.channel, tag, cc_slack(*args))
+        if session := session_id_of(evt):
+            since = evt.ctx.state.load(ThreadReads).reads.get(read_key(evt, write.thread), ThreadRead()).through
+            args.extend(["--session", session, "--owner", evt.agent_id or "", "--since", since])
+    return PermissionReads(write.channel, tag, cc_slack(*args), thread=write.thread, since=since)
 
 
 def channel_of(ctx: Context) -> ChannelRead:
@@ -1225,6 +1231,7 @@ def drive_write(evt: PreToolUseEvent, write: Write, resolved: list[Conversation]
 
 def judged(evt: PreToolUseEvent, write: Write, resolved: list[Conversation]) -> HookResult | None:
     reads = permission_reads(evt, write)
+    remember_reads(evt, reads)
     peer = reads.part("dm_peer") if write.verb in ("post", "edit", "delete") else None
     if write.verb == "edit" and peer is not None and peer.get("own"):
         logger.bind(hook=GATE, agent=evt.agent_id or "main", tool=evt.tool_name, allowed=True, detail="an edit in the user's own DM with the app").info("slack write checked")
@@ -1539,7 +1546,12 @@ def batched_reads(fakes: dict[str, str | tuple[int, str]], write: Write) -> dict
     if dm is not None and "ok" in dm and not dm["ok"].get("peer"):
         if (found := match_fake(fakes, (*bin_words, "channel-info", "--channel", write.channel))) is not None:
             parts["channel_info"] = part_from_fake(found)
-    if not write.thread:
+    if write.thread:
+        if (found := match_fake(fakes, (*bin_words, "thread", "--json", "--channel", write.channel, "--thread", write.thread))) is not None:
+            parts["thread"] = part_from_fake(found)
+        if (found := match_fake(fakes, (*bin_words, "thread-seen", "--channel", write.channel, "--thread", write.thread))) is not None:
+            parts["thread_seen"] = part_from_fake(found)
+    else:
         parts["rooms"] = rooms_part_from_fakes(fakes)
     return parts
 
@@ -1552,6 +1564,8 @@ def permission_reads_payload(
     board: dict[str, Any] | None = None,
     channel_info: dict[str, Any] | None = None,
     rooms: dict[str, Any] | None = None,
+    thread: dict[str, Any] | None = None,
+    thread_seen: dict[str, Any] | None = None,
 ) -> str:
     body: dict[str, Any] = {
         "dm_peer": {"ok": {"peer": "", "peer_name": ""}} if dm_peer is None else dm_peer,
@@ -1563,6 +1577,10 @@ def permission_reads_payload(
         body["channel_info"] = channel_info
     if rooms is not None:
         body["rooms"] = rooms
+    if thread is not None:
+        body["thread"] = thread
+    if thread_seen is not None:
+        body["thread_seen"] = thread_seen
     return json.dumps(body)
 
 
@@ -2273,6 +2291,18 @@ on(
                 },
             )
             >> Block(pattern=re.escape('"title": "Post this in #inc-room?"')),
+            case(
+                commands={
+                    f"{CC_SLACK} thread --json": (1, "must not call thread"),
+                    f"{CC_SLACK} channel-info": (1, "must not call channel-info"),
+                    f"{CC_SLACK} permission-reads": permission_reads_payload(
+                        channel_info={"ok": {"id": FOLLOWERS, "name": "app-followers"}},
+                        thread={"ok": {"messages": [DANA_OPENED]}},
+                        thread_seen={"ok": {"newest": DANA_THREAD, "delivered": True, "after": 0}},
+                    ),
+                },
+            )
+            >> Block(pattern=re.escape(f'"title": "{DANA_CARD}"')),
             *fixture_cases().items(),
         ]
     ),

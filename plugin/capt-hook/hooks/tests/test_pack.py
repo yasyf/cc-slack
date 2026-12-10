@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from unittest import mock
 from contextlib import closing
+from copy import copy
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -52,6 +53,7 @@ class PackTest(unittest.TestCase):
         cls.permission = sys.modules[f"{cls.package}.permission"]
         cls.proof = sys.modules[f"{cls.package}.slack_comms_need_proof"]
         cls.read_guard = sys.modules[f"{cls.package}.read_before_reply"]
+        cls.writes = sys.modules[f"{cls.package}.writes"]
         cls.original_bin = cls.common.BIN
 
     @classmethod
@@ -758,6 +760,88 @@ class PackTest(unittest.TestCase):
             mock.patch.object(evt_unconfirmed, "decide", return_value=Decision(UNCONFIRMED, "jev-1.14.0", 50, 40.0)),
         ):
             self.assertIsNone(self.proof.fixed_lines_name_the_proven_user(evt_unconfirmed))
+
+    def test_permission_reads_shared_with_read_guard_and_proof_hooks(self) -> None:
+        session_dir = Path(self.tmp.name) / "shared-batch"
+        evt = mock_tool_event(
+            TOOLS + "slack_reply",
+            tool_input=THREAD | {"text": "Can you send us your logs?"},
+            session_dir=session_dir,
+            agent_id="worker-1",
+        )
+        evt._raw["session_id"] = "sess-1"
+        stale = self.read_guard.ThreadReads(
+            reads={
+                f"worker-1/{THREAD['thread_ts']}": self.read_guard.ThreadRead(
+                    at=datetime.now(UTC) - timedelta(minutes=15),
+                    through="1790210300.000001",
+                )
+            }
+        )
+        evt.ctx.state[self.read_guard.ThreadReads].set(stale)
+        write = self.writes.pending(evt)[0]
+        parts = {
+            "dm_peer": {"ok": {"peer": "", "peer_name": ""}},
+            "channel_info": {"ok": {"id": THREAD["channel_id"], "name": "acc-dana"}},
+            "grants": {"ok": {"answers": []}},
+            "answers": {"ok": {"answers": []}},
+            "board": {"ok": {"answers": []}},
+            "thread": {"ok": {"messages": [{"ts": THREAD["thread_ts"], "user": "U0DANA00001", "user_name": "Dana", "text": "uploads fail"}]}},
+            "thread_seen": {"ok": {"newest": "1790210400.000001", "delivered": False, "after": 2}},
+        }
+        with mock.patch.object(self.permission, "cc_slack", return_value=parts) as mocked:
+            fetched = self.permission.permission_reads(evt, write)
+        args = mocked.call_args.args
+        self.assertIn("--thread", args)
+        self.assertIn("--session", args)
+        self.assertIn("sess-1", args)
+        self.assertIn("--owner", args)
+        self.assertIn("worker-1", args)
+        self.assertIn("--since", args)
+        self.assertIn("1790210300.000001", args)
+        self.writes.remember_reads(evt, fetched)
+
+        fork_read = copy(evt)
+        with mock.patch.object(self.read_guard, "capture", side_effect=AssertionError("must use batched thread_seen")):
+            blocked = self.read_guard.replies_read_their_thread_first(fork_read)
+        self.assertEqual(blocked.action, Action.block)
+        self.assertIn("2 messages behind", blocked.message)
+
+        fork_proof = copy(evt)
+        with (
+            mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.permission.FIXTURES / "enabled")}),
+            mock.patch.object(self.proof, "capture", side_effect=AssertionError("must use batched channel_info")),
+            mock.patch.object(self.proof, "read_thread", side_effect=AssertionError("must use batched thread")),
+            mock.patch.object(fork_proof, "decide", return_value=Decision(CONFIRMED, "jev-1.14.0", 50, 40.0)),
+        ):
+            proof_block = self.proof.comms_never_asks_for_evidence(fork_proof)
+        self.assertEqual(proof_block.action, Action.block)
+
+        errored = self.writes.PermissionReads(
+            THREAD["channel_id"],
+            fetched.tag,
+            parts | {"thread_seen": {"error": "db locked"}, "thread": {"error": "thread_not_found"}},
+            thread=THREAD["thread_ts"],
+            since="1790210300.000001",
+        )
+        self.writes.remember_reads(evt, errored)
+        with mock.patch.object(self.read_guard, "capture", side_effect=AssertionError("must not refetch errored thread_seen")):
+            self.assertIsNone(self.read_guard.replies_read_their_thread_first(copy(evt)))
+        with (
+            mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.permission.FIXTURES / "enabled")}),
+            mock.patch.object(self.proof, "capture", side_effect=AssertionError("must not refetch channel_info")),
+            mock.patch.object(self.proof, "read_thread", side_effect=AssertionError("must not refetch errored thread")),
+        ):
+            self.assertIsNone(self.proof.thread_root(copy(evt), write))
+
+        dm_evt = mock_tool_event(TOOLS + "slack_send", tool_input={"channel_id": "D0DANA0001", "text": "Can you send your logs?"})
+        dm_reads = self.writes.PermissionReads("D0DANA0001", "", {"dm_peer": {"ok": {"peer": "U0DANA00001"}}})
+        self.writes.remember_reads(dm_evt, dm_reads)
+        with (
+            mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.permission.FIXTURES / "enabled")}),
+            mock.patch.object(self.proof, "capture", side_effect=AssertionError("must skip channel-info for DM")),
+        ):
+            self.assertIsNone(self.proof.comms_never_asks_for_evidence(copy(dm_evt)))
 
 
 if __name__ == "__main__":
