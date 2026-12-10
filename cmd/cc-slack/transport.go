@@ -805,24 +805,51 @@ func transportMessage(ctx context.Context, id identity, req transportRequest) (s
 func uploadedPictures(ctx context.Context, id identity, raw []json.RawMessage) ([]json.RawMessage, error) {
 	out := slices.Clone(raw)
 	for i, block := range raw {
-		var image map[string]any
-		if err := json.Unmarshal(block, &image); err != nil {
-			return nil, err
-		}
-		path, _ := image["image_url"].(string)
-		if image["type"] != "image" || !filepath.IsAbs(path) {
-			continue
-		}
-		uploaded, err := uploadPictures(ctx, id, []string{path})
+		rewritten, err := uploadedBlockPictures(ctx, id, block)
 		if err != nil {
 			return nil, err
 		}
-		image["image_url"] = id.Config.Pictures.link(uploaded[0].Key)
-		if out[i], err = json.Marshal(image); err != nil {
+		out[i] = rewritten
+	}
+	return out, nil
+}
+
+func uploadedBlockPictures(ctx context.Context, id identity, block json.RawMessage) (json.RawMessage, error) {
+	var head struct {
+		Type        string            `json:"type"`
+		ImageURL    string            `json:"image_url"`
+		ChildBlocks []json.RawMessage `json:"child_blocks"`
+	}
+	if err := json.Unmarshal(block, &head); err != nil {
+		return nil, err
+	}
+	isLocalImage := head.Type == "image" && filepath.IsAbs(head.ImageURL)
+	if !isLocalImage && len(head.ChildBlocks) == 0 {
+		return block, nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(block, &fields); err != nil {
+		return nil, err
+	}
+	if isLocalImage {
+		uploaded, err := uploadPictures(ctx, id, []string{head.ImageURL})
+		if err != nil {
+			return nil, err
+		}
+		if fields["image_url"], err = json.Marshal(id.Config.Pictures.link(uploaded[0].Key)); err != nil {
 			return nil, err
 		}
 	}
-	return out, nil
+	if len(head.ChildBlocks) > 0 {
+		children, err := uploadedPictures(ctx, id, head.ChildBlocks)
+		if err != nil {
+			return nil, err
+		}
+		if fields["child_blocks"], err = json.Marshal(children); err != nil {
+			return nil, err
+		}
+	}
+	return json.Marshal(fields)
 }
 
 func transportShown(target transportReply, text string, blocks []slack.Block) (transportReply, error) {

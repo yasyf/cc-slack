@@ -975,3 +975,126 @@ func TestTransportStatusFitsLongAndUnicodeLinesWithinSlacksLimitAndStillClears(t
 		}
 	}
 }
+
+func TestTransportUploadsPicturesAtTopLevelAndInsideContainerChildBlocks(t *testing.T) {
+	t.Parallel()
+	f := transportFixture(t, true)
+	bucket, srv := serveBucket(t)
+	f.id.Config.Pictures = pictureConfig{Endpoint: srv.URL, Bucket: testBucket, KeyID: "pictures-key", Secret: "pictures-secret"}
+	if err := saveIdentity(f.ctx, f.plane.st.DB(), f.id); err != nil {
+		t.Fatal(err)
+	}
+
+	topBody := pngBytes + "top"
+	nestedBody := pngBytes + "nested"
+	deepBody := pngBytes + "deep"
+	topPath := writeFile(t, "top.png", topBody)
+	nestedPath := writeFile(t, "nested.png", nestedBody)
+	deepPath := writeFile(t, "deep.png", deepBody)
+	const remoteURL = "https://example.com/keep.png"
+
+	blocks := []json.RawMessage{
+		mustJSON(map[string]any{"type": "image", "image_url": topPath, "alt_text": "Top diagram"}),
+		mustJSON(map[string]any{
+			"type":              "container",
+			"title":             map[string]any{"type": "plain_text", "text": "Earlier update"},
+			"subtitle":          map[string]any{"type": "plain_text", "text": "Folded post"},
+			"is_collapsible":    true,
+			"default_collapsed": true,
+			"child_blocks": []any{
+				map[string]any{"type": "markdown", "text": "See the diagram below."},
+				map[string]any{"type": "image", "image_url": nestedPath, "alt_text": "Nested diagram"},
+				map[string]any{"type": "image", "image_url": remoteURL, "alt_text": "Remote diagram"},
+				map[string]any{
+					"type":  "container",
+					"title": map[string]any{"type": "plain_text", "text": "Inner fold"},
+					"child_blocks": []any{
+						map[string]any{"type": "image", "image_url": deepPath, "alt_text": "Deep diagram"},
+					},
+				},
+			},
+		}),
+	}
+
+	var dry transportReply
+	dialTransport(t, f, transportRequest{Op: "send", Channel: "C0LANE", Text: "Folded post with pictures", Blocks: blocks, DryRun: true}).read(t, &dry)
+	if !dry.OK || !strings.Contains(string(dry.Blocks), nestedPath) || bucket.put() != 0 {
+		t.Fatalf("dry run = %+v with %d puts, want local nested path kept and no uploads", dry, bucket.put())
+	}
+
+	var sent transportReply
+	dialTransport(t, f, transportRequest{Op: "send", Channel: "C0LANE", Text: "Folded post with pictures", Blocks: blocks}).read(t, &sent)
+	if !sent.OK {
+		t.Fatalf("send answered %+v", sent)
+	}
+	if got := bucket.put(); got != 3 {
+		t.Fatalf("bucket puts = %d, want 3 (top, nested, deep)", got)
+	}
+	posts := f.slack.sent()
+	if len(posts) != 1 {
+		t.Fatalf("posts = %d, want 1", len(posts))
+	}
+	var gotBlocks slack.Blocks
+	if err := json.Unmarshal([]byte(posts[0].blocks), &gotBlocks); err != nil {
+		t.Fatalf("unmarshal sent blocks %s: %v", posts[0].blocks, err)
+	}
+	if len(gotBlocks.BlockSet) != 2 {
+		t.Fatalf("sent blocks = %d, want 2", len(gotBlocks.BlockSet))
+	}
+	topImg, ok := gotBlocks.BlockSet[0].(*slack.ImageBlock)
+	if !ok || !strings.HasPrefix(topImg.ImageURL, srv.URL+"/cc-slack-pictures/") || bucket.body(t, topImg.ImageURL) != topBody {
+		t.Fatalf("top image block = %#v, want signed URL serving top picture", gotBlocks.BlockSet[0])
+	}
+	outer, ok := gotBlocks.BlockSet[1].(*slack.ContainerBlock)
+	if !ok || outer.Title == nil || outer.Title.Text != "Earlier update" || outer.Subtitle == nil || outer.Subtitle.Text != "Folded post" || !outer.IsCollapsible || !outer.DefaultCollapsed {
+		t.Fatalf("outer container = %#v, want container fields preserved", gotBlocks.BlockSet[1])
+	}
+	if len(outer.ChildBlocks.BlockSet) != 4 {
+		t.Fatalf("outer child_blocks = %d, want 4", len(outer.ChildBlocks.BlockSet))
+	}
+	md, ok := outer.ChildBlocks.BlockSet[0].(*slack.MarkdownBlock)
+	if !ok || md.Text != "See the diagram below." {
+		t.Fatalf("child 0 = %#v, want markdown block preserved", outer.ChildBlocks.BlockSet[0])
+	}
+	nestedImg, ok := outer.ChildBlocks.BlockSet[1].(*slack.ImageBlock)
+	if !ok || !strings.HasPrefix(nestedImg.ImageURL, srv.URL+"/cc-slack-pictures/") || bucket.body(t, nestedImg.ImageURL) != nestedBody {
+		t.Fatalf("child 1 = %#v, want signed URL serving nested picture", outer.ChildBlocks.BlockSet[1])
+	}
+	remoteImg, ok := outer.ChildBlocks.BlockSet[2].(*slack.ImageBlock)
+	if !ok || remoteImg.ImageURL != remoteURL {
+		t.Fatalf("child 2 = %#v, want remote URL %q unchanged", outer.ChildBlocks.BlockSet[2], remoteURL)
+	}
+	inner, ok := outer.ChildBlocks.BlockSet[3].(*slack.ContainerBlock)
+	if !ok || len(inner.ChildBlocks.BlockSet) != 1 {
+		t.Fatalf("child 3 = %#v, want inner container with 1 child", outer.ChildBlocks.BlockSet[3])
+	}
+	deepImg, ok := inner.ChildBlocks.BlockSet[0].(*slack.ImageBlock)
+	if !ok || !strings.HasPrefix(deepImg.ImageURL, srv.URL+"/cc-slack-pictures/") || bucket.body(t, deepImg.ImageURL) != deepBody {
+		t.Fatalf("deep image = %#v, want signed URL serving deep picture", inner.ChildBlocks.BlockSet[0])
+	}
+
+	var edited transportReply
+	dialTransport(t, f, transportRequest{Op: "edit", Channel: "C0LANE", TS: sent.TS, Text: "Folded post with pictures", Blocks: blocks[1:]}).read(t, &edited)
+	if !edited.OK {
+		t.Fatalf("edit answered %+v", edited)
+	}
+	edits := f.slack.edited()
+	if len(edits) != 1 || strings.Contains(edits[0].blocks, nestedPath) || strings.Contains(edits[0].blocks, deepPath) {
+		t.Fatalf("edits = %+v, want one edit with no local image paths left", edits)
+	}
+	var editBlocks slack.Blocks
+	if err := json.Unmarshal([]byte(edits[0].blocks), &editBlocks); err != nil {
+		t.Fatalf("unmarshal edited blocks %s: %v", edits[0].blocks, err)
+	}
+	if len(editBlocks.BlockSet) != 1 {
+		t.Fatalf("edited blocks = %d, want 1", len(editBlocks.BlockSet))
+	}
+	editContainer, ok := editBlocks.BlockSet[0].(*slack.ContainerBlock)
+	if !ok || len(editContainer.ChildBlocks.BlockSet) != 4 {
+		t.Fatalf("edited container = %#v, want container with 4 children", editBlocks.BlockSet[0])
+	}
+	editNested, ok := editContainer.ChildBlocks.BlockSet[1].(*slack.ImageBlock)
+	if !ok || !strings.HasPrefix(editNested.ImageURL, srv.URL+"/cc-slack-pictures/") || bucket.body(t, editNested.ImageURL) != nestedBody {
+		t.Fatalf("edited nested image = %#v, want signed URL serving nested picture", editContainer.ChildBlocks.BlockSet[1])
+	}
+}
