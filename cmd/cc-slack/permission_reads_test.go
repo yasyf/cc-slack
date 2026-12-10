@@ -352,3 +352,58 @@ func TestPermissionReadsAnnouncedInReadsGrantedChannelsOnly(t *testing.T) {
 		t.Fatalf("rooms = %+v, want announced_in [%s %s] and no failures: a revoked channel is never read", rooms, boardChan, zebraChan)
 	}
 }
+
+func TestPermissionReadsAnswersIncludesOwnerHashNames(t *testing.T) {
+	repo := filepath.Join(t.TempDir(), "repo")
+	initFakeGitRepo(t, repo)
+	const followers = "C0APPFOLLOW"
+	payload := []map[string]any{
+		{"id": "id1", "title": "By ID", "body": "Post in " + followers, "updated_at": "2026-10-16T20:16:11Z", "tags": []string{"scope:durable"}, "superseded_by": nil},
+		{"id": "cur", "title": "By name", "body": "Share it in #app-followers", "updated_at": "2026-10-16T20:16:12Z", "tags": []string{"from:owner", "scope:durable"}, "superseded_by": nil},
+		{"id": "prev", "title": "By previous name", "body": "Share it in #app-updates", "updated_at": "2026-10-16T20:16:13Z", "tags": []string{"from:owner", "scope:durable"}, "superseded_by": nil},
+		{"id": "prefix", "title": "Sibling channel", "body": "Share it in #app-followers-archive", "updated_at": "2026-10-16T20:16:14Z", "tags": []string{"from:owner", "scope:durable"}, "superseded_by": nil},
+		{"id": "nonowner", "title": "Not owner", "body": "Share it in #app-followers", "updated_at": "2026-10-16T20:16:15Z", "tags": []string{"scope:durable"}, "superseded_by": nil},
+		{"id": "both", "title": "Both", "body": "Share it in #app-followers (" + followers + ")", "updated_at": "2026-10-16T20:16:16Z", "tags": []string{"from:owner", "scope:durable"}, "superseded_by": nil},
+		{"id": "dmhash", "title": "DM hash", "body": "Share it in #d0peer00001", "updated_at": "2026-10-16T20:16:17Z", "tags": []string{"from:owner", "scope:durable"}, "superseded_by": nil},
+	}
+
+	l := startDaemon(t, func(a *app) {
+		a.answers.run = func(_ context.Context, _ string) ([]byte, error) {
+			return json.Marshal(payload)
+		}
+	})
+	loggedIn(t, l)
+	l.slack.list(slack.Channel{
+		GroupConversation: slack.GroupConversation{
+			Conversation: slack.Conversation{ID: followers, PreviousNames: []string{"app-updates"}},
+			Name:         "app-followers",
+		},
+	})
+	l.slack.setUser(&slack.User{ID: "UPEER", Name: "alice", RealName: "Alice Example"})
+	l.slack.setDM("D0PEER00001", "UPEER")
+
+	parts := callPermissionReads(t, l, map[string]any{
+		"repo_root":  repo,
+		"channel_id": followers,
+	})
+	info := decodePart[channelInfo](t, parts, "channel_info")
+	if info.ID != followers || info.Name != "app-followers" || !slices.Equal(info.PreviousNames, []string{"app-updates"}) {
+		t.Fatalf("channel_info = %+v", info)
+	}
+	answers := decodePart[grantsResult](t, parts, "answers")
+	if ids := answerIDs(t, answers.Answers); !slices.Equal(ids, []string{"id1", "cur", "prev", "both"}) {
+		t.Fatalf("answers = %v, want [id1 cur prev both]", ids)
+	}
+
+	dm := callPermissionReads(t, l, map[string]any{
+		"repo_root":  repo,
+		"channel_id": "D0PEER00001",
+	})
+	if _, present := dm["channel_info"]; present {
+		t.Fatalf("channel_info should be absent for DM, got %+v", dm["channel_info"])
+	}
+	dmAnswers := decodePart[grantsResult](t, dm, "answers")
+	if ids := answerIDs(t, dmAnswers.Answers); len(ids) != 0 {
+		t.Fatalf("DM answers = %v, want empty", ids)
+	}
+}

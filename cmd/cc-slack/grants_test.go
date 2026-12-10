@@ -538,3 +538,47 @@ func TestStoreStampChangesWhenResolvedCCNBinarySwapsBehindSymlink(t *testing.T) 
 		t.Fatalf("stamp after swap was not stable: %q vs %q", after, again)
 	}
 }
+
+func TestAnswerCacheForChannelMatchesOwnerHashNames(t *testing.T) {
+	t.Parallel()
+	repo := filepath.Join(t.TempDir(), "repo")
+	initFakeGitRepo(t, repo)
+
+	c := newAnswerCache()
+	c.run = func(_ context.Context, _ string) ([]byte, error) {
+		return json.Marshal([]map[string]any{
+			{"id": "id1", "title": "By ID", "body": "Post updates in C0APPFOLLOW", "updated_at": "2026-10-16T10:00:00Z", "tags": []string{"scope:durable"}},
+			{"id": "cur", "title": "By name", "body": "Share it in #app-followers.", "updated_at": "2026-10-16T10:01:00Z", "tags": []string{"from:owner", "scope:durable"}},
+			{"id": "mixed", "title": "Mixed case", "body": "Also post in #App-Followers!", "updated_at": "2026-10-16T10:02:00Z", "tags": []string{"from:owner", "scope:durable"}},
+			{"id": "prev", "title": "Former name", "body": "Share it in #app-updates", "updated_at": "2026-10-16T10:03:00Z", "tags": []string{"from:owner", "scope:durable"}},
+			{"id": "prefix", "title": "Hyphen sibling", "body": "Share it in #app-followers-archive", "updated_at": "2026-10-16T10:04:00Z", "tags": []string{"from:owner", "scope:durable"}},
+			{"id": "anchor", "title": "URL fragment", "body": "See https://example.com/doc#app-followers", "updated_at": "2026-10-16T10:05:00Z", "tags": []string{"from:owner", "scope:durable"}},
+			{"id": "nonowner", "title": "Not owner", "body": "Share it in #app-followers", "updated_at": "2026-10-16T10:06:00Z", "tags": []string{"scope:durable"}},
+			{"id": "both", "title": "ID and name", "body": "Use C0APPFOLLOW (#app-followers)", "updated_at": "2026-10-16T10:07:00Z", "tags": []string{"from:owner", "scope:durable"}},
+		})
+	}
+
+	got, err := c.forChannel(t.Context(), repo, "C0APPFOLLOW", "app-followers", "app-updates")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids := answerIDs(t, got); !slices.Equal(ids, []string{"id1", "cur", "mixed", "prev", "both"}) {
+		t.Fatalf("forChannel with names = %v, want [id1 cur mixed prev both]", ids)
+	}
+
+	idOnly, err := c.forChannel(t.Context(), repo, "C0APPFOLLOW")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids := answerIDs(t, idOnly); !slices.Equal(ids, []string{"id1", "both"}) {
+		t.Fatalf("forChannel without names = %v, want [id1 both]", ids)
+	}
+
+	byText, err := c.forChannel(t.Context(), repo, "#app-followers")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids := answerIDs(t, byText); !slices.Equal(ids, []string{"cur", "nonowner", "both"}) {
+		t.Fatalf("forChannel(#app-followers) = %v, want [cur nonowner both]", ids)
+	}
+}

@@ -64,6 +64,19 @@ func (a *app) permissionRoomsFor(ctx context.Context, db *sql.DB, room string, g
 	return ok(a.rooms.announcedIn(roomsCtx, id, candidates, room))
 }
 
+func channelNames(info channelInfo) []string {
+	names := make([]string, 0, 1+len(info.PreviousNames))
+	if info.Name != "" {
+		names = append(names, info.Name)
+	}
+	for _, prev := range info.PreviousNames {
+		if prev != "" {
+			names = append(names, prev)
+		}
+	}
+	return names
+}
+
 func (a *app) handlePermissionReads(hc daemon.HandlerCtx) daemon.Reply {
 	b, err := decodeBody(hc)
 	if err != nil {
@@ -74,14 +87,20 @@ func (a *app) handlePermissionReads(hc daemon.HandlerCtx) daemon.Reply {
 		res permissionReadsResult
 		wg  sync.WaitGroup
 	)
-	wg.Add(3)
+	wg.Add(2)
 	go func() {
 		defer wg.Done()
 		peerRes, peerReply := a.dmPeerFor(hc.Ctx, hc.DB, b.ChannelID)
 		res.DMPeer = partFromReply(peerReply)
+		var names []string
 		if peerReply.OK && peerRes.Peer == "" {
-			res.ChannelInfo = partFromReply(a.channelInfoFor(hc.Ctx, hc.DB, b.ChannelID))
+			info, infoReply := a.channelInfoFor(hc.Ctx, hc.DB, b.ChannelID)
+			res.ChannelInfo = partFromReply(infoReply)
+			if infoReply.OK {
+				names = channelNames(info)
+			}
 		}
+		res.Answers = partFromReply(a.answersFor(hc.Ctx, repo, "", b.ChannelID, names...))
 	}()
 	go func() {
 		defer wg.Done()
@@ -90,10 +109,6 @@ func (a *app) handlePermissionReads(hc daemon.HandlerCtx) daemon.Reply {
 		if b.ThreadTS == "" {
 			res.Rooms = partFromReply(a.permissionRoomsFor(hc.Ctx, hc.DB, b.ChannelID, grantsAnswers, grantsReply))
 		}
-	}()
-	go func() {
-		defer wg.Done()
-		res.Answers = partFromReply(a.answersFor(hc.Ctx, repo, "", b.ChannelID))
 	}()
 	if b.Tag != "" {
 		wg.Add(1)

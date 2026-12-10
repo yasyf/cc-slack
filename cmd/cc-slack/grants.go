@@ -34,6 +34,7 @@ const (
 	grantLabel        = "slack-grant:"
 	revokeLabel       = "slack-revoke:"
 	boardLabel        = "board-answer"
+	ownerLabel        = "from:owner"
 	noStoreStderr     = "open git repository"
 	grantsTimeout     = 10 * time.Second
 	answerWatchPeriod = 2 * time.Second
@@ -62,10 +63,11 @@ type indexedAnswer struct {
 }
 
 type answerSnapshot struct {
-	all       []indexedAnswer
-	grants    []json.RawMessage
-	byTag     map[string][]json.RawMessage
-	bySlackID map[string][]json.RawMessage
+	all         []indexedAnswer
+	grants      []json.RawMessage
+	byTag       map[string][]json.RawMessage
+	bySlackID   map[string][]int
+	byOwnerName map[string][]int
 }
 
 type answerStoreEntry struct {
@@ -148,7 +150,7 @@ func (a *answerCache) forTag(ctx context.Context, repo, tag string) ([]json.RawM
 	return cloneOrEmpty(snap.byTag[tag]), nil
 }
 
-func (a *answerCache) forChannel(ctx context.Context, repo, channel string) ([]json.RawMessage, error) {
+func (a *answerCache) forChannel(ctx context.Context, repo, channel string, names ...string) ([]json.RawMessage, error) {
 	if channel == "" {
 		return []json.RawMessage{}, nil
 	}
@@ -157,7 +159,7 @@ func (a *answerCache) forChannel(ctx context.Context, repo, channel string) ([]j
 		return []json.RawMessage{}, err
 	}
 	if isSlackID(channel) {
-		return cloneOrEmpty(snap.bySlackID[channel]), nil
+		return snap.forSlackID(channel, names), nil
 	}
 	grantTag := grantLabel + channel
 	out := []json.RawMessage{}
@@ -167,6 +169,37 @@ func (a *answerCache) forChannel(ctx context.Context, repo, channel string) ([]j
 		}
 	}
 	return out, nil
+}
+
+func (s answerSnapshot) forSlackID(channel string, names []string) []json.RawMessage {
+	base := s.bySlackID[channel]
+	var extra []int
+	for _, name := range names {
+		key := strings.ToLower(strings.TrimPrefix(name, "#"))
+		if key == "" {
+			continue
+		}
+		extra = append(extra, s.byOwnerName[key]...)
+	}
+	if len(extra) == 0 {
+		return s.rawsFor(base)
+	}
+	merged := make([]int, 0, len(base)+len(extra))
+	merged = append(merged, base...)
+	merged = append(merged, extra...)
+	slices.Sort(merged)
+	return s.rawsFor(slices.Compact(merged))
+}
+
+func (s answerSnapshot) rawsFor(indices []int) []json.RawMessage {
+	if len(indices) == 0 {
+		return []json.RawMessage{}
+	}
+	out := make([]json.RawMessage, len(indices))
+	for i, idx := range indices {
+		out[i] = s.all[idx].raw
+	}
+	return out
 }
 
 func (a *answerCache) watch(ctx context.Context) {
@@ -262,34 +295,51 @@ func indexAnswers(rawList []byte) (answerSnapshot, error) {
 		return cmp.Compare(a.meta.ID, b.meta.ID)
 	})
 	snap := answerSnapshot{
-		all:       make([]indexedAnswer, 0, len(items)),
-		grants:    []json.RawMessage{},
-		byTag:     map[string][]json.RawMessage{},
-		bySlackID: map[string][]json.RawMessage{},
+		all:         make([]indexedAnswer, 0, len(items)),
+		grants:      []json.RawMessage{},
+		byTag:       map[string][]json.RawMessage{},
+		bySlackID:   map[string][]int{},
+		byOwnerName: map[string][]int{},
 	}
-	for _, it := range items {
-		folded := foldWhitespace(it.meta.Title + "\n" + it.meta.Body)
-		snap.all = append(snap.all, indexedAnswer{meta: it.meta, folded: folded, raw: it.raw})
-		if hasGrantTag(it.meta.Tags) {
-			snap.grants = append(snap.grants, it.raw)
-		}
-		seenTags := map[string]struct{}{}
-		seenIDs := map[string]struct{}{}
-		for _, tag := range it.meta.Tags {
-			if _, dup := seenTags[tag]; !dup {
-				seenTags[tag] = struct{}{}
-				snap.byTag[tag] = append(snap.byTag[tag], it.raw)
-			}
-			if ch, ok := strings.CutPrefix(tag, grantLabel); ok && isSlackID(ch) {
-				seenIDs[ch] = struct{}{}
-			}
-		}
-		collectSlackIDs(folded, seenIDs)
-		for id := range seenIDs {
-			snap.bySlackID[id] = append(snap.bySlackID[id], it.raw)
-		}
+	for idx, it := range items {
+		snap.indexItem(idx, it.meta, it.raw)
 	}
 	return snap, nil
+}
+
+func (s *answerSnapshot) indexItem(idx int, meta answerMeta, raw json.RawMessage) {
+	folded := foldWhitespace(meta.Title + "\n" + meta.Body)
+	s.all = append(s.all, indexedAnswer{meta: meta, folded: folded, raw: raw})
+	if hasGrantTag(meta.Tags) {
+		s.grants = append(s.grants, raw)
+	}
+	seenTags := map[string]struct{}{}
+	seenIDs := map[string]struct{}{}
+	isOwner := false
+	for _, tag := range meta.Tags {
+		if _, dup := seenTags[tag]; !dup {
+			seenTags[tag] = struct{}{}
+			s.byTag[tag] = append(s.byTag[tag], raw)
+		}
+		if tag == ownerLabel {
+			isOwner = true
+		}
+		if ch, ok := strings.CutPrefix(tag, grantLabel); ok && isSlackID(ch) {
+			seenIDs[ch] = struct{}{}
+		}
+	}
+	collectSlackIDs(folded, seenIDs)
+	for id := range seenIDs {
+		s.bySlackID[id] = append(s.bySlackID[id], idx)
+	}
+	if !isOwner {
+		return
+	}
+	seenNames := map[string]struct{}{}
+	collectChannelNames(folded, seenNames)
+	for name := range seenNames {
+		s.byOwnerName[name] = append(s.byOwnerName[name], idx)
+	}
 }
 
 func cloneOrEmpty(in []json.RawMessage) []json.RawMessage {
@@ -301,6 +351,10 @@ func cloneOrEmpty(in []json.RawMessage) []json.RawMessage {
 
 func isWordRune(r rune) bool {
 	return unicode.IsLetter(r) || unicode.IsNumber(r) || r == '_'
+}
+
+func isChannelNameRune(r rune) bool {
+	return isWordRune(r) || r == '-'
 }
 
 func foldWhitespace(s string) string {
@@ -348,6 +402,35 @@ func collectSlackIDs(text string, seen map[string]struct{}) {
 	}
 }
 
+func collectChannelNames(text string, seen map[string]struct{}) {
+	for i := 0; i < len(text); {
+		idx := strings.IndexByte(text[i:], '#')
+		if idx < 0 {
+			return
+		}
+		pos := i + idx
+		i = pos + 1
+		if pos > 0 {
+			prev, _ := utf8.DecodeLastRuneInString(text[:pos])
+			if isChannelNameRune(prev) {
+				continue
+			}
+		}
+		end := i
+		for end < len(text) {
+			r, size := utf8.DecodeRuneInString(text[end:])
+			if !isChannelNameRune(r) {
+				break
+			}
+			end += size
+		}
+		if end > i {
+			seen[strings.ToLower(text[i:end])] = struct{}{}
+		}
+		i = end
+	}
+}
+
 func holdsText(foldedText, query string) bool {
 	folded := foldWhitespace(query)
 	if folded == "" {
@@ -363,12 +446,12 @@ func holdsText(foldedText, query string) bool {
 		beforeOK := pos == 0
 		if !beforeOK {
 			r, _ := utf8.DecodeLastRuneInString(foldedText[:pos])
-			beforeOK = !isWordRune(r)
+			beforeOK = !isChannelNameRune(r)
 		}
 		afterOK := end == len(foldedText)
 		if !afterOK {
 			r, _ := utf8.DecodeRuneInString(foldedText[end:])
-			afterOK = !isWordRune(r)
+			afterOK = !isChannelNameRune(r)
 		}
 		if beforeOK && afterOK {
 			return true
@@ -693,7 +776,7 @@ func (a *app) handleGrants(hc daemon.HandlerCtx) daemon.Reply {
 	return reply
 }
 
-func (a *app) answersFor(ctx context.Context, repo, tag, channelID string) daemon.Reply {
+func (a *app) answersFor(ctx context.Context, repo, tag, channelID string, names ...string) daemon.Reply {
 	if (tag == "") == (channelID == "") {
 		return fail("answers needs exactly one of tag or channel_id")
 	}
@@ -704,7 +787,7 @@ func (a *app) answersFor(ctx context.Context, repo, tag, channelID string) daemo
 	if tag != "" {
 		answers, err = a.answers.forTag(ctx, repo, tag)
 	} else {
-		answers, err = a.answers.forChannel(ctx, repo, channelID)
+		answers, err = a.answers.forChannel(ctx, repo, channelID, names...)
 	}
 	if err != nil {
 		return fail(err.Error())
