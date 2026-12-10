@@ -16,16 +16,9 @@ type threadSeenResult struct {
 	After     int    `json:"after"`
 }
 
-func (a *app) handleThreadSeen(hc daemon.HandlerCtx) daemon.Reply {
-	b, err := decodeBody(hc)
-	if err != nil {
-		return fail(err.Error())
-	}
-	if b.ChannelID == "" || b.ThreadTS == "" {
-		return fail("thread-seen needs channel_id and thread_ts")
-	}
+func (a *app) threadSeenFor(hc daemon.HandlerCtx, b opBody) daemon.Reply {
 	newest := b.ThreadTS
-	err = hc.DB.QueryRowContext(hc.Ctx, `SELECT oldest_ts FROM cursors WHERE channel_id = ? AND thread_ts = ?`, b.ChannelID, b.ThreadTS).Scan(&newest)
+	err := hc.DB.QueryRowContext(hc.Ctx, `SELECT oldest_ts FROM cursors WHERE channel_id = ? AND thread_ts = ?`, b.ChannelID, b.ThreadTS).Scan(&newest)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fail(fmt.Sprintf("read the thread's cursor: %v", err))
 	}
@@ -44,6 +37,17 @@ func (a *app) handleThreadSeen(hc daemon.HandlerCtx) daemon.Reply {
 		return fail(err.Error())
 	}
 	return ok(threadSeenResult{Newest: newest, Delivered: seen, After: after})
+}
+
+func (a *app) handleThreadSeen(hc daemon.HandlerCtx) daemon.Reply {
+	b, err := decodeBody(hc)
+	if err != nil {
+		return fail(err.Error())
+	}
+	if b.ChannelID == "" || b.ThreadTS == "" {
+		return fail("thread-seen needs channel_id and thread_ts")
+	}
+	return a.threadSeenFor(hc, b)
 }
 
 func threadSeenCmd(d cmd.Deps) *cobra.Command {

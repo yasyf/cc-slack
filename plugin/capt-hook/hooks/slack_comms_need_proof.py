@@ -3,13 +3,14 @@ from __future__ import annotations
 import json
 import re
 from fnmatch import fnmatchcase
+from typing import Any
 
 from captain_hook import CONFIRMED, UNCONFIRMED, Allow, Block, Confirm, Event, HookResult, Input, PreToolUseEvent, on
 
 from .drives import DriveHome
-from .permission import CC_SLACK, FIXTURES, Conversation, Message, read_thread
+from .permission import CC_SLACK, FIXTURES, Conversation, Message, read_thread, thread_from_payload
 from .plain_words import DISABLED, ENABLED, P, THREAD, WritesSlack, block_text
-from .writes import Write, capture, pending, permissions
+from .writes import Write, capture, pending, permissions, shared_reads
 
 EVIDENCE_ASK = re.compile(
     r"\b(?:send|share|attach|paste|upload|grab|post|forward|provide|give)\b[^.?!\n]{0,40}\b(?:logs?|screenshots?|screen ?(?:recordings?|captures?)|recordings?|versions?|console (?:output|logs?)|har files?)\b"
@@ -49,22 +50,46 @@ CHANNELS = {f"{CC_SLACK} channel-info --channel {channel['id']}": json.dumps(cha
 def posts(evt: PreToolUseEvent) -> list[tuple[Write, str]]:
     found = []
     for write in pending(evt):
-        if write.verb in ("post", "edit") and in_proof_channel(write):
+        if write.verb in ("post", "edit") and in_proof_channel(evt, write):
             blocks = write.fields.get("blocks")
             found.append((write, "\n".join([write.text, *block_text(blocks if isinstance(blocks, list) else [blocks] if blocks else [])])))
     return found
 
 
-def in_proof_channel(write: Write) -> bool:
-    if not (out := capture([CC_SLACK, "channel-info", "--channel", write.channel], timeout=5)):
-        return False
+def in_proof_channel(evt: PreToolUseEvent, write: Write) -> bool:
     patterns = permissions().proof_channels
-    found = json.loads(out)
-    return bool(patterns and (found.get("ext_shared") or any(fnmatchcase(found["name"], pattern) for pattern in patterns)))
+    if not patterns:
+        return False
+    found: dict[str, Any] | None = None
+    if (batched := shared_reads(evt)) is not None and batched.channel == write.channel:
+        if batched.has("channel_info"):
+            try:
+                found = batched.part("channel_info")
+            except RuntimeError:
+                return False
+        elif batched.has("dm_peer"):
+            try:
+                if batched.part("dm_peer").get("peer"):
+                    return False
+            except RuntimeError:
+                pass
+    if found is None:
+        if not (out := capture([CC_SLACK, "channel-info", "--channel", write.channel], timeout=5)):
+            return False
+        found = json.loads(out)
+    return bool(found.get("ext_shared") or any(fnmatchcase(found["name"], pattern) for pattern in patterns))
 
 
-def thread_root(write: Write) -> Message | None:
-    messages = read_thread(Conversation(write.channel, write.thread)).messages
+def thread_root(evt: PreToolUseEvent, write: Write) -> Message | None:
+    if not write.thread:
+        return None
+    if (batched := shared_reads(evt)) is not None and batched.channel == write.channel and batched.thread == write.thread and batched.has("thread"):
+        try:
+            messages = thread_from_payload(batched.part("thread")).messages
+        except RuntimeError:
+            return None
+    else:
+        messages = read_thread(Conversation(write.channel, write.thread)).messages
     return next((message for message in messages if message.ts == write.thread), messages[0]) if messages else None
 
 
@@ -76,11 +101,11 @@ def proven(line: str, owner: str | None) -> bool:
     return bool(PROVEN_USER.search(line)) and bool(PROOF_CITED.search(line)) and (owner is None or owner in line)
 
 
-def unproven(write: Write, text: str) -> bool:
+def unproven(evt: PreToolUseEvent, write: Write, text: str) -> bool:
     claims = [line for line in text.splitlines() if FIXED_CLAIM.search(line)]
     if not claims or RELEASE_NOTE.search(text):
         return False
-    root = thread_root(write)
+    root = thread_root(evt, write)
     return not posted_by_us(root) and not all(proven(line, root.user if root else None) for line in claims)
 
 
@@ -117,7 +142,7 @@ def send(text: str, channel: str = THREAD["channel_id"]) -> Input:
     },
 )
 def comms_never_asks_for_evidence(evt: PreToolUseEvent) -> HookResult | None:
-    asks = [write for write, text in posts(evt) if EVIDENCE_ASK.search(text) and not posted_by_us(thread_root(write))]
+    asks = [write for write, text in posts(evt) if EVIDENCE_ASK.search(text) and not posted_by_us(thread_root(evt, write))]
     return evt.block(NO_EVIDENCE_ASKS, confirm=EVIDENCE_JUDGE) if asks else None
 
 
@@ -174,4 +199,4 @@ def comms_never_asks_for_evidence(evt: PreToolUseEvent) -> HookResult | None:
     },
 )
 def fixed_lines_name_the_proven_user(evt: PreToolUseEvent) -> HookResult | None:
-    return evt.block(UNPROVEN_FIX, confirm=FIXED_JUDGE) if any(unproven(write, text) for write, text in posts(evt)) else None
+    return evt.block(UNPROVEN_FIX, confirm=FIXED_JUDGE) if any(unproven(evt, write, text) for write, text in posts(evt)) else None

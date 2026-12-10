@@ -3,15 +3,18 @@ from __future__ import annotations
 import subprocess
 import tomllib
 from dataclasses import dataclass, replace
+from datetime import datetime
 from functools import cache
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+from pydantic import BaseModel, Field
+
 from captain_hook import CommandSchema, Operand
 from captain_hook.cmd import Call, Cmd
 from captain_hook.command_schema import Option
-from captain_hook.events import ToolHookEvent
+from captain_hook.events import BaseHookEvent, ToolHookEvent
 from captain_hook.util import reqenv
 from captain_hook.util.paths import resolve_project_dir
 from captain_hook.util.shell import safe_parse_command_line
@@ -254,3 +257,47 @@ def read_threads(evt: ToolHookEvent) -> list[str]:
     tool = canonical_tool_name(evt.tool_name)
     reads = [Write("read", dict(evt.input.raw), daemon=True)] if tool in READ_TOOLS else [write for _, write in bound_calls(evt, CLI, READ_VERBS, daemon=True) if write.readable]
     return [read.thread for read in reads if read.thread]
+
+
+class ThreadRead(BaseModel):
+    at: datetime | None = None
+    through: str = ""
+    gap: str = ""
+
+
+class ThreadReads(BaseModel):
+    reads: dict[str, ThreadRead] = Field(default_factory=dict)
+    picked: dict[str, datetime] = Field(default_factory=dict)
+    posted: dict[str, datetime] = Field(default_factory=dict)
+
+
+def read_key(evt: BaseHookEvent, thread: str) -> str:
+    return f"{evt.agent_id or 'main'}/{thread}"
+
+
+@dataclass(frozen=True, slots=True)
+class PermissionReads:
+    channel: str
+    tag: str
+    parts: dict[str, dict[str, Any]]
+    thread: str = ""
+    since: str = ""
+
+    def has(self, name: str) -> bool:
+        return name in self.parts
+
+    def part(self, name: str) -> dict[str, Any]:
+        if (entry := self.parts.get(name)) is None:
+            raise RuntimeError(f"permission-reads omitted {name}")
+        if "error" in entry:
+            raise RuntimeError(f"`cc-slack {name}` failed: {entry['error']}")
+        return entry["ok"]
+
+
+def remember_reads(evt: BaseHookEvent, reads: PermissionReads) -> None:
+    evt._resources[PermissionReads, id(evt._raw)] = reads
+
+
+def shared_reads(evt: BaseHookEvent) -> PermissionReads | None:
+    found = evt._resources.get((PermissionReads, id(evt._raw)))
+    return found if isinstance(found, PermissionReads) else None

@@ -1487,6 +1487,18 @@ func (a *app) handlePin(hc daemon.HandlerCtx) daemon.Reply {
 	return ok(map[string]bool{"ok": true})
 }
 
+func (a *app) threadFor(ctx context.Context, db *sql.DB, channelID, threadTS string) daemon.Reply {
+	id, err := loadIdentity(ctx, db)
+	if err != nil {
+		return fail(fallback(actionRead, err))
+	}
+	res, err := a.readThread(ctx, id, opBody{ChannelID: channelID, ThreadTS: threadTS}, defaultThreadLimit)
+	if err != nil {
+		return fail(threadReadFailure(err, channelID, id, threadTS))
+	}
+	return ok(res)
+}
+
 func (a *app) handleThread(hc daemon.HandlerCtx) daemon.Reply {
 	b, err := decodeBody(hc)
 	if err != nil {

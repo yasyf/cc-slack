@@ -33,6 +33,8 @@ type permissionReadsResult struct {
 	Board       *permissionPart `json:"board,omitempty"`
 	ChannelInfo *permissionPart `json:"channel_info,omitempty"`
 	Rooms       *permissionPart `json:"rooms,omitempty"`
+	Thread      *permissionPart `json:"thread,omitempty"`
+	ThreadSeen  *permissionPart `json:"thread_seen,omitempty"`
 }
 
 func partFromReply(r daemon.Reply) *permissionPart {
@@ -100,13 +102,24 @@ func (a *app) handlePermissionReads(hc daemon.HandlerCtx) daemon.Reply {
 			res.Board = partFromReply(a.answersFor(hc.Ctx, repo, b.Tag, ""))
 		}()
 	}
+	if b.ThreadTS != "" && b.ChannelID != "" {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			res.Thread = partFromReply(a.threadFor(hc.Ctx, hc.DB, b.ChannelID, b.ThreadTS))
+		}()
+		go func() {
+			defer wg.Done()
+			res.ThreadSeen = partFromReply(a.threadSeenFor(hc, b))
+		}()
+	}
 	wg.Wait()
 	return ok(res)
 }
 
 func permissionReadsCmd(d cmd.Deps) *cobra.Command {
 	var f sessionFlags
-	var repo, channel, thread, tag string
+	var repo, channel, thread, tag, owner, since string
 	c := &cobra.Command{
 		Use:    "permission-reads",
 		Hidden: true,
@@ -118,6 +131,8 @@ func permissionReadsCmd(d cmd.Deps) *cobra.Command {
 				"channel_id": channel,
 				"thread_ts":  thread,
 				"tag":        tag,
+				"owner":      owner,
+				"since_ts":   since,
 			})
 		},
 	}
@@ -126,5 +141,7 @@ func permissionReadsCmd(d cmd.Deps) *cobra.Command {
 	c.Flags().StringVar(&channel, "channel", "", "Slack conversation id, or a user id")
 	c.Flags().StringVar(&thread, "thread", "", "Slack thread ts (omits rooms when non-empty)")
 	c.Flags().StringVar(&tag, "tag", "", "exact cc-notes tag for the board part (omits board when empty)")
+	c.Flags().StringVar(&owner, "owner", "", "the agent id the message reached, empty for the top-level session")
+	c.Flags().StringVar(&since, "since", "", "count the thread's cached messages newer than this ts")
 	return c
 }

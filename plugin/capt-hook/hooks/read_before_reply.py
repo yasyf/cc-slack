@@ -7,15 +7,13 @@ from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from pydantic import BaseModel, Field
-
 from captain_hook import Allow, Block, Event, HookResult, Input, PostToolUseEvent, PreToolUseEvent, on
 from captain_hook.events import ToolHookEvent
 
 from .common import BIN
 from .drives import DriveHome
 from .plain_words import CLI, P, THREAD, THREAD_LINK
-from .writes import Write, canonical_tool_name, capture, pending, read_threads, session_id_of
+from .writes import ThreadRead, ThreadReads, Write, canonical_tool_name, capture, pending, read_key, read_threads, session_id_of, shared_reads
 
 READ_WINDOW = timedelta(minutes=10)
 PICK_KEPT = timedelta(days=1)
@@ -52,22 +50,6 @@ UNSEEN = {SEEN: json.dumps({"newest": NEWER, "delivered": False})}
 POST_RESULT = json.dumps(THREAD | {"ts": POSTED, "posted": True, "watched": True})
 
 
-class ThreadRead(BaseModel):
-    at: datetime | None = None
-    through: str = ""
-    gap: str = ""
-
-
-class ThreadReads(BaseModel):
-    reads: dict[str, ThreadRead] = Field(default_factory=dict)
-    picked: dict[str, datetime] = Field(default_factory=dict)
-    posted: dict[str, datetime] = Field(default_factory=dict)
-
-
-def read_key(evt: ToolHookEvent, thread: str) -> str:
-    return f"{evt.agent_id or 'main'}/{thread}"
-
-
 def message_key(evt: ToolHookEvent, channel: str, ts: str) -> str:
     return f"{evt.agent_id or 'main'}/{channel}/{ts}"
 
@@ -95,6 +77,11 @@ def seen(newest: str, *, delivered: bool, after: int = 0) -> dict[str, str]:
 def thread_seen(evt: ToolHookEvent, write: Write, since: str) -> dict[str, Any] | None:
     if not (session := session_id_of(evt)):
         return {}
+    if (batched := shared_reads(evt)) is not None and batched.channel == write.channel and batched.thread == write.thread and batched.since == since and batched.has("thread_seen"):
+        try:
+            return batched.part("thread_seen")
+        except RuntimeError:
+            return None
     argv = [str(BIN), "thread-seen", "--session", session, "--channel", write.channel, "--thread", write.thread, "--owner", evt.agent_id or "", "--since", since]
     try:
         out = capture(argv, timeout=SEEN_TIMEOUT)
