@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -750,11 +751,13 @@ func TestThreadOpSaysWhatItReadAndRefusesAFieldItDoesNotKnow(t *testing.T) {
 }
 
 func TestAMissingOwnerDMThreadHitsTheCacheWhileLive(t *testing.T) {
-	now := time.Unix(1_800_000_100, 0)
-	live := true
+	clock := &testClock{}
+	clock.at.Store(time.Unix(1_800_000_100, 0).UnixNano())
+	var live atomic.Bool
+	live.Store(true)
 	l := startDaemon(t, func(a *app) {
-		a.cache.now = func() time.Time { return now }
-		a.cache.live = func() bool { return live }
+		a.cache.now = clock.now
+		a.cache.live = live.Load
 	})
 	loggedIn(t, l)
 	dm := "D" + testUser
@@ -764,26 +767,26 @@ func TestAMissingOwnerDMThreadHitsTheCacheWhileLive(t *testing.T) {
 	l.slack.fail(repliesOf(dm, testThread), slack.SlackErrorResponse{Err: "thread_not_found"})
 	l.refused(opThread, map[string]any{"channel_id": dm, "thread_ts": testThread}, wantErr)
 
-	now = now.Add(cacheFullRefresh - time.Second)
+	clock.advance(cacheFullRefresh - time.Second)
 	l.refused(opThread, map[string]any{"channel_id": dm, "thread_ts": testThread}, wantErr)
 	l.refused(opThread, map[string]any{"url": permalink}, wantErr)
 	if n := l.slack.callCount(methodReplies); n != 1 {
 		t.Fatalf("replies calls = %d, want 1: repeat reads of a missing DM thread hit the cache while live", n)
 	}
 
-	live = false
+	live.Store(false)
 	l.slack.fail(repliesOf(dm, testThread), slack.SlackErrorResponse{Err: "thread_not_found"})
 	l.refused(opThread, map[string]any{"channel_id": dm, "thread_ts": testThread}, wantErr)
 	if n := l.slack.callCount(methodReplies); n != 2 {
 		t.Fatalf("replies calls = %d, want 2: when not live, the 15s window expires", n)
 	}
-	now = now.Add(cacheFresh - time.Second)
+	clock.advance(cacheFresh - time.Second)
 	l.refused(opThread, map[string]any{"channel_id": dm, "thread_ts": testThread}, wantErr)
 	if n := l.slack.callCount(methodReplies); n != 2 {
 		t.Fatalf("replies calls = %d, want 2: inside the 15s window when not live", n)
 	}
 
-	live = true
+	live.Store(true)
 	l.slack.add(dm, rootMessage(testThread, "order"))
 	l.app.cache.nudged(l.ctx, messageNudge{Channel: dm, TS: testThread})
 	var res threadResult
@@ -796,7 +799,7 @@ func TestAMissingOwnerDMThreadHitsTheCacheWhileLive(t *testing.T) {
 	if n := l.slack.callCount(methodReplies); n != 3 {
 		t.Fatalf("replies calls = %d, want 3 after nudge", n)
 	}
-	now = now.Add(cacheFullRefresh - time.Second)
+	clock.advance(cacheFullRefresh - time.Second)
 	if err := json.Unmarshal(l.do(opThread, map[string]any{"channel_id": dm, "thread_ts": testThread}).Body, &res); err != nil {
 		t.Fatal(err)
 	}
@@ -809,7 +812,7 @@ func TestAMissingOwnerDMThreadHitsTheCacheWhileLive(t *testing.T) {
 	if _, err := l.app.cache.replies(l.ctx, userReads{l.slack}, dm, userThread); errorCode(err) != "thread_not_found" {
 		t.Fatalf("first user read err = %v, want thread_not_found", err)
 	}
-	now = now.Add(cacheFresh)
+	clock.advance(cacheFresh)
 	l.slack.fail(repliesOf(dm, userThread), slack.SlackErrorResponse{Err: "thread_not_found"})
 	if _, err := l.app.cache.replies(l.ctx, userReads{l.slack}, dm, userThread); errorCode(err) != "thread_not_found" {
 		t.Fatalf("second user read err = %v, want thread_not_found", err)
