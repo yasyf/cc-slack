@@ -635,6 +635,66 @@ func TestCardDeleteTakesPagesPostedWithNoParentByTheirIDOnlyWhenNoneWasRecorded(
 	cardDeleted(t, l, "triage", first, first, second, third)
 }
 
+func TestCardDeleteRetryAfterPartialMultiPageDeleteRemovesSurvivingPages(t *testing.T) {
+	for _, tc := range []struct {
+		name, parent string
+	}{
+		{"recorded parent", "triage"},
+		{"parentless group", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := startDaemon(t)
+			loggedIn(t, l)
+			page := func(group, parent string) postedCard {
+				card := groupCard(prRow(41))
+				card.Group, card.Parent = group, parent
+				return postWaiting(t, l, card)
+			}
+			first, second := page("triage", tc.parent), page("triage:2", tc.parent)
+			other := page("triage:4", "triage:4")
+
+			l.slack.fail("chat.delete", nil)
+			l.slack.fail("chat.delete", slack.SlackErrorResponse{Err: "ratelimited"})
+			if _, err := invoke(l.ctx, l.deps, testSession, "/any/cwd", opCardDelete, mustJSON(map[string]any{
+				"waits": "triage", "url": first.url(),
+			})); err == nil || !strings.Contains(err.Error(), "ratelimited") {
+				t.Fatalf("first card-delete err = %v, want ratelimited", err)
+			}
+			deleted := l.slack.deleted()
+			if len(deleted) != 1 || deleted[0].ts != first.ts {
+				t.Fatalf("first card-delete deleted %+v, want only page 1 (%s)", deleted, first.ts)
+			}
+
+			if got := deleteCardCount(t, l, "triage", first.url()); got != 2 {
+				t.Fatalf("retry card-delete deleted %d, want 2", got)
+			}
+			deleted = l.slack.deleted()
+			if len(deleted) != 2 || deleted[1].ts != second.ts {
+				t.Fatalf("after retry Slack deletes = %+v, want page 1 (%s) then page 2 (%s)", deleted, first.ts, second.ts)
+			}
+			l.app.cards.mu.Lock()
+			_, keptFirst := l.app.cards.liveMessage(first.id.DMChannelID, first.ts)
+			_, keptSecond := l.app.cards.liveMessage(second.id.DMChannelID, second.ts)
+			_, keptOther := l.app.cards.liveMessage(other.id.DMChannelID, other.ts)
+			l.app.cards.mu.Unlock()
+			if keptFirst != nil || keptSecond != nil {
+				t.Fatal("cc-slack still kept a deleted page after retry")
+			}
+			if keptOther == nil {
+				t.Fatal("retry deleted an unrelated card")
+			}
+
+			deletesBefore := l.slack.callCount("chat.delete")
+			if got := deleteCardCount(t, l, "triage", first.url()); got != 1 {
+				t.Fatalf("third card-delete deleted %d, want 1 for the already-gone card", got)
+			}
+			if got := l.slack.callCount("chat.delete"); got != deletesBefore {
+				t.Fatalf("third card-delete called chat.delete %d times, want 0 when already gone", got-deletesBefore)
+			}
+		})
+	}
+}
+
 func TestAParentRidesOnlyAGroupCard(t *testing.T) {
 	card := statusCard{Status: "done", Title: "Login", Parent: "triage"}
 	if err := card.check(time.Now(), false, ""); err == nil {

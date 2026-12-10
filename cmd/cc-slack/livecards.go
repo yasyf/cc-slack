@@ -1007,35 +1007,16 @@ func (l *liveCards) forget(t *liveThread, ts string) {
 func (l *liveCards) deleteCard(ctx context.Context, api slackAPI, id identity, channel, thread, ts, waits string) (int, error) {
 	l.mu.Lock()
 	t, first := l.liveMessage(channel, ts)
+	pages := l.cardPages(channel, t, first, ts, waits)
+	l.mu.Unlock()
+	deleted := 0
 	if first == nil {
-		l.mu.Unlock()
-		return deleteForgottenCard(ctx, api, id, channel, thread, ts, waits)
-	}
-	pages := map[string][]string{threadKey(t.Channel, t.Thread): {first.TS}}
-	recorded, unrecorded := map[string][]string{}, map[string][]string{}
-	known := first.Card.Parent == waits
-	for key, other := range l.threads {
-		for group, m := range other.Groups {
-			page, paged := strings.CutPrefix(group, waits+":")
-			_, numbered := strconv.Atoi(page)
-			switch {
-			case other.Channel != channel || m.TS == first.TS:
-			case m.Card.Parent == waits:
-				known = true
-				recorded[key] = append(recorded[key], m.TS)
-			case m.Card.Parent == "" && paged && numbered == nil:
-				unrecorded[key] = append(unrecorded[key], m.TS)
-			}
+		n, err := deleteForgottenCard(ctx, api, id, channel, thread, ts, waits)
+		deleted += n
+		if err != nil {
+			return deleted, err
 		}
 	}
-	l.mu.Unlock()
-	if !known {
-		recorded = unrecorded
-	}
-	for key, posts := range recorded {
-		pages[key] = append(pages[key], posts...)
-	}
-	deleted := 0
 	for key, posts := range pages {
 		n, err := l.deletePosts(ctx, api, channel, key, posts)
 		deleted += n
@@ -1044,6 +1025,36 @@ func (l *liveCards) deleteCard(ctx context.Context, api slackAPI, id identity, c
 		}
 	}
 	return deleted, nil
+}
+
+func (l *liveCards) cardPages(channel string, t *liveThread, first *liveMessage, ts, waits string) map[string][]string {
+	pages := map[string][]string{}
+	recorded, unrecorded := map[string][]string{}, map[string][]string{}
+	known := first != nil && first.Card.Parent == waits
+	if first != nil {
+		pages[threadKey(t.Channel, t.Thread)] = []string{first.TS}
+	}
+	for key, other := range l.threads {
+		for group, m := range other.Groups {
+			page, paged := strings.CutPrefix(group, waits+":")
+			_, numbered := strconv.Atoi(page)
+			switch {
+			case other.Channel != channel || m.TS == ts:
+			case m.Card.Parent == waits:
+				known = true
+				recorded[key] = append(recorded[key], m.TS)
+			case m.Card.Parent == "" && paged && numbered == nil:
+				unrecorded[key] = append(unrecorded[key], m.TS)
+			}
+		}
+	}
+	if !known {
+		recorded = unrecorded
+	}
+	for key, posts := range recorded {
+		pages[key] = append(pages[key], posts...)
+	}
+	return pages
 }
 
 func deleteForgottenCard(ctx context.Context, api slackAPI, id identity, channel, thread, ts, waits string) (int, error) {
