@@ -1643,7 +1643,7 @@ func TestCardAnswerDeliveryBySurface(t *testing.T) {
 				}
 			},
 			wantBoard:    0,
-			wantDrawn:    "✓ *Hold* · answered on <" + boardURL + "|the board>",
+			wantDrawn:    "✓ *Hold* · answered on \\u003c" + boardURL + "|the board\\u003e",
 			wantNoWait:   true,
 			wantReacted:  true,
 			checkSettled: true,
@@ -1662,7 +1662,7 @@ func TestCardAnswerDeliveryBySurface(t *testing.T) {
 			},
 			wantBoard:   0,
 			wantOther:   1,
-			wantDrawn:   "✓ *Hold* · answered on <" + boardURL + "|the board>",
+			wantDrawn:   "✓ *Hold* · answered on \\u003c" + boardURL + "|the board\\u003e",
 			wantNoWait:  true,
 			wantReacted: true,
 		},
@@ -1680,7 +1680,7 @@ func TestCardAnswerDeliveryBySurface(t *testing.T) {
 			},
 			wantBoard:   1,
 			wantOther:   1,
-			wantDrawn:   "✓ *Hold* · answered on <" + dashboardURL + "|the dashboard>",
+			wantDrawn:   "✓ *Hold* · answered on \\u003c" + dashboardURL + "|the dashboard\\u003e",
 			wantNoWait:  true,
 			wantReacted: true,
 		},
@@ -1699,7 +1699,7 @@ func TestCardAnswerDeliveryBySurface(t *testing.T) {
 			},
 			wantBoard:   1,
 			wantOther:   1,
-			wantDrawn:   "|Slack>",
+			wantDrawn:   "|Slack",
 			wantNoWait:  true,
 			wantReacted: true,
 		},
@@ -1747,7 +1747,7 @@ func TestCardAnswerDeliveryBySurface(t *testing.T) {
 			},
 			wantBoard:   0,
 			wantOther:   0,
-			wantDrawn:   "|Merged already>",
+			wantDrawn:   "|Merged already",
 			wantNoWait:  true,
 			wantReacted: true,
 		},
@@ -1919,7 +1919,7 @@ func TestBoardAnswerWithCardCommandSkipsBoardSession(t *testing.T) {
 		if len(otherActions) != 1 || otherActions[0].Label != "Ring" || !otherActions[0].Recorded {
 			t.Fatalf("other watcher actions = %+v, want one recorded Ring action", otherActions)
 		}
-		if edits := editsOf(l.slack.edited(), c.ts); len(edits) == 0 || !strings.Contains(edits[len(edits)-1], "✓ *Ring* · answered on <"+boardURL+"|the board>") {
+		if edits := editsOf(l.slack.edited(), c.ts); len(edits) == 0 || !strings.Contains(edits[len(edits)-1], "✓ *Ring* · answered on \\u003c"+boardURL+"|the board\\u003e") {
 			t.Fatalf("card edits = %v, want answered on the board", edits)
 		}
 	})
