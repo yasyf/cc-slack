@@ -3389,11 +3389,11 @@ func (a *app) handleCardDelete(hc daemon.HandlerCtx) daemon.Reply {
 	if err != nil {
 		return fail(err.Error())
 	}
-	deleted, err := a.cards.deleteCard(hc.Ctx, a.newAPI(id.Token), id, b.ChannelID, b.messageThread(), b.TS, b.Waits)
+	deleted, folded, err := a.cards.deleteCard(hc.Ctx, a.newAPI(id.Token), id, b.ChannelID, b.messageThread(), b.TS, b.Waits)
 	if err != nil {
 		return fail(err.Error())
 	}
-	return ok(map[string]int{"deleted": deleted})
+	return ok(map[string]int{"deleted": deleted, "folded": folded})
 }
 
 func (a *app) handleCardAnswer(hc daemon.HandlerCtx) daemon.Reply {

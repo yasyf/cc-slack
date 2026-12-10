@@ -30,6 +30,7 @@ const (
 	cardRowBlock      = "card-row-"
 	cardOptionBlock   = "card-option-"
 	cardFoldBlock     = "card-fold"
+	cardFoldedBlock   = "card-folded"
 	cardUndoBlock     = "card-undo"
 	cardTagBlock      = "card-tag"
 	cardAckAction     = cardActionPrefix + ":ack"
@@ -1330,10 +1331,25 @@ func (k cardAsk) value() string {
 	return string(mustJSON(askTap{ID: k.ID, Label: k.Label, Expires: exp}))
 }
 
+func answeredLine(label string, at, now time.Time) string {
+	return "✓ *" + mrkdwnEscapes.Replace(label) + "* · answered " + clock(at, now)
+}
+
+func (a askAnswer) line(cardTS string, now time.Time) string {
+	switch {
+	case a.Withdrawn:
+		return withdrawnLine(a.Label, a.Via, cardTS, clock(a.At, now), false)
+	case a.Settled && a.Via != "":
+		return "✓ " + slackLink(a.Via, clipRunes(a.Label, cardMaxDetailLen)) + " · " + clock(a.At, now)
+	}
+	_, _, name := answeredFrom("", a.Via)
+	return waitsAnswer{tap: askTap{Label: a.Label}, other: a.Other, at: a.At, via: a.Via, viaName: name}.answeredLine(now)
+}
+
 func (k cardAsk) block(v cardView) slack.Block {
 	id, label := cardAskBlock+k.ID, mrkdwnEscapes.Replace(k.Label)
 	if ans, ok := v.answers[k.ID]; ok {
-		return mrkdwn(id, "✓ *"+label+"* · answered "+clock(ans.At, v.now))
+		return mrkdwn(id, answeredLine(k.Label, ans.At, v.now))
 	}
 	if k.expired(v.now) {
 		return mrkdwn(id, "⌛ *"+label+"* · expired "+clock(*k.ExpiresAt, v.now))
@@ -1369,7 +1385,7 @@ func (r cardRow) blocks(v cardView) []slack.Block {
 		blocks = r.PR.blocks(v, answered)
 	}
 	if answered {
-		text = strings.TrimSpace(text + "\n✓ *" + mrkdwnEscapes.Replace(ans.Label) + "* · answered " + clock(ans.At, v.now))
+		text = strings.TrimSpace(text + "\n" + answeredLine(ans.Label, ans.At, v.now))
 	}
 	blocks = append(blocks, sections(text)...)
 	if answered {
@@ -1730,4 +1746,87 @@ func (c statusCard) rootBlocks(v cardView) []slack.Block {
 	blocks = append(blocks, c.links()...)
 	blocks = append(blocks, timelineBlock(v.timeline, v.now)...)
 	return append(blocks, c.context(v.tag, v.at, "updated "))
+}
+
+func foldedCard(title, settled string) (string, []slack.Block) {
+	title = strings.Join(strings.Fields(withoutHidden(title)), " ")
+	settled = strings.Join(strings.Fields(settled), " ")
+	var line string
+	switch {
+	case title != "" && settled != "":
+		line = "*" + mrkdwnEscapes.Replace(title) + "* · " + settled
+	case title != "":
+		line = "*" + mrkdwnEscapes.Replace(title) + "*"
+	default:
+		line = settled
+	}
+	line = clipRunes(line, cardMaxSectionLen)
+	return cmp.Or(title, line), []slack.Block{section(cardFoldedBlock, line)}
+}
+
+func alreadyFolded(blocks []slack.Block) bool {
+	return len(blocks) == 1 && blocks[0].ID() == cardFoldedBlock
+}
+
+func stripCardEmoji(text string) string {
+	text = strings.TrimSpace(headerEmoji.ReplaceAllString(strings.TrimSpace(text), ""))
+	for _, e := range cardStatuses {
+		if rest, ok := strings.CutPrefix(text, e); ok {
+			if trimmed := strings.TrimSpace(rest); trimmed != "" {
+				return trimmed
+			}
+		}
+	}
+	return text
+}
+
+func messageTitle(m slack.Message) string {
+	for _, block := range m.Blocks.BlockSet {
+		if text, ok := cardTitle(block); ok {
+			if clean := stripCardEmoji(withoutHidden(text)); clean != "" {
+				return clean
+			}
+		}
+	}
+	first, _, _ := strings.Cut(strings.TrimSpace(withoutHidden(m.Text)), "\n")
+	return stripCardEmoji(first)
+}
+
+func settledLineFromBlocks(blocks []slack.Block) string {
+	if line := outcomeLine(blocks); line != "" {
+		return line
+	}
+	var lines []string
+	for _, block := range blocks {
+		lines = append(lines, blockSettledLines(block)...)
+	}
+	return strings.Join(lines, " · ")
+}
+
+func blockSettledLines(block slack.Block) []string {
+	switch b := block.(type) {
+	case *slack.ContextBlock:
+		if !strings.HasPrefix(b.BlockID, cardTappedBlock+cardRowBlock) && !strings.HasPrefix(b.BlockID, cardAskBlock) {
+			return nil
+		}
+		if text := strings.TrimSpace(strings.Join(blockTexts(slack.Blocks{BlockSet: []slack.Block{b}}), " ")); isSettledText(text) {
+			return []string{text}
+		}
+	case *slack.SectionBlock:
+		if b.Text == nil {
+			return nil
+		}
+		var out []string
+		for line := range strings.SplitSeq(b.Text.Text, "\n") {
+			if trimmed := strings.TrimSpace(line); strings.HasPrefix(trimmed, "✓ *") && strings.Contains(trimmed, " · answered ") {
+				out = append(out, trimmed)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+func isSettledText(text string) bool {
+	return strings.HasPrefix(text, "✓ ") || strings.HasPrefix(text, "*Withdrawn:*") || strings.HasPrefix(text, "*Replaced:*")
 }
