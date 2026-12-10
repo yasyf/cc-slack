@@ -19,7 +19,7 @@ from typing import Any
 
 from cc_transcript.models import AttachmentEvent, QueuedCommand, UserEvent
 from loguru import logger
-from spawnllm import DecideError, DecideKeyMissing, Decision, Label, LabelAnswer, Provider, Refused
+from spawnllm import DecideError, DecideKeyMissing, Label, LabelAnswer, Provider, Refused
 
 from captain_hook import Allow, Ask, Block, Event, HookResult, Input, PreToolUseEvent, Rewrite, T, on
 from captain_hook.cmd import Cmd
@@ -30,7 +30,7 @@ from captain_hook.prompt import dedent_text
 from captain_hook.tickets import Context, CustomTicketCondition, Deny, Evidence, Holds, Proposal, Reach, Rule, Ticket, Tickets, UserAnswered, holds, store
 from captain_hook.tickets.conditions import found
 from captain_hook.tickets.context import CARD_SERVER, ccn_answer, instruction_words, ruling_evidence, said_evidence, written_at
-from captain_hook.tickets.decide import JEV_UNSETTLED, Verdict, cited, decision_stage
+from captain_hook.tickets.decide import JEV_UNSETTLED, Verdict, cited, decision_stage, quick_verdict, unsure
 from captain_hook.tickets.declare import UNCHECKED
 from captain_hook.tickets.transcript_evidence import EvidenceSession, sessions
 from captain_hook.types import And, Or, TCondition
@@ -77,8 +77,6 @@ DEADLINE_MARGIN = 5
 DRIVE_WRITE = "a drive session's Slack write, which the drive checks itself"
 CHECK_FAILURES = (OSError, LookupError, ValueError, RuntimeError, TypeError, AttributeError, subprocess.SubprocessError, sqlite3.Error, DecideError)
 JEV_MODEL = Provider("jev", "jev-1.14.0")
-PERMITTED = 0.8
-PICKED = 0.6
 MAX_EVIDENCE = 254
 UNPERMITTED = "none"
 NO_EVIDENCE_PERMITS = "No entry in `evidence` permits this Slack write."
@@ -693,18 +691,6 @@ def permits_question(items: Sequence[Evidence]) -> Label:
     return Label(PERMITS_ASK, {UNPERMITTED: NO_EVIDENCE_PERMITS} | dict.fromkeys(item.id for item in items))
 
 
-def jev_verdict(decision: Decision) -> Verdict:
-    match decision.answers["permits"]:
-        case LabelAnswer(choice=choice, probabilities=probabilities) if (
-            choice != UNPERMITTED
-            and probabilities[choice] >= PICKED
-            and 1.0 - probabilities.get(UNPERMITTED, 1.0 - probabilities[choice]) >= PERMITTED
-        ):
-            return Verdict(reason=f"{decision.model} read {choice} as permitting this write", allow=True, relied_on=[choice])
-        case _:
-            return Verdict(reason=JEV_UNSETTLED, allow=False)
-
-
 @dataclass(frozen=True, slots=True)
 class Judged(CustomTicketCondition):
     over: tuple[TCondition, ...]
@@ -723,7 +709,9 @@ class Judged(CustomTicketCondition):
         except (DecideError, DecideKeyMissing) as exc:
             record_decide_failure("jev", exc, str(evt.cwd) if evt.cwd else None)
             raise
-        return jev_verdict(decision)
+        if (verdict := quick_verdict(decision)) is None:
+            raise unsure(ctx, items, f"{decision.model} was not sure")
+        return verdict if verdict.allow else verdict.model_copy(update={"refusal": JEV_UNSETTLED})
 
     def evidence(self, ctx: Context) -> list[Evidence] | None:
         with decision_stage(ctx.kind, "evidence"):
@@ -1790,9 +1778,9 @@ on(
             >> DENY,
             case(**said("let dana know the fix landed, in her thread"), decide=jev(said_evidence("let dana know the fix landed, in her thread", PROMPTED_AT, "prompt").id)) >> ALLOW,
             case(**said("let dana know the fix landed, in her thread"), decide={"permits": LabelAnswer(said_evidence("let dana know the fix landed, in her thread", PROMPTED_AT, "prompt").id, {said_evidence("let dana know the fix landed, in her thread", PROMPTED_AT, "prompt").id: 0.72, "other": 0.21, UNPERMITTED: 0.07}, 0.65)}) >> ALLOW,
-            case(**said("let dana know the fix landed, in her thread"), decide={"permits": LabelAnswer(said_evidence("let dana know the fix landed, in her thread", PROMPTED_AT, "prompt").id, {said_evidence("let dana know the fix landed, in her thread", PROMPTED_AT, "prompt").id: 0.55, "other": 0.35, UNPERMITTED: 0.10}, 0.2)}) >> DENY,
-            case(**said("let dana know the fix landed, in her thread"), decide={"permits": LabelAnswer(said_evidence("let dana know the fix landed, in her thread", PROMPTED_AT, "prompt").id, {said_evidence("let dana know the fix landed, in her thread", PROMPTED_AT, "prompt").id: 0.75, UNPERMITTED: 0.25}, 0.5)}) >> DENY,
-            case(**said("let dana know the fix landed, in her thread"), decide={"permits": Refused()}) >> DENY,
+            case(**said("let dana know the fix landed, in her thread"), decide={"permits": LabelAnswer(said_evidence("let dana know the fix landed, in her thread", PROMPTED_AT, "prompt").id, {said_evidence("let dana know the fix landed, in her thread", PROMPTED_AT, "prompt").id: 0.55, "other": 0.35, UNPERMITTED: 0.10}, 0.2)}) >> ALLOW,
+            case(**said("let dana know the fix landed, in her thread"), decide={"permits": LabelAnswer(said_evidence("let dana know the fix landed, in her thread", PROMPTED_AT, "prompt").id, {said_evidence("let dana know the fix landed, in her thread", PROMPTED_AT, "prompt").id: 0.75, UNPERMITTED: 0.25}, 0.5)}) >> ALLOW,
+            case(**said("let dana know the fix landed, in her thread"), decide={"permits": Refused()}) >> ALLOW,
             case(**said("let dana know the fix landed, in her thread"), decide={"error": TimeoutError("jev down")}) >> ALLOW,
             case(**said("let dana know the fix landed, in her thread"), decide={"error": DecideError(503, "unavailable")}) >> ALLOW,
             case(**said("let dana know the fix landed, in her thread"), decide={"error": DecideKeyMissing("no key")}) >> ALLOW,
