@@ -2197,22 +2197,23 @@ func (a *app) channelInfo(ctx context.Context, api slackAPI, id identity, channe
 	return info, nil
 }
 
-func (a *app) channelInfoFor(ctx context.Context, db *sql.DB, channelID string) daemon.Reply {
+func (a *app) channelInfoFor(ctx context.Context, db *sql.DB, channelID string) (channelInfo, daemon.Reply) {
 	if channelID == "" {
-		return fail("channel-info needs channel_id")
+		return channelInfo{}, fail("channel-info needs channel_id")
 	}
 	if held, found := a.channels.Load(channelID); found {
-		return ok(held)
+		info, _ := held.(channelInfo)
+		return info, ok(info)
 	}
 	id, err := loadIdentity(ctx, db)
 	if err != nil {
-		return fail(fallback(actionRead, err))
+		return channelInfo{}, fail(fallback(actionRead, err))
 	}
 	info, err := a.channelInfo(ctx, a.newAPI(id.Token), id, channelID)
 	if err != nil {
-		return fail(fallback(actionRead, err))
+		return channelInfo{}, fail(fallback(actionRead, err))
 	}
-	return ok(info)
+	return info, ok(info)
 }
 
 func (a *app) handleChannelInfo(hc daemon.HandlerCtx) daemon.Reply {
@@ -2220,7 +2221,8 @@ func (a *app) handleChannelInfo(hc daemon.HandlerCtx) daemon.Reply {
 	if err != nil {
 		return fail(err.Error())
 	}
-	return a.channelInfoFor(hc.Ctx, hc.DB, b.ChannelID)
+	_, reply := a.channelInfoFor(hc.Ctx, hc.DB, b.ChannelID)
+	return reply
 }
 
 func peerNames(ctx context.Context, api slackAPI, peer, name string) []string {

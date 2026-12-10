@@ -290,6 +290,12 @@ func (f *fakeSlack) GetConversationInfoContext(_ context.Context, input *slack.G
 	if err := f.call("conversations.info"); err != nil {
 		return nil, err
 	}
+	for _, c := range f.listed {
+		if c.ID == input.ChannelID {
+			ch := c
+			return &ch, nil
+		}
+	}
 	ch := &slack.Channel{}
 	ch.ID = input.ChannelID
 	ch.Name = strings.ToLower(input.ChannelID)
