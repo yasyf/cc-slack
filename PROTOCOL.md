@@ -145,6 +145,12 @@ and forwards the tap.
 The daemon drops a tap by anyone but the logged-in engineer, or outside their
 DM with the app, and a tap on an ask whose `exp` is not after `action_ts`.
 A second tap on a waiting card whose question is already answered is dropped.
+A waiting-card tap on Slack delivers one `slack.action` to each watching session
+and forwards the answer to cc-present; when cc-present instead records a board
+pick via `cc-slack card-answer --board-session <session>`, the daemon draws the
+card answered and delivers `slack.action` only to watching sessions other than
+that board session, since the board already delivered the pick to its own
+session.
 A waiting card's Other button, `cc-slack-card:other:<id>`, is the backend's
 to handle: it opens a modal with one text box, using the button's `{"id", "label",
 "q", "o"}` value for the question, and pushes nothing for the tap itself. The

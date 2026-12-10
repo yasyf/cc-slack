@@ -112,6 +112,24 @@ func watchSessions(ctx context.Context, db *sql.DB, watches []watch) ([]string, 
 	return sessions, nil
 }
 
+func excludeWatchSession(ctx context.Context, db *sql.DB, watches []watch, skipSession string) ([]watch, error) {
+	if skipSession == "" {
+		return watches, nil
+	}
+	kept := make([]watch, 0, len(watches))
+	for _, w := range watches {
+		var session sql.NullString
+		if err := db.QueryRowContext(ctx, `SELECT session_id FROM subjects WHERE id = ?`, w.SubjectID).Scan(&session); err != nil {
+			return nil, fmt.Errorf("find the session of subject %s: %w", w.SubjectID, err)
+		}
+		if session.Valid && session.String == skipSession {
+			continue
+		}
+		kept = append(kept, w)
+	}
+	return kept, nil
+}
+
 func (p *poller) forwardBoard(ctx context.Context, db *sql.DB, watches []watch, event string, ans boardAnswer) {
 	sessions, err := watchSessions(ctx, db, watches)
 	if err != nil {

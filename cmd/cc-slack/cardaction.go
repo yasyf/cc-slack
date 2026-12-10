@@ -131,23 +131,25 @@ type cardRef struct {
 }
 
 type waitsAnswer struct {
-	card      cardRef
-	tap       askTap
-	other     bool
-	at        time.Time
-	actionTS  string
-	source    string
-	where     string
-	via       string
-	viaName   string
-	dedup     string
-	undo      string
-	press     cardPress
-	records   bool
-	drawn     bool
-	settled   bool
-	withdrawn bool
-	quotes    bool
+	card        cardRef
+	tap         askTap
+	other       bool
+	at          time.Time
+	actionTS    string
+	source      string
+	where       string
+	via         string
+	viaName     string
+	surface     string
+	skipSession string
+	dedup       string
+	undo        string
+	press       cardPress
+	records     bool
+	drawn       bool
+	settled     bool
+	withdrawn   bool
+	quotes      bool
 }
 
 var (
@@ -389,12 +391,15 @@ func newPRAnswer(pr refID, waits, label string, press cardPress, heads map[strin
 }
 
 type owedTap struct {
-	Card     string          `json:"card"`
-	Row      bool            `json:"row,omitempty"`
-	Answer   prAnswer        `json:"answer"`
-	Question *questionAnswer `json:"question,omitempty"`
-	Line     string          `json:"line,omitempty"`
-	Due      time.Time       `json:"due"`
+	Card        string          `json:"card"`
+	Row         bool            `json:"row,omitempty"`
+	Answer      prAnswer        `json:"answer"`
+	Question    *questionAnswer `json:"question,omitempty"`
+	Line        string          `json:"line,omitempty"`
+	Via         string          `json:"via,omitempty"`
+	Surface     string          `json:"surface,omitempty"`
+	SkipSession string          `json:"skip_session,omitempty"`
+	Due         time.Time       `json:"due"`
 }
 
 type questionAnswer struct {
@@ -459,14 +464,15 @@ func (p *poller) retryTaps(ctx context.Context, id identity) time.Time {
 				return
 			}
 			if rec := p.applyQuestionTap(ctx, id, owed.card, owed.tap); rec == tapUnrecorded || rec == tapRecorded {
-				p.tellOwed(ctx, id, owed.card, *owed.tap.Question, rec)
+				p.tellOwed(ctx, id, owed.card, owed.tap, rec)
 			}
 		})
 	}
 	return next
 }
 
-func (p *poller) tellOwed(ctx context.Context, id identity, card cardRef, q questionAnswer, rec tapRecord) {
+func (p *poller) tellOwed(ctx context.Context, id identity, card cardRef, tap owedTap, rec tapRecord) {
+	q := *tap.Question
 	_, m, _ := p.cards.waitingAt(card.channel, card.thread, card.ts)
 	tapped := cardActionPush{Channel: card.channel, ThreadTS: card.thread, MessageTS: card.ts, ActionTS: q.ActionTS}
 	k := askTap{ID: q.Waits, Label: q.Label, Other: q.Other, Question: m.Card.Title, Options: m.Card.answers(), Waits: true}
@@ -474,7 +480,13 @@ func (p *poller) tellOwed(ctx context.Context, id identity, card cardRef, q ques
 	w := waitsAnswer{
 		card: card, tap: k, other: q.Other, at: slackTime(q.ActionTS), actionTS: q.ActionTS,
 		source: cardSource(id, tapHow(k), slackTime(card.ts).In(pacific).Format(cardTimeLayout), permalink), where: "Slack card " + permalink,
-		dedup: tapKey(tapped), press: cardPress{q.ActionTS, q.Source},
+		via: tap.Via, surface: tap.Surface, skipSession: tap.SkipSession, dedup: tapKey(tapped), press: cardPress{q.ActionTS, q.Source},
+	}
+	if tap.Via != "" {
+		kind, surface, name := answeredFrom(tap.Surface, tap.Via)
+		w.source = fmt.Sprintf("%s from %s, your operator, on %s for your status card posted %s (%s)", kind, id.name(), tap.Via, m.At.In(pacific).Format(cardTimeLayout), permalink)
+		w.where = surface + " " + tap.Via + ", which answers Slack card " + permalink
+		w.viaName = name
 	}
 	err := p.tellWaits(ctx, id, w, rec, w.answeredLine(p.now()))
 	if errors.Is(err, errNoStatusSession) {
@@ -533,16 +545,16 @@ func (p *poller) runQuestionTap(ctx context.Context, id identity, answer questio
 	return tapRecorded, nil
 }
 
-func (p *poller) recordTap(ctx context.Context, id identity, card cardRef, k askTap, press cardPress, at, undoUntil time.Time, answered string, drawn bool) tapRecord {
-	if !p.recordsQuestions(id, card, k.ID) {
+func (p *poller) recordTap(ctx context.Context, id identity, w waitsAnswer, undoUntil time.Time, answered string) tapRecord {
+	if !p.recordsQuestions(id, w.card, w.tap.ID) {
 		return tapUnrecorded
 	}
-	answer := newQuestionAnswer(id, card, k, false, press)
+	answer := newQuestionAnswer(id, w.card, w.tap, false, w.press)
 	answer.UndoUntil = undoUntil
-	if !drawn {
-		p.drawRecording(ctx, id, card, k, at)
+	if !w.drawn {
+		p.drawRecording(ctx, id, w.card, w.tap, w.at)
 	}
-	return p.applyQuestionTap(ctx, id, card, owedTap{Card: card.ts, Question: &answer, Line: answered})
+	return p.applyQuestionTap(ctx, id, w.card, owedTap{Card: w.card.ts, Question: &answer, Line: answered, Via: w.via, Surface: w.surface, SkipSession: w.skipSession})
 }
 
 func (p *poller) drawRecording(ctx context.Context, id identity, card cardRef, k askTap, at time.Time) {
@@ -1294,18 +1306,21 @@ func (p *poller) recordWaits(ctx context.Context, id identity, w waitsAnswer, an
 	if w.via != "" {
 		undoUntil = w.undoUntil()
 	}
-	return p.recordTap(ctx, id, w.card, w.tap, w.press, w.at, undoUntil, answered, w.drawn)
+	return p.recordTap(ctx, id, w, undoUntil, answered)
 }
 
 func (p *poller) waitsWatches(ctx context.Context, db *sql.DB, id identity, w waitsAnswer, rec tapRecord) ([]watch, error) {
 	watches, err := p.dmWatches(ctx, db, w.card.channel, w.card.thread)
+	if err == nil {
+		watches, err = excludeWatchSession(ctx, db, watches, w.skipSession)
+	}
 	if rec != tapUnrecorded {
 		if err != nil {
 			p.log.Printf("waiting ask %s: recorded, but its posting session is not told: %v", w.tap.ID, err)
 		}
 		return watches, nil
 	}
-	if err == nil && len(watches) == 0 {
+	if err == nil && len(watches) == 0 && w.skipSession == "" {
 		err = fmt.Errorf("%w: %s/%s", errNoStatusSession, w.card.channel, w.card.thread)
 	}
 	if err != nil {
@@ -1592,7 +1607,7 @@ func (p *poller) tellBoardUndone(ctx context.Context, db *sql.DB, u undoneAnswer
 	p.forwardUndo(ctx, db, bw, boardAnswer{Waits: u.waits, Label: u.answer.Label, Other: u.answer.Other, At: at, Permalink: permalink})
 }
 
-func (p *poller) answerElsewhere(ctx context.Context, id identity, named, card, label string, other, settled, withdrawn bool, via, from, replaces string) (cardAnswerResult, error) {
+func (p *poller) answerElsewhere(ctx context.Context, id identity, named, card, label string, other, settled, withdrawn bool, via, from, replaces, boardSession string) (cardAnswerResult, error) {
 	link, err := parsePermalink(card)
 	if err != nil {
 		return cardAnswerResult{}, err
@@ -1635,19 +1650,21 @@ func (p *poller) answerElsewhere(ctx context.Context, id identity, named, card, 
 	at := p.now()
 	permalink := id.permalink(id.DMChannelID, m.TS, thread)
 	answer := waitsAnswer{
-		card:      cardRef{id.DMChannelID, thread, m.TS},
-		tap:       askTap{ID: waits, Label: label, Question: m.Card.Title, Options: answers, Waits: true},
-		other:     other,
-		at:        at,
-		source:    fmt.Sprintf("%s from %s, your operator, on %s for your status card posted %s (%s)", kind, id.name(), via, m.At.In(pacific).Format(cardTimeLayout), permalink),
-		where:     surface + " " + via + ", which answers Slack card " + permalink,
-		via:       via,
-		viaName:   name,
-		dedup:     fmt.Sprintf("slack-answer:%s:%s:%s", id.DMChannelID, thread, waits),
-		press:     cardPress{formatTS(at), "answered on " + name},
-		records:   true,
-		settled:   settled,
-		withdrawn: withdrawn,
+		card:        cardRef{id.DMChannelID, thread, m.TS},
+		tap:         askTap{ID: waits, Label: label, Question: m.Card.Title, Options: answers, Waits: true},
+		other:       other,
+		at:          at,
+		source:      fmt.Sprintf("%s from %s, your operator, on %s for your status card posted %s (%s)", kind, id.name(), via, m.At.In(pacific).Format(cardTimeLayout), permalink),
+		where:       surface + " " + via + ", which answers Slack card " + permalink,
+		via:         via,
+		viaName:     name,
+		surface:     from,
+		skipSession: boardSession,
+		dedup:       fmt.Sprintf("slack-answer:%s:%s:%s", id.DMChannelID, thread, waits),
+		press:       cardPress{formatTS(at), "answered on " + name},
+		records:     true,
+		settled:     settled,
+		withdrawn:   withdrawn,
 	}
 	if waits == "" {
 		if withdrawn {
@@ -1786,11 +1803,16 @@ func (p *poller) withdrawPRCard(ctx context.Context, id identity, c offeredCard,
 	return p.answerWaits(ctx, id, waitsAnswer{card: c.ref, tap: askTap{ID: c.waits, Label: reason, Question: c.question, Waits: true}, at: p.now(), via: via, withdrawn: true, quotes: quotes})
 }
 
+func isSlackPermalink(via string) bool {
+	ref, err := parsePermalink(via)
+	return err == nil && ref.ts != ""
+}
+
 func answeredFrom(from, via string) (kind, surface, name string) {
 	if from == surfaceDashboard {
 		return "Dashboard answer", "the drive dashboard", "the dashboard"
 	}
-	if ref, err := parsePermalink(via); err == nil && ref.ts != "" {
+	if isSlackPermalink(via) {
 		return "Answer relayed", "Slack message", "Slack"
 	}
 	return "Board answer", "the cc-present board", "the board"

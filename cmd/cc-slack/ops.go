@@ -125,36 +125,37 @@ type opBody struct {
 	Broadcast bool              `json:"broadcast"`
 	NoWatch   bool              `json:"no_watch"`
 
-	Raw       bool     `json:"raw"`
-	Addressed bool     `json:"addressed"`
-	Agent     string   `json:"agent"`
-	Mirrored  bool     `json:"mirrored"`
-	Waits     string   `json:"waits"`
-	Label     string   `json:"label"`
-	Other     bool     `json:"other"`
-	Settled   bool     `json:"settled"`
-	Withdrawn bool     `json:"withdrawn"`
-	Reason    string   `json:"reason"`
-	Via       string   `json:"via"`
-	Surface   string   `json:"surface"`
-	Replaces  string   `json:"replaces"`
-	About     string   `json:"about"`
-	Drive     string   `json:"drive"`
-	AsHolder  bool     `json:"as_holder"`
-	TapPRs    []string `json:"tap_prs"`
-	DryRun    bool     `json:"dry_run,omitempty"`
-	PR        string   `json:"pr"`
-	Stored    bool     `json:"stored"`
-	Lines     []cardPR `json:"lines"`
-	Plan      string   `json:"plan"`
-	Tasks     []task   `json:"tasks"`
-	Stop      bool     `json:"stop"`
-	Done      bool     `json:"done"`
-	State     string   `json:"state"`
-	Recipient string   `json:"recipient"`
-	Verdict   string   `json:"verdict"`
-	Kinds     []string `json:"kinds"`
-	Match     string   `json:"match"`
+	Raw          bool     `json:"raw"`
+	Addressed    bool     `json:"addressed"`
+	Agent        string   `json:"agent"`
+	Mirrored     bool     `json:"mirrored"`
+	Waits        string   `json:"waits"`
+	Label        string   `json:"label"`
+	Other        bool     `json:"other"`
+	Settled      bool     `json:"settled"`
+	Withdrawn    bool     `json:"withdrawn"`
+	Reason       string   `json:"reason"`
+	Via          string   `json:"via"`
+	Surface      string   `json:"surface"`
+	BoardSession string   `json:"board_session"`
+	Replaces     string   `json:"replaces"`
+	About        string   `json:"about"`
+	Drive        string   `json:"drive"`
+	AsHolder     bool     `json:"as_holder"`
+	TapPRs       []string `json:"tap_prs"`
+	DryRun       bool     `json:"dry_run,omitempty"`
+	PR           string   `json:"pr"`
+	Stored       bool     `json:"stored"`
+	Lines        []cardPR `json:"lines"`
+	Plan         string   `json:"plan"`
+	Tasks        []task   `json:"tasks"`
+	Stop         bool     `json:"stop"`
+	Done         bool     `json:"done"`
+	State        string   `json:"state"`
+	Recipient    string   `json:"recipient"`
+	Verdict      string   `json:"verdict"`
+	Kinds        []string `json:"kinds"`
+	Match        string   `json:"match"`
 
 	RequestKey    string   `json:"request_key"`
 	RequestResend bool     `json:"request_resend"`
@@ -3396,26 +3397,35 @@ func (a *app) handleCardFold(hc daemon.HandlerCtx) daemon.Reply {
 	return ok(map[string]int{"folded": folded})
 }
 
+func cardAnswerRefusal(b opBody) string {
+	switch {
+	case strings.TrimSpace(b.Label) == "":
+		return "card-answer needs the answer's label, or a write-in with other"
+	case b.URL == "":
+		return "card-answer needs url, the Slack card's permalink"
+	case b.Via == "":
+		return "card-answer needs via, the url of the surface the answer came from"
+	case b.Withdrawn && (b.Settled || b.Other):
+		return "card-answer withdrawn takes the reason as its label, without settled or other"
+	case b.Settled && !b.Other:
+		return "card-answer settled takes a written-in outcome with other"
+	case b.Surface != "" && b.Surface != surfaceDashboard:
+		return "card-answer surface is dashboard, or empty for a cc-present board"
+	case b.BoardSession != "" && (b.Surface != "" || b.Settled || b.Withdrawn || isSlackPermalink(b.Via)):
+		return "card-answer board_session applies only to a cc-present board answer"
+	case b.Replaces != "" && (!b.Settled || !slackTSPattern.MatchString(b.Replaces)):
+		return "card-answer replaces takes the Slack action ts of the tap a settled write-in replaces"
+	}
+	return ""
+}
+
 func (a *app) handleCardAnswer(hc daemon.HandlerCtx) daemon.Reply {
 	b, err := decodeBody(hc)
 	if err != nil {
 		return fail(err.Error())
 	}
-	switch {
-	case strings.TrimSpace(b.Label) == "":
-		return fail("card-answer needs the answer's label, or a write-in with other")
-	case b.URL == "":
-		return fail("card-answer needs url, the Slack card's permalink")
-	case b.Via == "":
-		return fail("card-answer needs via, the url of the surface the answer came from")
-	case b.Withdrawn && (b.Settled || b.Other):
-		return fail("card-answer withdrawn takes the reason as its label, without settled or other")
-	case b.Settled && !b.Other:
-		return fail("card-answer settled takes a written-in outcome with other")
-	case b.Surface != "" && b.Surface != surfaceDashboard:
-		return fail("card-answer surface is dashboard, or empty for a cc-present board")
-	case b.Replaces != "" && (!b.Settled || !slackTSPattern.MatchString(b.Replaces)):
-		return fail("card-answer replaces takes the Slack action ts of the tap a settled write-in replaces")
+	if refusal := cardAnswerRefusal(b); refusal != "" {
+		return fail(refusal)
 	}
 	label := b.Label
 	if b.Other || b.Withdrawn {
@@ -3425,7 +3435,7 @@ func (a *app) handleCardAnswer(hc daemon.HandlerCtx) daemon.Reply {
 	if err != nil {
 		return fail(err.Error())
 	}
-	res, err := a.poller.answerElsewhere(hc.Ctx, id, b.Waits, b.URL, label, b.Other, b.Settled, b.Withdrawn, b.Via, b.Surface, b.Replaces)
+	res, err := a.poller.answerElsewhere(hc.Ctx, id, b.Waits, b.URL, label, b.Other, b.Settled, b.Withdrawn, b.Via, b.Surface, b.Replaces, b.BoardSession)
 	if err != nil {
 		return fail(err.Error())
 	}
