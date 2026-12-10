@@ -32,21 +32,17 @@ permissions:
   pull-requests: read
 
 jobs:
-  # On a push to main, decide whether the pushed commit was already graded: a
-  # merged PR whose head has the same tree and whose PR CI run succeeded. Any
-  # lookup that fails falls through to running the suite.
-  gate:
-    if: github.event_name == 'push'
+  test:
+    if: ${{ github.event_name != 'schedule' && github.event.action != 'closed' }}
     runs-on: ubuntu-latest
     permissions:
       actions: write
       contents: read
       pull-requests: read
-    timeout-minutes: 3
-    outputs:
-      run: ${{ steps.check.outputs.run }}
+    timeout-minutes: 20
     steps:
       - id: check
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -68,67 +64,64 @@ jobs:
           fi
           [ "$run" = false ] || echo "$SHA has no passing PR run at its tree; running the suite"
           echo "run=$run" >> "$GITHUB_OUTPUT"
-      # A push to main that owes a release enables release-hourly.yml, whose next hourly run
-      # releases it; it disables itself once it has, so an hour with nothing owed runs no job.
-      - if: ${{ !cancelled() }}
+      - if: ${{ !cancelled() && github.event_name == 'push' }}
         uses: yasyf/cc-skills/.github/actions/release-owed@14bae48af8f2c6c1cf2ebdb6ff039915eb5b2fe4
         with:
           enable: release-hourly.yml
-
-  test:
-    needs: gate
-    if: ${{ !cancelled() && github.event_name != 'schedule' && github.event.action != 'closed' && needs.gate.outputs.run != 'false' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
+      - id: checkout
+        if: ${{ steps.check.outputs.run != 'false' }}
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.commit || github.sha }}
-      - uses: actions/setup-go@v6
+      - id: setup-go
+        if: ${{ steps.check.outputs.run != 'false' }}
+        uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
           cache: true
       - name: Vet
+        if: ${{ steps.check.outputs.run != 'false' }}
         run: go vet ./...
       - name: Test (race)
+        if: ${{ steps.check.outputs.run != 'false' }}
         run: go test -race -timeout 8m ./...
       - name: Build
+        if: ${{ steps.check.outputs.run != 'false' }}
         run: go build ./...
       - name: Vet and build for darwin
+        if: ${{ steps.check.outputs.run != 'false' }}
         env:
           GOOS: darwin
         run: |
           go vet ./...
           go build ./...
-      # The checks below don't depend on the suite, so a red test still reports
-      # them in the same run.
       - name: golangci-lint
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.setup-go.outcome == 'success' && steps.check.outputs.run != 'false' }}
         uses: golangci/golangci-lint-action@v9
         with:
           version: latest
       - name: govulncheck
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.setup-go.outcome == 'success' && steps.check.outputs.run != 'false' }}
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@latest
           govulncheck ./...
       - uses: astral-sh/setup-uv@v7
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.check.outputs.run != 'false' }}
       - name: Plugin manifests parse and the descriptor template renders
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.check.outputs.run != 'false' }}
         run: |
           jq -e .name plugin/.claude-plugin/plugin.json .claude-plugin/marketplace.json
           jq -e '.hooks.SessionStart | length == 2' plugin/hooks/hooks.json
           test -L plugin/bin/cc-slack
           tail -n +2 plugin/descriptor/cc-slack.binrun.tmpl | sed -E 's/__SIZE_[A-Z0-9_]+__/1/g' | jq -e '.platforms | length == 4'
       - name: check-post
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.check.outputs.run != 'false' }}
         run: python3 -m unittest discover -s plugin/skills/slack/scripts -p 'check_post_test.py'
       - name: capt-hook pack
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.check.outputs.run != 'false' }}
         run: uv run --python 3.13 --script plugin/capt-hook/hooks/tests/test_pack.py
       - name: capt-hook pack inline tests
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.check.outputs.run != 'false' }}
         run: uvx capt-hook pack test plugin
 
   # A new advisory can turn main red with no code change, so govulncheck also
