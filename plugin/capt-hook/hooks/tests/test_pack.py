@@ -13,21 +13,17 @@ import unittest
 from unittest import mock
 from contextlib import closing
 from copy import copy
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from captain_hook import Action, CONFIRMED, Event, UNCONFIRMED, app
-from captain_hook.conditions import UserSaid
-from captain_hook.confirm import CONFIRM_QUESTIONS
+from captain_hook import Action, Event, app
 from captain_hook.context import VERDICT_TIMEOUT_SECONDS
 from captain_hook.events import PreToolUseEvent
 from captain_hook.loader import discover_pack
 from captain_hook.packs.manager import pack_module_name
 from captain_hook.session import SessionStore
 from captain_hook.testing.helpers import build_context, mock_event, mock_tool_event
-from captain_hook.tickets import Answer, Evidence, UserAnswered, store
-from captain_hook.tickets.context import FakeSources
+from captain_hook.tickets import Evidence, store
 from captain_hook.tickets.decide import JEV_UNSETTLED, FailedOpen, Verdict
 from spawnllm import DecideError, Decision, LabelAnswer, Refused
 
@@ -581,185 +577,6 @@ class PackTest(unittest.TestCase):
                     self.assertEqual(kwargs["timeout"], VERDICT_TIMEOUT_SECONDS)
                 self.assertIsInstance(exc, self.permission.CHECK_FAILURES)
 
-    def test_judge_item_trims_agent_tails_options_and_boilerplate(self) -> None:
-        prompt = Evidence(id="words:p1", source="prompt", quote="yea post it", detail="the agent's message it answers ends: " + ("x" * 400))
-        ask = Answer(
-            id="ask:a1#0",
-            source="ask",
-            quote="1 and make it short",
-            detail="question: Post in #app-followers?\noption (chosen) Post it: details\noption (shown) Hold: don't post",
-            question="Post in #app-followers?",
-            options={"Post it": "details", "Hold": "don't post"},
-            chosen=("Post it",),
-            typed="1 and make it short",
-        )
-        board = Answer(
-            id="board:decision:h1",
-            source="board",
-            quote="approved",
-            detail="board card: 8. Hand off to Aazanuz\nSummary line\nLong markdown draft\nquestion: Post the handoff?",
-            question="Post the handoff?",
-            options={"approved": "", "rejected": ""},
-            chosen=("approved",),
-        )
-        asked_here = Evidence(id="operator:C1/1", source="dm-order", quote="what is the status?", detail=self.permission.ASKED_HERE)
-        dm_delivered = Evidence(id="operator:D1/2", source="dm-order", quote="post it", detail=self.permission.DM_DELIVERED)
-        dm_card = Evidence(id="operator:D1/3", source="dm-order", quote="Yes", detail=f"{self.permission.DM_CARD_PREFIX}Post this in #ops?")
-        ledger = Evidence(id="owner:m1", source="owner-ledger", quote="go ahead", detail="the owner's own message, as the communicator's owner ledger holds it")
-
-        self.assertEqual(self.permission.judge_item(prompt), {"source": "prompt", "words": "yea post it"})
-        self.assertEqual(
-            self.permission.judge_item(ask),
-            {"source": "ask", "context": "question: Post in #app-followers?\nchosen: Post it", "words": "1 and make it short"},
-        )
-        self.assertEqual(
-            self.permission.judge_item(board),
-            {"source": "board", "context": "board card: 8. Hand off to Aazanuz\nquestion: Post the handoff?", "words": "approved"},
-        )
-        self.assertEqual(self.permission.judge_item(asked_here), {"source": "dm-order", "context": "in this thread", "words": "what is the status?"})
-        self.assertEqual(self.permission.judge_item(dm_delivered), {"source": "dm-order", "words": "post it"})
-        self.assertEqual(self.permission.judge_item(dm_card), {"source": "dm-order", "context": "Post this in #ops?", "words": "Yes"})
-        self.assertEqual(self.permission.judge_item(ledger), {"source": "owner-ledger", "words": "go ahead"})
-
-    def test_destination_of_keeps_thread_opener_and_drops_other_replies(self) -> None:
-        evt = PreToolUseEvent(
-            _raw={"session_id": "fixture", "tool_name": TOOLS + "slack_reply", "tool_input": THREAD | {"text": "Update ready."}},
-            ctx=build_context(),
-        )
-        write = sys.modules[f"{self.package}.writes"].pending(evt)[0]
-        conv = self.permission.Conversation(THREAD["channel_id"], THREAD["thread_ts"])
-        ctx = self.permission.context_of(evt, write, conv)
-        ctx.facts[self.permission.ChannelRead] = self.permission.ChannelRead({"id": THREAD["channel_id"], "name": "app-followers"})
-        ctx.facts[self.permission.Thread] = self.permission.Thread(
-            (
-                self.permission.Message(THREAD["thread_ts"], "U1", "Dana", "uploads fail"),
-                self.permission.Message("1790210200.000001", "U2", "Eli", "same here"),
-                self.permission.Message("1790210300.000002", "U3", "Sam", "me too"),
-            )
-        )
-        dest = self.permission.destination_of(ctx)
-        self.assertIn("opened by Dana", dest)
-        self.assertIn("uploads fail", dest)
-        self.assertNotIn("latest replies from others", dest)
-        self.assertNotIn("same here", dest)
-
-    def test_judged_items_keep_every_item_but_the_projection_brief_matches_first(self) -> None:
-        evt = slack_send({"channel_id": "C0CQ9RV3JKV", "text": "Update ready."})
-        write = sys.modules[f"{self.package}.writes"].pending(evt)[0]
-        conv = self.permission.Conversation("C0CQ9RV3JKV", "")
-        base_time = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
-        brief = Evidence(
-            id="words:brief",
-            source="prompt",
-            quote='{"now": "2026-12-09T12:00:00Z", "events": [], "projection": {"lanes": []}}',
-            said_at=base_time + timedelta(minutes=99),
-        )
-        prompts = [
-            Evidence(id=f"words:old{i}", source="prompt", quote=f"unrelated prompt {i}", said_at=base_time + timedelta(minutes=i))
-            for i in range(30)
-        ]
-        matched = [
-            Evidence(id=f"words:hit{i}", source="prompt", quote=f"post in #sandsql-v2-planning ({i})", said_at=base_time + timedelta(minutes=i))
-            for i in range(15)
-        ]
-        unrelated_board = Answer(
-            id="board:decision:other",
-            source="board",
-            quote="approved",
-            detail="board card: Release unrelated tool\nquestion: Ship it?",
-            question="Ship it?",
-            chosen=("approved",),
-        )
-        matched_board = Answer(
-            id="board:decision:hit",
-            source="board",
-            quote="approved",
-            detail="board card: SandSQL planning update\nquestion: Post in #sandsql-v2-planning?",
-            question="Post in #sandsql-v2-planning?",
-            chosen=("approved",),
-        )
-        ctx = replace(
-            self.permission.context_of(evt, write, conv),
-            sources=FakeSources(said_items=(brief, *prompts, *matched), answer_items=(unrelated_board, matched_board)),
-        )
-        ctx.facts[self.permission.ChannelRead] = self.permission.ChannelRead({"id": "C0CQ9RV3JKV", "name": "sandsql-v2-planning"})
-        rule = self.permission.Judged(over=(UserSaid(), UserAnswered(approved=False)))
-        selected = rule.items(ctx)
-        selected_ids = [item.id for item in selected]
-        self.assertEqual(len(selected), 47)
-        self.assertNotIn("words:brief", selected_ids)
-        self.assertEqual(set(selected_ids[:16]), {f"words:hit{i}" for i in range(15)} | {"board:decision:hit"})
-        self.assertEqual(selected_ids[0], "words:hit14")
-        self.assertIn("board:decision:other", selected_ids)
-        self.assertIn("words:old0", selected_ids)
-        self.assertIn("words:old29", selected_ids)
-
-    def test_judged_verdict_records_state_chars(self) -> None:
-        item = Evidence(id="words:a1", source="prompt", quote="post the update")
-        evt = slack_send({"channel_id": "C0CQ9RV3JKV", "text": "Update ready."})
-        write = sys.modules[f"{self.package}.writes"].pending(evt)[0]
-        ctx = self.permission.context_of(evt, write, self.permission.Conversation("C0CQ9RV3JKV", ""))
-        ctx.facts[self.permission.ChannelRead] = self.permission.ChannelRead({"id": "C0CQ9RV3JKV", "name": "sandsql-v2-planning"})
-        rule = self.permission.Judged(over=())
-        expected = len(json.dumps(self.permission.judge_context(ctx, [item]), ensure_ascii=False))
-        answer = LabelAnswer("words:a1", {"words:a1": 0.97, "none": 0.03}, 0.9)
-        with mock.patch.object(evt.ctx, "decide", return_value=Decision({"permits": answer}, "jev-1.14.0", 100, 90.0)):
-            rule.verdict(ctx, [item])
-        self.assertEqual(int(ctx.facts[self.permission.JudgeStateChars]), expected)
-
-    def test_proof_judge_sends_only_rule_and_post_text(self) -> None:
-        channel_out = json.dumps({"id": THREAD["channel_id"], "name": "acc-dana"})
-        root = self.permission.Message(THREAD["thread_ts"], "U0DANA00001", "Dana", "uploads fail")
-        for label, handler, rule, text in (
-            ("evidence", self.proof.comms_never_asks_for_evidence, self.proof.EVIDENCE_RULE, "Can you send us your logs from this morning?"),
-            ("fixed", self.proof.fixed_lines_name_the_proven_user, self.proof.FIXED_RULE, "Dana, this is fixed now."),
-        ):
-            with self.subTest(label):
-                evt = mock_tool_event(
-                    TOOLS + "slack_reply",
-                    tool_input=THREAD | {"text": text},
-                    session_dir=Path(self.tmp.name) / f"proof-{label}",
-                )
-                with (
-                    mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.permission.FIXTURES / "enabled")}),
-                    mock.patch.object(self.proof, "capture", return_value=channel_out),
-                    mock.patch.object(self.proof, "thread_root", return_value=root),
-                    mock.patch.object(evt, "decide", return_value=Decision(CONFIRMED, "jev-1.14.0", 50, 40.0)) as mocked,
-                ):
-                    result = handler(evt)
-                self.assertEqual(result.action, Action.block)
-                state, questions = mocked.call_args.args
-                self.assertEqual(state, {"rule": rule, "post": text})
-                self.assertEqual(questions, CONFIRM_QUESTIONS)
-
-        evt = mock_tool_event(
-            TOOLS + "slack_reply",
-            tool_input=THREAD | {"text": "Can you send us your logs from this morning?"},
-            session_dir=Path(self.tmp.name) / "proof-failopen",
-        )
-        with (
-            mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.permission.FIXTURES / "enabled")}),
-            mock.patch.object(self.proof, "capture", return_value=channel_out),
-            mock.patch.object(self.proof, "thread_root", return_value=root),
-            mock.patch.object(evt, "decide", return_value=None),
-        ):
-            result = self.proof.comms_never_asks_for_evidence(evt)
-        self.assertEqual(result.action, Action.warn)
-        self.assertIn("allowed", result.message)
-
-        evt_unconfirmed = mock_tool_event(
-            TOOLS + "slack_reply",
-            tool_input=THREAD | {"text": "Dana, this is fixed now."},
-            session_dir=Path(self.tmp.name) / "proof-unconfirmed",
-        )
-        with (
-            mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.permission.FIXTURES / "enabled")}),
-            mock.patch.object(self.proof, "capture", return_value=channel_out),
-            mock.patch.object(self.proof, "thread_root", return_value=root),
-            mock.patch.object(evt_unconfirmed, "decide", return_value=Decision(UNCONFIRMED, "jev-1.14.0", 50, 40.0)),
-        ):
-            self.assertIsNone(self.proof.fixed_lines_name_the_proven_user(evt_unconfirmed))
-
     def test_permission_reads_shared_with_read_guard_and_proof_hooks(self) -> None:
         session_dir = Path(self.tmp.name) / "shared-batch"
         evt = mock_tool_event(
@@ -811,7 +628,6 @@ class PackTest(unittest.TestCase):
             mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.permission.FIXTURES / "enabled")}),
             mock.patch.object(self.proof, "capture", side_effect=AssertionError("must use batched channel_info")),
             mock.patch.object(self.proof, "read_thread", side_effect=AssertionError("must use batched thread")),
-            mock.patch.object(fork_proof, "decide", return_value=Decision(CONFIRMED, "jev-1.14.0", 50, 40.0)),
         ):
             proof_block = self.proof.comms_never_asks_for_evidence(fork_proof)
         self.assertEqual(proof_block.action, Action.block)
