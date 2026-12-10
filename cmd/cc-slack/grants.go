@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -565,63 +566,45 @@ func expandHome(path string) string {
 	return filepath.Join(home, rest)
 }
 
+func resolveCCNPath() string {
+	bin, err := exec.LookPath("ccn")
+	if err != nil {
+		return ""
+	}
+	resolved, err := filepath.EvalSymlinks(bin)
+	if err != nil {
+		return ""
+	}
+	return resolved
+}
+
 func storeStamp(storeDir string) string {
 	h := sha256.New()
 	writeStat := func(label, path string) {
 		_, _ = h.Write([]byte(label))
 		_, _ = h.Write([]byte{0})
+		if path == "" {
+			_, _ = h.Write([]byte("missing\n"))
+			return
+		}
 		info, err := os.Stat(path)
 		if err != nil {
 			_, _ = h.Write([]byte("missing\n"))
 			return
 		}
+		var ino uint64
+		if st, ok := info.Sys().(*syscall.Stat_t); ok {
+			ino = st.Ino
+		}
 		_, _ = h.Write([]byte(strconv.FormatInt(info.Size(), 10)))
 		_, _ = h.Write([]byte{':'})
 		_, _ = h.Write([]byte(strconv.FormatInt(info.ModTime().UnixNano(), 10)))
+		_, _ = h.Write([]byte{':'})
+		_, _ = h.Write([]byte(strconv.FormatUint(ino, 10)))
 		_, _ = h.Write([]byte{'\n'})
 	}
-	writeRef := func(label, path string) {
-		_, _ = h.Write([]byte(label))
-		_, _ = h.Write([]byte{0})
-		data, err := os.ReadFile(path)
-		if err != nil {
-			_, _ = h.Write([]byte("missing\n"))
-			return
-		}
-		_, _ = h.Write(bytes.TrimSpace(data))
-		_, _ = h.Write([]byte{'\n'})
-	}
-	answersDir := filepath.Join(storeDir, "refs", "cc-notes", "answers")
-	writeStat("packed-refs", filepath.Join(storeDir, "packed-refs"))
-	writeStat("answers-dir", answersDir)
-	writeRef("source-live", filepath.Join(storeDir, "refs", "heads", "cc-notes-source-live-v2"))
-	writeRef("source-head", filepath.Join(storeDir, "refs", "cc-notes-source-v2", "head"))
-	managedDir := filepath.Join(storeDir, "cc-notes-managed")
-	if entries, err := os.ReadDir(managedDir); err == nil {
-		names := make([]string, 0, len(entries))
-		for _, ent := range entries {
-			name := ent.Name()
-			if strings.HasSuffix(name, ".db") || strings.HasSuffix(name, ".db-wal") {
-				names = append(names, name)
-			}
-		}
-		slices.Sort(names)
-		for _, name := range names {
-			writeStat("managed/"+name, filepath.Join(managedDir, name))
-		}
-	}
-	if entries, err := os.ReadDir(answersDir); err == nil {
-		names := make([]string, 0, len(entries))
-		for _, ent := range entries {
-			if !ent.IsDir() {
-				names = append(names, ent.Name())
-			}
-		}
-		slices.Sort(names)
-		for _, name := range names {
-			writeRef("answer/"+name, filepath.Join(answersDir, name))
-		}
-	}
+	writeStat("answers.stamp", filepath.Join(storeDir, "cc-notes-managed", "answers.stamp"))
+	writeStat("ccn", resolveCCNPath())
 	return hex.EncodeToString(h.Sum(nil))
 }
 
