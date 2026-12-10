@@ -2347,6 +2347,48 @@ func TestMessageTextAppendsAttachmentsAndBlocks(t *testing.T) {
 	}
 }
 
+func TestBlockTextsIncludesMarkdownAndContainerBlocks(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name     string
+		raw      string
+		want     []string
+		hasAlert bool
+	}{
+		{
+			name:     "markdown block",
+			raw:      `[{"type":"markdown","text":"See https://acme.sentry.io/issues/123"}]`,
+			want:     []string{"See https://acme.sentry.io/issues/123"},
+			hasAlert: true,
+		},
+		{
+			name:     "container with title subtitle and children",
+			raw:      `[{"type":"container","title":{"type":"plain_text","text":"Earlier update"},"subtitle":{"type":"mrkdwn","text":"Folded post"},"child_blocks":[{"type":"markdown","text":"Look at https://acme.sentry.io/issues/456"},{"type":"section","text":{"type":"mrkdwn","text":"Follow-up note"}}]}]`,
+			want:     []string{"Earlier update", "Folded post", "Look at https://acme.sentry.io/issues/456", "Follow-up note"},
+			hasAlert: true,
+		},
+		{
+			name: "container without subtitle holding nested container",
+			raw:  `[{"type":"container","title":{"type":"plain_text","text":"Outer"},"child_blocks":[{"type":"container","title":{"type":"plain_text","text":"Inner"},"subtitle":{"type":"plain_text","text":"Details"},"child_blocks":[{"type":"markdown","text":"Deep body"}]}]}]`,
+			want: []string{"Outer", "Inner", "Details", "Deep body"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var blocks slack.Blocks
+			if err := json.Unmarshal([]byte(tc.raw), &blocks); err != nil {
+				t.Fatalf("unmarshal blocks: %v", err)
+			}
+			if got := blockTexts(blocks); !slices.Equal(got, tc.want) {
+				t.Fatalf("blockTexts = %q, want %q", got, tc.want)
+			}
+			if got := linksTo("", blocks.BlockSet, alertLink); got != tc.hasAlert {
+				t.Fatalf("linksTo = %v, want %v", got, tc.hasAlert)
+			}
+		})
+	}
+}
+
 func TestSubscriptionsReportTheChannelRouteAndProbeIt(t *testing.T) {
 	l := startDaemon(t)
 	loggedIn(t, l)
