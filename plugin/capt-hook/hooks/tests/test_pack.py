@@ -601,6 +601,7 @@ class PackTest(unittest.TestCase):
             "channel_info": {"ok": {"id": THREAD["channel_id"], "name": "acc-dana"}},
             "grants": {"ok": {"answers": []}},
             "answers": {"ok": {"answers": []}},
+            "ranked_answers": {"ok": {"answers": []}},
             "board": {"ok": {"answers": []}},
             "thread": {"ok": {"messages": [{"ts": THREAD["thread_ts"], "user": "U0DANA00001", "user_name": "Dana", "text": "uploads fail"}]}},
             "thread_seen": {"ok": {"newest": "1790210400.000001", "delivered": False, "after": 2}},
@@ -608,6 +609,8 @@ class PackTest(unittest.TestCase):
         with mock.patch.object(self.permission, "cc_slack", return_value=parts) as mocked:
             fetched = self.permission.permission_reads(evt, write)
         args = mocked.call_args.args
+        self.assertIn("--query", args)
+        self.assertIn("Can you send us your logs?", args)
         self.assertIn("--thread", args)
         self.assertIn("--session", args)
         self.assertIn("sess-1", args)
@@ -616,6 +619,12 @@ class PackTest(unittest.TestCase):
         self.assertIn("--since", args)
         self.assertIn("1790210300.000001", args)
         self.writes.remember_reads(evt, fetched)
+
+        join_evt = mock_tool_event(TOOLS + "slack_channel_join", tool_input={"channel_id": THREAD["channel_id"]})
+        join_write = self.writes.pending(join_evt)[0]
+        with mock.patch.object(self.permission, "cc_slack", return_value=parts) as mocked_join:
+            self.permission.permission_reads(join_evt, join_write)
+        self.assertNotIn("--query", mocked_join.call_args.args)
 
         fork_read = copy(evt)
         with mock.patch.object(self.read_guard, "capture", side_effect=AssertionError("must use batched thread_seen")):
@@ -657,6 +666,81 @@ class PackTest(unittest.TestCase):
             mock.patch.object(self.proof, "capture", side_effect=AssertionError("must skip channel-info for DM")),
         ):
             self.assertIsNone(self.proof.comms_never_asks_for_evidence(copy(dm_evt)))
+
+    def test_recorded_words_uses_ranked_answers_and_enforces_revocation_below_bound(self) -> None:
+        dm_evt = slack_send(self.permission.DM_ROLLOUT)
+        dm_write = self.writes.pending(dm_evt)[0]
+        dm_conv = self.permission.Conversation(self.permission.OWNER_DM, "", self.permission.OWNER_USER, "Wren", ("Wren",), own=True, own_dm=self.permission.OWNER_DM)
+        dm_reads = self.writes.PermissionReads(
+            self.permission.OWNER_DM,
+            "",
+            {
+                "dm_peer": self.permission.DM_PEER_PART,
+                "grants": {"ok": {"answers": []}},
+                "answers": {"ok": {"answers": self.permission.DM_ALL}},
+                "ranked_answers": {"ok": {"answers": self.permission.DM_TOP}},
+                "board": {"ok": {"answers": []}},
+            },
+        )
+        dm_ctx = self.permission.context_of(dm_evt, dm_write, dm_conv, reads=dm_reads)
+        with mock.patch.object(self.permission, "daemon_answers", side_effect=AssertionError("must use batched ranked_answers")):
+            dm_items = self.permission.RecordedWords().evidence(dm_ctx)
+        self.assertEqual(
+            [item.id for item in dm_items or ()],
+            [self.permission.ruling_evidence(answer).id for answer in self.permission.DM_TOP],
+        )
+
+        revoked_dm_reads = self.writes.PermissionReads(
+            self.permission.OWNER_DM,
+            "",
+            {
+                "dm_peer": self.permission.DM_PEER_PART,
+                "grants": {"ok": {"answers": [self.permission.DM_REVOKED]}},
+                "answers": {"ok": {"answers": [*self.permission.DM_ALL, self.permission.DM_REVOKED]}},
+                "ranked_answers": {"ok": {"answers": self.permission.DM_TOP}},
+                "board": {"ok": {"answers": []}},
+            },
+        )
+        revoked_dm_ctx = self.permission.context_of(dm_evt, dm_write, dm_conv, reads=revoked_dm_reads)
+        self.assertIsNone(self.permission.RecordedWords().evidence(revoked_dm_ctx))
+
+        ch_evt = slack_send(self.permission.LANDED)
+        ch_write = self.writes.pending(ch_evt)[0]
+        ch_conv = self.permission.Conversation(self.permission.FOLLOWERS, "")
+        ch_reads = self.writes.PermissionReads(
+            self.permission.FOLLOWERS,
+            "",
+            {
+                "dm_peer": {"ok": {"peer": "", "peer_name": ""}},
+                "channel_info": {"ok": {"id": self.permission.FOLLOWERS, "name": "app-followers"}},
+                "grants": {"ok": {"answers": []}},
+                "answers": {"ok": {"answers": self.permission.CHANNEL_ALL}},
+                "ranked_answers": {"ok": {"answers": self.permission.CHANNEL_TOP}},
+                "board": {"ok": {"answers": []}},
+            },
+        )
+        ch_ctx = self.permission.context_of(ch_evt, ch_write, ch_conv, reads=ch_reads)
+        with mock.patch.object(self.permission, "daemon_answers", side_effect=AssertionError("must use batched ranked_answers")):
+            ch_items = self.permission.RecordedWords().evidence(ch_ctx)
+        self.assertEqual(
+            [item.id for item in ch_items or ()],
+            [self.permission.ruling_evidence(answer).id for answer in self.permission.CHANNEL_TOP],
+        )
+
+        revoked_ch_reads = self.writes.PermissionReads(
+            self.permission.FOLLOWERS,
+            "",
+            {
+                "dm_peer": {"ok": {"peer": "", "peer_name": ""}},
+                "channel_info": {"ok": {"id": self.permission.FOLLOWERS, "name": "app-followers"}},
+                "grants": {"ok": {"answers": [self.permission.REVOKED]}},
+                "answers": {"ok": {"answers": [*self.permission.CHANNEL_ALL, self.permission.REVOKED]}},
+                "ranked_answers": {"ok": {"answers": self.permission.CHANNEL_TOP}},
+                "board": {"ok": {"answers": []}},
+            },
+        )
+        revoked_ch_ctx = self.permission.context_of(ch_evt, ch_write, ch_conv, reads=revoked_ch_reads)
+        self.assertIsNone(self.permission.RecordedWords().evidence(revoked_ch_ctx))
 
 
 if __name__ == "__main__":
