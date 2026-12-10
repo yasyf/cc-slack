@@ -3397,28 +3397,35 @@ func (a *app) handleCardFold(hc daemon.HandlerCtx) daemon.Reply {
 	return ok(map[string]int{"folded": folded})
 }
 
+func cardAnswerRefusal(b opBody) string {
+	switch {
+	case strings.TrimSpace(b.Label) == "":
+		return "card-answer needs the answer's label, or a write-in with other"
+	case b.URL == "":
+		return "card-answer needs url, the Slack card's permalink"
+	case b.Via == "":
+		return "card-answer needs via, the url of the surface the answer came from"
+	case b.Withdrawn && (b.Settled || b.Other):
+		return "card-answer withdrawn takes the reason as its label, without settled or other"
+	case b.Settled && !b.Other:
+		return "card-answer settled takes a written-in outcome with other"
+	case b.Surface != "" && b.Surface != surfaceDashboard:
+		return "card-answer surface is dashboard, or empty for a cc-present board"
+	case b.BoardSession != "" && (b.Surface != "" || b.Settled || b.Withdrawn || isSlackPermalink(b.Via)):
+		return "card-answer board_session applies only to a cc-present board answer"
+	case b.Replaces != "" && (!b.Settled || !slackTSPattern.MatchString(b.Replaces)):
+		return "card-answer replaces takes the Slack action ts of the tap a settled write-in replaces"
+	}
+	return ""
+}
+
 func (a *app) handleCardAnswer(hc daemon.HandlerCtx) daemon.Reply {
 	b, err := decodeBody(hc)
 	if err != nil {
 		return fail(err.Error())
 	}
-	switch {
-	case strings.TrimSpace(b.Label) == "":
-		return fail("card-answer needs the answer's label, or a write-in with other")
-	case b.URL == "":
-		return fail("card-answer needs url, the Slack card's permalink")
-	case b.Via == "":
-		return fail("card-answer needs via, the url of the surface the answer came from")
-	case b.Withdrawn && (b.Settled || b.Other):
-		return fail("card-answer withdrawn takes the reason as its label, without settled or other")
-	case b.Settled && !b.Other:
-		return fail("card-answer settled takes a written-in outcome with other")
-	case b.Surface != "" && b.Surface != surfaceDashboard:
-		return fail("card-answer surface is dashboard, or empty for a cc-present board")
-	case b.BoardSession != "" && (b.Surface != "" || b.Settled || b.Withdrawn || isSlackPermalink(b.Via)):
-		return fail("card-answer board_session applies only to a cc-present board answer")
-	case b.Replaces != "" && (!b.Settled || !slackTSPattern.MatchString(b.Replaces)):
-		return fail("card-answer replaces takes the Slack action ts of the tap a settled write-in replaces")
+	if refusal := cardAnswerRefusal(b); refusal != "" {
+		return fail(refusal)
 	}
 	label := b.Label
 	if b.Other || b.Withdrawn {
