@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,14 +32,17 @@ const (
 	opGrants  daemon.Op = "grants"
 	opAnswers daemon.Op = "answers"
 
-	grantLabel        = "slack-grant:"
-	revokeLabel       = "slack-revoke:"
-	boardLabel        = "board-answer"
-	ownerLabel        = "from:owner"
-	noStoreStderr     = "open git repository"
-	grantsTimeout     = 10 * time.Second
-	answerWatchPeriod = 2 * time.Second
-	bootWarmBudget    = 5 * time.Second
+	grantLabel             = "slack-grant:"
+	revokeLabel            = "slack-revoke:"
+	boardLabel             = "board-answer"
+	ownerLabel             = "from:owner"
+	noStoreStderr          = "open git repository"
+	grantsTimeout          = 10 * time.Second
+	answerWatchPeriod      = 2 * time.Second
+	bootWarmBudget         = 5 * time.Second
+	permissionAnswersLimit = 5
+	bm25K1                 = 1.5
+	bm25B                  = 0.75
 )
 
 var roomChannelPattern = regexp.MustCompile(`^[CG][A-Z0-9]{8,}$`)
@@ -48,18 +52,21 @@ type grantsResult struct {
 }
 
 type answerMeta struct {
-	ID           string   `json:"id"`
-	Title        string   `json:"title"`
-	Body         string   `json:"body"`
-	UpdatedAt    string   `json:"updated_at"`
-	Tags         []string `json:"tags"`
-	SupersededBy any      `json:"superseded_by"`
+	ID            string   `json:"id"`
+	Title         string   `json:"title"`
+	Body          string   `json:"body"`
+	RetrievalText string   `json:"retrieval_text"`
+	UpdatedAt     string   `json:"updated_at"`
+	Tags          []string `json:"tags"`
+	SupersededBy  any      `json:"superseded_by"`
 }
 
 type indexedAnswer struct {
-	meta   answerMeta
-	folded string
-	raw    json.RawMessage
+	meta       answerMeta
+	folded     string
+	termFreq   map[string]int
+	tokenCount int
+	raw        json.RawMessage
 }
 
 type answerSnapshot struct {
@@ -158,37 +165,174 @@ func (a *answerCache) forChannel(ctx context.Context, repo, channel string, name
 	if err != nil || !ok {
 		return []json.RawMessage{}, err
 	}
-	if isSlackID(channel) {
-		return snap.forSlackID(channel, names), nil
-	}
-	grantTag := grantLabel + channel
-	out := []json.RawMessage{}
-	for _, item := range snap.all {
-		if slices.Contains(item.meta.Tags, grantTag) || holdsText(item.folded, channel) {
-			out = append(out, item.raw)
-		}
-	}
-	return out, nil
+	return snap.rawsFor(snap.indicesForPlace([]string{channel}, names)), nil
 }
 
-func (s answerSnapshot) forSlackID(channel string, names []string) []json.RawMessage {
-	base := s.bySlackID[channel]
-	var extra []int
-	for _, name := range names {
-		key := strings.ToLower(strings.TrimPrefix(name, "#"))
-		if key == "" {
+func (a *answerCache) forPlace(ctx context.Context, repo string, channels, names []string, query string, limit int) ([]json.RawMessage, []json.RawMessage, error) {
+	if len(channels) == 0 && len(names) == 0 {
+		return []json.RawMessage{}, []json.RawMessage{}, nil
+	}
+	snap, ok, err := a.snapshot(ctx, repo)
+	if err != nil || !ok {
+		return []json.RawMessage{}, []json.RawMessage{}, err
+	}
+	indices := snap.indicesForPlace(channels, names)
+	return snap.rawsFor(indices), snap.rankForPlace(indices, query, limit), nil
+}
+
+func (s answerSnapshot) rankForPlace(indices []int, query string, limit int) []json.RawMessage {
+	if len(indices) == 0 {
+		return []json.RawMessage{}
+	}
+	if query == "" {
+		if limit > 0 && len(indices) > limit {
+			indices = indices[len(indices)-limit:]
+		}
+		return s.rawsFor(indices)
+	}
+	return s.rawsFor(s.rankIndices(indices, query, limit))
+}
+
+func (s answerSnapshot) indicesForPlace(channels, names []string) []int {
+	var merged []int
+	for _, ch := range channels {
+		if ch == "" {
 			continue
 		}
-		extra = append(extra, s.byOwnerName[key]...)
+		if isSlackID(ch) {
+			merged = append(merged, s.bySlackID[ch]...)
+			continue
+		}
+		grantTag := grantLabel + ch
+		for idx, item := range s.all {
+			if slices.Contains(item.meta.Tags, grantTag) || holdsText(item.folded, ch) {
+				merged = append(merged, idx)
+			}
+		}
 	}
-	if len(extra) == 0 {
-		return s.rawsFor(base)
+	for _, name := range names {
+		key := strings.ToLower(strings.TrimPrefix(name, "#"))
+		if key != "" {
+			merged = append(merged, s.byOwnerName[key]...)
+		}
 	}
-	merged := make([]int, 0, len(base)+len(extra))
-	merged = append(merged, base...)
-	merged = append(merged, extra...)
+	if len(merged) == 0 {
+		return nil
+	}
 	slices.Sort(merged)
-	return s.rawsFor(slices.Compact(merged))
+	return slices.Compact(merged)
+}
+
+func (s answerSnapshot) rankIndices(indices []int, query string, limit int) []int {
+	type scored struct {
+		idx   int
+		score float64
+	}
+	qtf := map[string]int{}
+	for _, tok := range bm25Tokens(query) {
+		qtf[tok]++
+	}
+	weights, avgDL := s.bm25Weights(indices, qtf)
+	ranked := make([]scored, len(indices))
+	for i, idx := range indices {
+		ranked[i] = scored{idx: idx, score: bm25DocScore(s.all[idx], weights, avgDL)}
+	}
+	slices.SortFunc(ranked, func(a, b scored) int {
+		if c := cmp.Compare(b.score, a.score); c != 0 {
+			return c
+		}
+		if c := compareUpdatedAt(s.all[b.idx].meta.UpdatedAt, s.all[a.idx].meta.UpdatedAt); c != 0 {
+			return c
+		}
+		return cmp.Compare(s.all[a.idx].meta.ID, s.all[b.idx].meta.ID)
+	})
+	if limit > 0 && len(ranked) > limit {
+		ranked = ranked[:limit]
+	}
+	out := make([]int, len(ranked))
+	for i, r := range ranked {
+		out[i] = r.idx
+	}
+	return out
+}
+
+func (s answerSnapshot) bm25Weights(indices []int, qtf map[string]int) (map[string]float64, float64) {
+	totalTokens := 0
+	for _, idx := range indices {
+		totalTokens += s.all[idx].tokenCount
+	}
+	avgDL := 1.0
+	if totalTokens > 0 {
+		avgDL = float64(totalTokens) / float64(len(indices))
+	}
+	weights := make(map[string]float64, len(qtf))
+	for term, count := range qtf {
+		docFreq := 0
+		for _, idx := range indices {
+			if s.all[idx].termFreq[term] > 0 {
+				docFreq++
+			}
+		}
+		if docFreq > 0 {
+			idf := math.Log(1 + (float64(len(indices))-float64(docFreq)+0.5)/(float64(docFreq)+0.5))
+			weights[term] = float64(count) * idf
+		}
+	}
+	return weights, avgDL
+}
+
+func bm25DocScore(item indexedAnswer, weights map[string]float64, avgDL float64) float64 {
+	if item.tokenCount == 0 || len(weights) == 0 {
+		return 0
+	}
+	norm := bm25K1 * (1 - bm25B + bm25B*float64(item.tokenCount)/avgDL)
+	score := 0.0
+	for term, weight := range weights {
+		if tf := item.termFreq[term]; tf > 0 {
+			score += weight * (float64(tf) / (norm + float64(tf)))
+		}
+	}
+	return score
+}
+
+func bm25Tokens(text string) []string {
+	var tokens []string
+	start := -1
+	for i := range len(text) {
+		c := text[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+			if start < 0 {
+				start = i
+			}
+			continue
+		}
+		if start >= 0 {
+			tokens = append(tokens, strings.ToLower(text[start:i]))
+			start = -1
+		}
+	}
+	if start >= 0 {
+		tokens = append(tokens, strings.ToLower(text[start:]))
+	}
+	return tokens
+}
+
+func answerTermFreq(meta answerMeta) (map[string]int, int) {
+	tf := map[string]int{}
+	total := 0
+	add := func(text string) {
+		for _, tok := range bm25Tokens(text) {
+			tf[tok]++
+			total++
+		}
+	}
+	add(meta.Title)
+	for _, tag := range meta.Tags {
+		add(tag)
+	}
+	add(meta.Body)
+	add(meta.RetrievalText)
+	return tf, total
 }
 
 func (s answerSnapshot) rawsFor(indices []int) []json.RawMessage {
@@ -309,7 +453,8 @@ func indexAnswers(rawList []byte) (answerSnapshot, error) {
 
 func (s *answerSnapshot) indexItem(idx int, meta answerMeta, raw json.RawMessage) {
 	folded := foldWhitespace(meta.Title + "\n" + meta.Body)
-	s.all = append(s.all, indexedAnswer{meta: meta, folded: folded, raw: raw})
+	termFreq, tokenCount := answerTermFreq(meta)
+	s.all = append(s.all, indexedAnswer{meta: meta, folded: folded, termFreq: termFreq, tokenCount: tokenCount, raw: raw})
 	if hasGrantTag(meta.Tags) {
 		s.grants = append(s.grants, raw)
 	}
@@ -776,7 +921,7 @@ func (a *app) handleGrants(hc daemon.HandlerCtx) daemon.Reply {
 	return reply
 }
 
-func (a *app) answersFor(ctx context.Context, repo, tag, channelID string, names ...string) daemon.Reply {
+func (a *app) answersFor(ctx context.Context, repo, tag, channelID string) daemon.Reply {
 	if (tag == "") == (channelID == "") {
 		return fail("answers needs exactly one of tag or channel_id")
 	}
@@ -787,12 +932,21 @@ func (a *app) answersFor(ctx context.Context, repo, tag, channelID string, names
 	if tag != "" {
 		answers, err = a.answers.forTag(ctx, repo, tag)
 	} else {
-		answers, err = a.answers.forChannel(ctx, repo, channelID, names...)
+		answers, err = a.answers.forChannel(ctx, repo, channelID)
 	}
 	if err != nil {
 		return fail(err.Error())
 	}
 	return ok(grantsResult{Answers: answers})
+}
+
+func (a *app) placeAnswersFor(ctx context.Context, repo string, channels, names []string, query string, limit int) (daemon.Reply, daemon.Reply) {
+	all, ranked, err := a.answers.forPlace(ctx, repo, channels, names, query, limit)
+	if err != nil {
+		reply := fail(err.Error())
+		return reply, reply
+	}
+	return ok(grantsResult{Answers: all}), ok(grantsResult{Answers: ranked})
 }
 
 func (a *app) handleAnswers(hc daemon.HandlerCtx) daemon.Reply {

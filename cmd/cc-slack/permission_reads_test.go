@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -79,6 +80,10 @@ func TestPermissionReadsPartPresence(t *testing.T) {
 	if ids := answerIDs(t, answers.Answers); !slices.Equal(ids, []string{"c1"}) {
 		t.Fatalf("answers = %v, want [c1]", ids)
 	}
+	ranked := decodePart[grantsResult](t, parts, "ranked_answers")
+	if ids := answerIDs(t, ranked.Answers); !slices.Equal(ids, []string{"c1"}) {
+		t.Fatalf("ranked_answers = %v, want [c1]", ids)
+	}
 	board := decodePart[grantsResult](t, parts, "board")
 	if ids := answerIDs(t, board.Answers); !slices.Equal(ids, []string{"b1"}) {
 		t.Fatalf("board = %v, want [b1]", ids)
@@ -143,6 +148,7 @@ func TestPermissionReadsPartPresence(t *testing.T) {
 	}
 	decodePart[grantsResult](t, failedPeer, "grants")
 	decodePart[grantsResult](t, failedPeer, "answers")
+	decodePart[grantsResult](t, failedPeer, "ranked_answers")
 	decodePart[roomsAnnouncedResult](t, failedPeer, "rooms")
 }
 
@@ -177,6 +183,7 @@ func TestPermissionReadsFailingPartLeavesOthersOK(t *testing.T) {
 		decodePart[dmPeerResult](t, parts, "dm_peer")
 		decodePart[grantsResult](t, parts, "grants")
 		decodePart[grantsResult](t, parts, "answers")
+		decodePart[grantsResult](t, parts, "ranked_answers")
 		decodePart[grantsResult](t, parts, "board")
 		decodePart[roomsAnnouncedResult](t, parts, "rooms")
 	})
@@ -205,6 +212,7 @@ func TestPermissionReadsFailingPartLeavesOthersOK(t *testing.T) {
 		decodePart[channelInfo](t, parts, "channel_info")
 		decodePart[grantsResult](t, parts, "grants")
 		decodePart[grantsResult](t, parts, "answers")
+		decodePart[grantsResult](t, parts, "ranked_answers")
 		decodePart[grantsResult](t, parts, "board")
 	})
 
@@ -225,7 +233,7 @@ func TestPermissionReadsFailingPartLeavesOthersOK(t *testing.T) {
 		})
 		decodePart[dmPeerResult](t, parts, "dm_peer")
 		decodePart[channelInfo](t, parts, "channel_info")
-		for _, name := range []string{"grants", "answers", "board", "rooms"} {
+		for _, name := range []string{"grants", "answers", "ranked_answers", "board", "rooms"} {
 			if parts[name].Error == "" || len(parts[name].OK) != 0 {
 				t.Fatalf("%s should fail when ccn fails, got %+v", name, parts[name])
 			}
@@ -256,6 +264,7 @@ func TestPermissionReadsFailingPartLeavesOthersOK(t *testing.T) {
 		decodePart[channelInfo](t, parts, "channel_info")
 		decodePart[grantsResult](t, parts, "grants")
 		decodePart[grantsResult](t, parts, "answers")
+		decodePart[grantsResult](t, parts, "ranked_answers")
 		decodePart[grantsResult](t, parts, "board")
 		decodePart[threadSeenResult](t, parts, "thread_seen")
 	})
@@ -405,5 +414,210 @@ func TestPermissionReadsAnswersIncludesOwnerHashNames(t *testing.T) {
 	dmAnswers := decodePart[grantsResult](t, dm, "answers")
 	if ids := answerIDs(t, dmAnswers.Answers); len(ids) != 0 {
 		t.Fatalf("DM answers = %v, want empty", ids)
+	}
+}
+
+func TestPermissionReadsRanksAndBoundsDMAndChannelAnswers(t *testing.T) {
+	repo := filepath.Join(t.TempDir(), "repo")
+	initFakeGitRepo(t, repo)
+	const (
+		followers = "C0APPFOLLOW"
+		priyaDM   = "D0PRIYADM01"
+		priyaUser = "U0PRIYA0001"
+	)
+	payload := []map[string]any{
+		{"id": "dm-conv", "title": "Search outage", "body": "Post the search outage summary in " + priyaDM, "updated_at": "2026-10-01T00:00:00Z", "tags": []string{"from:owner", "scope:durable"}, "superseded_by": nil},
+		{"id": "dm-peer", "title": "Priya update", "body": "Tell <@" + priyaUser + "> the search outage is fixed", "updated_at": "2026-10-01T00:01:00Z", "tags": []string{"from:owner", "scope:durable"}, "superseded_by": nil},
+		{"id": "ch-hash", "title": "Search outage update", "body": "Share the search outage update in #app-followers", "updated_at": "2026-10-01T00:00:00Z", "tags": []string{"from:owner", "scope:durable"}, "superseded_by": nil},
+		{"id": "ch-id", "title": "Incident notes", "body": "Post search outage notes in " + followers, "updated_at": "2026-10-01T00:01:00Z", "tags": []string{"scope:durable"}, "superseded_by": nil},
+	}
+	for i := range 8 {
+		payload = append(payload,
+			map[string]any{
+				"id":            fmt.Sprintf("dm-noise-%d", i),
+				"title":         "Weekly metric",
+				"body":          "Hold weekly metric in " + priyaDM,
+				"updated_at":    fmt.Sprintf("2026-10-16T10:%02d:00Z", i),
+				"tags":          []string{"from:owner", "scope:ephemeral"},
+				"superseded_by": nil,
+			},
+			map[string]any{
+				"id":            fmt.Sprintf("ch-noise-%d", i),
+				"title":         "Weekly metric",
+				"body":          "Hold weekly metric in #app-followers",
+				"updated_at":    fmt.Sprintf("2026-10-16T10:%02d:00Z", i),
+				"tags":          []string{"from:owner", "scope:ephemeral"},
+				"superseded_by": nil,
+			},
+		)
+	}
+
+	l := startDaemon(t, func(a *app) {
+		a.answers.run = func(_ context.Context, _ string) ([]byte, error) {
+			return json.Marshal(payload)
+		}
+	})
+	loggedIn(t, l)
+	l.slack.list(slack.Channel{
+		GroupConversation: slack.GroupConversation{
+			Conversation: slack.Conversation{ID: followers, PreviousNames: []string{"app-updates"}},
+			Name:         "app-followers",
+		},
+	})
+	l.slack.setUser(&slack.User{ID: priyaUser, Name: "priya", RealName: "Priya Example"})
+	l.slack.setDM(priyaDM, priyaUser)
+
+	wantDMAll := []string{"dm-conv", "dm-peer", "dm-noise-0", "dm-noise-1", "dm-noise-2", "dm-noise-3", "dm-noise-4", "dm-noise-5", "dm-noise-6", "dm-noise-7"}
+	dm := callPermissionReads(t, l, map[string]any{
+		"repo_root":  repo,
+		"channel_id": priyaDM,
+		"query":      "The search outage summary is ready",
+	})
+	dmAnswers := decodePart[grantsResult](t, dm, "answers")
+	if ids := answerIDs(t, dmAnswers.Answers); !slices.Equal(ids, wantDMAll) {
+		t.Fatalf("DM answers = %v, want %v", ids, wantDMAll)
+	}
+	dmRanked := decodePart[grantsResult](t, dm, "ranked_answers")
+	if ids := answerIDs(t, dmRanked.Answers); !slices.Equal(ids, []string{"dm-conv", "dm-peer", "dm-noise-7", "dm-noise-6", "dm-noise-5"}) {
+		t.Fatalf("DM ranked_answers = %v, want [dm-conv dm-peer dm-noise-7 dm-noise-6 dm-noise-5]", ids)
+	}
+
+	dmNoQuery := callPermissionReads(t, l, map[string]any{
+		"repo_root":  repo,
+		"channel_id": priyaDM,
+	})
+	dmNoQueryAll := decodePart[grantsResult](t, dmNoQuery, "answers")
+	if ids := answerIDs(t, dmNoQueryAll.Answers); !slices.Equal(ids, wantDMAll) {
+		t.Fatalf("DM no-query answers = %v, want %v", ids, wantDMAll)
+	}
+	dmBounded := decodePart[grantsResult](t, dmNoQuery, "ranked_answers")
+	if ids := answerIDs(t, dmBounded.Answers); !slices.Equal(ids, []string{"dm-noise-3", "dm-noise-4", "dm-noise-5", "dm-noise-6", "dm-noise-7"}) {
+		t.Fatalf("DM bounded ranked_answers = %v, want [dm-noise-3 dm-noise-4 dm-noise-5 dm-noise-6 dm-noise-7]", ids)
+	}
+
+	wantChAll := []string{"ch-hash", "ch-id", "ch-noise-0", "ch-noise-1", "ch-noise-2", "ch-noise-3", "ch-noise-4", "ch-noise-5", "ch-noise-6", "ch-noise-7"}
+	ch := callPermissionReads(t, l, map[string]any{
+		"repo_root":  repo,
+		"channel_id": followers,
+		"query":      "The search outage update is live",
+	})
+	chAnswers := decodePart[grantsResult](t, ch, "answers")
+	if ids := answerIDs(t, chAnswers.Answers); !slices.Equal(ids, wantChAll) {
+		t.Fatalf("channel answers = %v, want %v", ids, wantChAll)
+	}
+	chRanked := decodePart[grantsResult](t, ch, "ranked_answers")
+	if ids := answerIDs(t, chRanked.Answers); !slices.Equal(ids, []string{"ch-hash", "ch-id", "ch-noise-7", "ch-noise-6", "ch-noise-5"}) {
+		t.Fatalf("channel ranked_answers = %v, want [ch-hash ch-id ch-noise-7 ch-noise-6 ch-noise-5]", ids)
+	}
+}
+
+func TestPermissionReadsKeepsRevocationOutsideRankedBound(t *testing.T) {
+	repo := filepath.Join(t.TempDir(), "repo")
+	initFakeGitRepo(t, repo)
+	const (
+		followers = "C0APPFOLLOW"
+		priyaDM   = "D0PRIYADM01"
+		priyaUser = "U0PRIYA0001"
+	)
+	payload := []map[string]any{
+		{"id": "ch-hash", "title": "Search outage update", "body": "Share the search outage update in #app-followers", "updated_at": "2026-10-01T00:00:00Z", "tags": []string{"from:owner", "scope:durable"}, "superseded_by": nil},
+		{"id": "ch-id", "title": "Incident notes", "body": "Post search outage notes in " + followers, "updated_at": "2026-10-01T00:01:00Z", "tags": []string{"scope:durable"}, "superseded_by": nil},
+		{"id": "ch-revoke", "title": "Revoke channel", "body": "Stop posting in " + followers, "updated_at": "2026-10-17T01:00:00Z", "tags": []string{"owner-ruling", "slack-revoke:" + followers}, "superseded_by": nil},
+		{"id": "dm-conv", "title": "Search outage", "body": "Post the search outage summary in " + priyaDM, "updated_at": "2026-10-01T00:00:00Z", "tags": []string{"from:owner", "scope:durable"}, "superseded_by": nil},
+		{"id": "dm-peer", "title": "Priya update", "body": "Tell <@" + priyaUser + "> the search outage is fixed", "updated_at": "2026-10-01T00:01:00Z", "tags": []string{"from:owner", "scope:durable"}, "superseded_by": nil},
+		{"id": "dm-revoke", "title": "Revoke DM", "body": "Stop posting in " + priyaDM, "updated_at": "2026-10-17T01:00:00Z", "tags": []string{"owner-ruling", "slack-revoke:" + priyaUser}, "superseded_by": nil},
+	}
+	for i := range 3 {
+		payload = append(payload,
+			map[string]any{
+				"id":            fmt.Sprintf("ch-extra-%d", i),
+				"title":         "Status check",
+				"body":          "Post live check in #app-followers",
+				"updated_at":    fmt.Sprintf("2026-10-01T00:%02d:00Z", i+2),
+				"tags":          []string{"from:owner", "scope:durable"},
+				"superseded_by": nil,
+			},
+			map[string]any{
+				"id":            fmt.Sprintf("dm-extra-%d", i),
+				"title":         "Status check",
+				"body":          "Post ready note in " + priyaDM,
+				"updated_at":    fmt.Sprintf("2026-10-01T00:%02d:00Z", i+2),
+				"tags":          []string{"from:owner", "scope:durable"},
+				"superseded_by": nil,
+			},
+		)
+	}
+	for i := range 5 {
+		payload = append(payload,
+			map[string]any{
+				"id":            fmt.Sprintf("ch-noise-%d", i),
+				"title":         "Weekly metric",
+				"body":          "Hold weekly metric in #app-followers",
+				"updated_at":    fmt.Sprintf("2026-10-16T10:%02d:00Z", i),
+				"tags":          []string{"from:owner", "scope:ephemeral"},
+				"superseded_by": nil,
+			},
+			map[string]any{
+				"id":            fmt.Sprintf("dm-noise-%d", i),
+				"title":         "Weekly metric",
+				"body":          "Hold weekly metric in " + priyaDM,
+				"updated_at":    fmt.Sprintf("2026-10-16T10:%02d:00Z", i),
+				"tags":          []string{"from:owner", "scope:ephemeral"},
+				"superseded_by": nil,
+			},
+		)
+	}
+
+	l := startDaemon(t, func(a *app) {
+		a.answers.run = func(_ context.Context, _ string) ([]byte, error) {
+			return json.Marshal(payload)
+		}
+	})
+	loggedIn(t, l)
+	l.slack.list(slack.Channel{
+		GroupConversation: slack.GroupConversation{
+			Conversation: slack.Conversation{ID: followers, PreviousNames: []string{"app-updates"}},
+			Name:         "app-followers",
+		},
+	})
+	l.slack.setUser(&slack.User{ID: priyaUser, Name: "priya", RealName: "Priya Example"})
+	l.slack.setDM(priyaDM, priyaUser)
+
+	ch := callPermissionReads(t, l, map[string]any{
+		"repo_root":  repo,
+		"channel_id": followers,
+		"query":      "The search outage update is live",
+	})
+	chRanked := decodePart[grantsResult](t, ch, "ranked_answers")
+	if ids := answerIDs(t, chRanked.Answers); !slices.Equal(ids, []string{"ch-hash", "ch-id", "ch-extra-2", "ch-extra-1", "ch-extra-0"}) {
+		t.Fatalf("channel ranked_answers = %v, want [ch-hash ch-id ch-extra-2 ch-extra-1 ch-extra-0]", ids)
+	}
+	chAll := decodePart[grantsResult](t, ch, "answers")
+	wantChAll := []string{"ch-hash", "ch-id", "ch-extra-0", "ch-extra-1", "ch-extra-2", "ch-noise-0", "ch-noise-1", "ch-noise-2", "ch-noise-3", "ch-noise-4", "ch-revoke"}
+	if ids := answerIDs(t, chAll.Answers); !slices.Equal(ids, wantChAll) {
+		t.Fatalf("channel answers = %v, want %v", ids, wantChAll)
+	}
+	chGrants := decodePart[grantsResult](t, ch, "grants")
+	if ids := answerIDs(t, chGrants.Answers); !slices.Equal(ids, []string{"ch-revoke", "dm-revoke"}) {
+		t.Fatalf("channel grants = %v, want [ch-revoke dm-revoke]", ids)
+	}
+
+	dm := callPermissionReads(t, l, map[string]any{
+		"repo_root":  repo,
+		"channel_id": priyaDM,
+		"query":      "The search outage summary is ready",
+	})
+	dmRanked := decodePart[grantsResult](t, dm, "ranked_answers")
+	if ids := answerIDs(t, dmRanked.Answers); !slices.Equal(ids, []string{"dm-conv", "dm-peer", "dm-extra-2", "dm-extra-1", "dm-extra-0"}) {
+		t.Fatalf("DM ranked_answers = %v, want [dm-conv dm-peer dm-extra-2 dm-extra-1 dm-extra-0]", ids)
+	}
+	dmAll := decodePart[grantsResult](t, dm, "answers")
+	wantDMAll := []string{"dm-conv", "dm-peer", "dm-extra-0", "dm-extra-1", "dm-extra-2", "dm-noise-0", "dm-noise-1", "dm-noise-2", "dm-noise-3", "dm-noise-4", "dm-revoke"}
+	if ids := answerIDs(t, dmAll.Answers); !slices.Equal(ids, wantDMAll) {
+		t.Fatalf("DM answers = %v, want %v", ids, wantDMAll)
+	}
+	dmGrants := decodePart[grantsResult](t, dm, "grants")
+	if ids := answerIDs(t, dmGrants.Answers); !slices.Equal(ids, []string{"ch-revoke", "dm-revoke"}) {
+		t.Fatalf("DM grants = %v, want [ch-revoke dm-revoke]", ids)
 	}
 }

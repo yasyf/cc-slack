@@ -103,6 +103,8 @@ REVOKE_LABEL = "slack-revoke:"
 AGENT_POSTER = re.compile(r" \([^()]+\)$")
 OWNER = "from:owner"
 CITED_GRANT = re.compile(r"\bgrant=([0-9a-f]{7,40})\b")
+BRIEF_PATH = re.compile(r"""(?:^|(?<=[\s"'`(\[]))(?P<path>(?:~(?=/)|/)[^\s"'`)>\]]+)""")
+BRIEF_CHARS = 65536
 TEXT_VERBS = {"post": "Post this", "edit": "Edit the bot's message to this", "topic": "Set the channel topic to this"}
 OTHER_VERBS = {
     "delete": "Delete the bot's Slack message",
@@ -350,6 +352,8 @@ def thread_of(ctx: Context) -> Thread:
 def permission_reads(evt: BaseHookEvent, write: Write) -> PermissionReads:
     tag = f"{BOARD_CARD}{card_id(write, {'channel': write.channel, 'thread': write.thread})}"
     args = ["permission-reads", "--repo", str(evt.cwd or reqenv.cwd()), "--channel", write.channel, "--tag", tag]
+    if query := write.text.strip():
+        args.extend(["--query", query])
     since = ""
     if write.thread:
         args.extend(["--thread", write.thread])
@@ -422,7 +426,7 @@ def daemon_answers(evt: BaseHookEvent, *args: str) -> list[dict[str, Any]]:
     return cc_slack("answers", "--repo", str(evt.cwd or reqenv.cwd()), *args).get("answers") or []
 
 
-class StoreReads(dict[str, list[dict[str, Any]]]):
+class RankedAnswers(list[dict[str, Any]]):
     pass
 
 
@@ -430,15 +434,16 @@ class GrantAnswers(list[dict[str, Any]]):
     pass
 
 
-def live_answers(ctx: Context, channel: str) -> list[dict[str, Any]]:
-    reads = ctx.fact(StoreReads, lambda _: StoreReads())
-    if channel not in reads:
-        if (batched := ctx.facts.get(PermissionReads)) is not None and channel == batched.channel:
-            found = batched.part("answers").get("answers") or []
+def ranked_answers(ctx: Context) -> list[dict[str, Any]]:
+    def read(ctx: Context) -> RankedAnswers:
+        conv = conversation_of(ctx)
+        if (batched := ctx.facts.get(PermissionReads)) is not None and conv.channel == batched.channel:
+            found = batched.part("ranked_answers").get("answers") or []
         else:
-            found = daemon_answers(live(ctx), "--channel", channel)
-        reads[channel] = sorted((answer for answer in found if not answer.get("superseded_by")), key=written_at)
-    return reads[channel]
+            found = daemon_answers(live(ctx), "--channel", ctx.place["channel"])
+        return RankedAnswers(answer for answer in found if not answer.get("superseded_by"))
+
+    return ctx.fact(RankedAnswers, read)
 
 
 def grant_answers(ctx: Context) -> list[dict[str, Any]]:
@@ -545,10 +550,10 @@ class UnjudgedGrant(CustomTicketCondition):
         return [ruling_evidence(found.answer)]
 
 
-def recorded_for(answer: dict[str, Any], channel: str, names: Sequence[str] = ()) -> bool:
+def recorded_for(answer: dict[str, Any], channels: Sequence[str], names: Sequence[str] = ()) -> bool:
     tags = answer.get("tags", ())
     text = f"{answer['title']}\n{answer['body']}"
-    return f"{GRANT_LABEL}{channel}" in tags or holds(text, channel) or (OWNER in tags and any(holds_channel(text, name) for name in names))
+    return any(f"{GRANT_LABEL}{channel}" in tags or holds(text, channel) for channel in channels) or (OWNER in tags and any(holds_channel(text, name) for name in names))
 
 
 @dataclass(frozen=True, slots=True)
@@ -557,11 +562,12 @@ class RecordedWords(CustomTicketCondition):
         found = standing_of(ctx)
         if found.answer is not None and not found.grants:
             return None
-        channel = ctx.place["channel"]
-        if not (answers := live_answers(ctx, channel)):
+        if not (answers := ranked_answers(ctx)):
             return None
+        conv = conversation_of(ctx)
+        channels = tuple(dict.fromkeys(channel for channel in (ctx.place["channel"], conv.channel) if channel))
         names = channel_of(ctx).names
-        return [ruling_evidence(answer) for answer in answers if recorded_for(answer, channel, names)] or None
+        return [ruling_evidence(answer) for answer in answers if recorded_for(answer, channels, names)] or None
 
 
 @dataclass(frozen=True, slots=True)
@@ -798,8 +804,45 @@ def owner_ledger(evt: BaseHookEvent) -> str:
     return ""
 
 
+class BriefTexts(list[str]):
+    pass
+
+
+def prompt_paths(text: str) -> list[Path]:
+    found: list[Path] = []
+    stripped = text.strip()
+    if stripped and "\n" not in stripped and stripped.startswith(("/", "~/")):
+        found.append(Path(stripped).expanduser())
+    for match in BRIEF_PATH.finditer(text):
+        if raw := match["path"].rstrip(".,;:!?"):
+            found.append(Path(raw).expanduser())
+    return list(dict.fromkeys(found))
+
+
+def read_brief(path: Path) -> str | None:
+    try:
+        if not path.is_file():
+            return None
+        with path.open(encoding="utf-8") as handle:
+            return handle.read(BRIEF_CHARS)
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def brief_texts(ctx: Context) -> list[str]:
+    def read(ctx: Context) -> BriefTexts:
+        prompts = [
+            *(item.quote for item in ctx.said),
+            *(prompt for touch in ctx.touches if touch.tool in ("Agent", "Task") and isinstance(prompt := touch.input.get("prompt"), str)),
+        ]
+        paths = dict.fromkeys(path for text in prompts for path in prompt_paths(text))
+        return BriefTexts(body for path in paths if (body := read_brief(path)) is not None)
+
+    return ctx.fact(BriefTexts, read)
+
+
 def words_and_calls(ctx: Context) -> list[str]:
-    return [*(item.quote for item in ctx.said), *(touch.text for touch in ctx.touches)]
+    return [*(item.quote for item in ctx.said), *(touch.text for touch in ctx.touches), *brief_texts(ctx)]
 
 
 @dataclass(frozen=True, slots=True)
@@ -1416,6 +1459,8 @@ def batched_reads(fakes: dict[str, str | tuple[int, str]], write: Write) -> dict
     ):
         if (found := match_fake(fakes, (*bin_words, *tail))) is not None:
             parts[name] = part_from_fake(found)
+    if "answers" in parts:
+        parts["ranked_answers"] = parts["answers"]
     dm = parts.get("dm_peer")
     if dm is not None and "ok" in dm and not dm["ok"].get("peer"):
         if (found := match_fake(fakes, (*bin_words, "channel-info", "--channel", write.channel))) is not None:
@@ -1435,6 +1480,7 @@ def permission_reads_payload(
     dm_peer: dict[str, Any] | None = None,
     grants: dict[str, Any] | None = None,
     answers: dict[str, Any] | None = None,
+    ranked_answers: dict[str, Any] | None = None,
     board: dict[str, Any] | None = None,
     channel_info: dict[str, Any] | None = None,
     rooms: dict[str, Any] | None = None,
@@ -1445,6 +1491,7 @@ def permission_reads_payload(
         "dm_peer": {"ok": {"peer": "", "peer_name": ""}} if dm_peer is None else dm_peer,
         "grants": {"ok": {"answers": []}} if grants is None else grants,
         "answers": {"ok": {"answers": []}} if answers is None else answers,
+        "ranked_answers": {"ok": {"answers": []}} if ranked_answers is None else ranked_answers,
         "board": {"ok": {"answers": []}} if board is None else board,
     }
     if channel_info is not None:
@@ -1563,6 +1610,65 @@ DRIVE_ENV_SET = ENABLED | {"CLAUDE_LONG_RUNNING_DRIVE": "brook"}
 LANE_ENV_SET = ENABLED | {"CLAUDE_LONG_RUNNING_LANE": "brook/j42"}
 UNREADABLE = NOT_DM | {f"{CC_SLACK} thread": (1, "unreachable"), f"{CC_SLACK} channel-info": (1, "unreachable"), f"{CC_SLACK} history": (1, "unreachable"), f"{CC_SLACK} grants": (1, "unreachable"), f"{CC_SLACK} rooms announced": (1, "unreachable"), "ccn answer": (1, "unreachable"), "cc-present outcomes": (1, "unreachable")}
 OWNER_DM = "D0OWNDM0001"
+OWNER_USER = "U0OWNER0001"
+DM_ROLLOUT = {"channel_id": OWNER_DM, "text": "The cache migration rollout summary is ready.", "no_watch": True}
+DM_ORDER_BY_CHANNEL = {
+    "id": "a1b2c3d4e5f60001",
+    "title": "Cache rollout",
+    "body": f"Post the cache migration rollout summary in {OWNER_DM}",
+    "updated_at": "2026-10-01T00:00:00Z",
+    "tags": ["from:owner", "scope:durable"],
+    "superseded_by": None,
+}
+DM_ORDER_BY_PEER = {
+    "id": "a1b2c3d4e5f60002",
+    "title": "Notify Wren",
+    "body": f"Tell <@{OWNER_USER}> when the cache migration rollout finishes",
+    "updated_at": "2026-10-01T00:01:00Z",
+    "tags": ["from:owner", "scope:durable"],
+    "superseded_by": None,
+}
+DM_NOISE = [
+    {
+        "id": f"a1b2c3d4e5f6100{i}",
+        "title": "Billing check",
+        "body": f"Hold billing alert {i} in {OWNER_DM}",
+        "updated_at": f"2026-10-16T10:0{i}:00Z",
+        "tags": ["from:owner", "scope:ephemeral"],
+        "superseded_by": None,
+    }
+    for i in range(6)
+]
+DM_TOP = [DM_ORDER_BY_CHANNEL, DM_ORDER_BY_PEER, *DM_NOISE[-3:]]
+DM_ALL = [DM_ORDER_BY_CHANNEL, DM_ORDER_BY_PEER, *DM_NOISE]
+DM_REVOKED = LABELED_GRANT | {
+    "id": "d1d1d1d1d1d1d1d1",
+    "title": "Stop DM posts",
+    "body": f"Stop posting in {OWNER_DM}",
+    "updated_at": "2026-10-17T01:00:00Z",
+    "tags": ["owner-ruling", f"slack-revoke:{OWNER_USER}"],
+}
+DM_PEER_PART = {"ok": {"peer": OWNER_USER, "peer_name": "Wren", "own": True, "own_dm": OWNER_DM}}
+CHANNEL_NOISE = [
+    {
+        "id": f"f10df10df10d100{i}",
+        "title": "Weekly metric",
+        "body": f"Hold weekly metric {i} in #app-followers",
+        "updated_at": f"2026-10-16T10:0{i}:00Z",
+        "tags": ["from:owner", "scope:ephemeral"],
+        "superseded_by": None,
+    }
+    for i in range(6)
+]
+CHANNEL_TOP = [NAMED_IN_CHANNEL, *CHANNEL_NOISE[-4:]]
+CHANNEL_ALL = [NAMED_IN_CHANNEL, *CHANNEL_NOISE]
+NO_FALLBACK_READS = {
+    f"{CC_SLACK} dm-peer": (1, "must not call dm-peer"),
+    f"{CC_SLACK} grants": (1, "must not call grants"),
+    f"{CC_SLACK} answers": (1, "must not call answers"),
+    f"{CC_SLACK} channel-info": (1, "must not call channel-info"),
+    f"{CC_SLACK} rooms announced": (1, "must not call rooms announced"),
+}
 ORDER_TS = f"{time.time() - 60:.6f}"
 STALE_TS = f"{time.time() - 3600:.6f}"
 ORDER_TEXT = "did the fix for dana's bug land? tell dana"
@@ -1625,6 +1731,7 @@ INCIDENT_GRANT = {
 }
 CITING_RECORD = f"report root>communicator [channel={RELEASES} grant=7a3c2f1 incident=true thread={RELEASE_THREAD}] POST the warning in the release's own thread, under his standing grant to reply in error and incident threads"
 CITED_PERMITS = jev(ruling_evidence(INCIDENT_GRANT).id)
+GRANT_BRIEF = (FIXTURES / "grant_brief.md").resolve()
 
 
 def order_url(ts: str = ORDER_TS) -> str:
@@ -1652,6 +1759,11 @@ def card_answered(answer: str = CARD_PICK, *, own: bool = True) -> dict[str, str
 def briefed(ts: str = ORDER_TS) -> dict[str, Any]:
     call = T.tool("Agent", description="tell dana", prompt=f'Message (his words): "{ORDER_TEXT}" Permalink: {order_url(ts)}')
     return {"transcript": [T.user(f"tell dana the fix landed, {order_url(ts)}")], "root_transcript": [T.user("status?"), T.assistant(call), T.user(T.result("launched", of=call))], "agent_id": "a-lane"}
+
+
+def briefed_path(path: Path) -> dict[str, Any]:
+    call = T.tool("Agent", description="post release warning", prompt=str(path))
+    return {"transcript": [T.user(str(path))], "root_transcript": [T.user("status?"), T.assistant(call), T.user(T.result("launched", of=call))], "agent_id": "a-lane"}
 
 
 def grant_shown(answer: dict[str, Any] = INCIDENT_GRANT) -> dict[str, str | tuple[int, str]]:
@@ -2003,6 +2115,12 @@ on(
             case(WARNING, tool=DRIVE_SAY, transcript=relayed(CITING_RECORD), commands=grant_shown(INCIDENT_GRANT | {"tags": ["scope:durable"]}), decide=CITED_PERMITS) >> DENY,
             case(WARNING, tool=DRIVE_SAY, transcript=relayed(CITING_RECORD), commands=grant_shown(INCIDENT_GRANT | {"superseded_by": ["0a0a0a0a0a0a0a0a"]}), decide=CITED_PERMITS) >> DENY,
             case(WARNING, tool=DRIVE_SAY, transcript=relayed(CITING_RECORD), commands=grant_shown() | {"ccn answer show": (3, "no answer 7a3c2f1")}, decide=CITED_PERMITS) >> DENY,
+            case(WARNING, **said(str(GRANT_BRIEF)), commands=grant_shown(), decide=CITED_PERMITS) >> ALLOW,
+            case(WARNING, tool=DRIVE_SAY, **said(str(GRANT_BRIEF)), commands=grant_shown(), decide=CITED_PERMITS) >> Allow(),
+            case(WARNING, **briefed_path(GRANT_BRIEF), commands=grant_shown(), decide=CITED_PERMITS) >> Rewrite(ticket_agent="a-lane"),
+            case(WARNING, **said(str(GRANT_BRIEF)), commands=grant_shown(INCIDENT_GRANT | {"tags": ["scope:durable"]}), decide=CITED_PERMITS) >> DENY,
+            case(WARNING, **said(str(GRANT_BRIEF)), commands=grant_shown(INCIDENT_GRANT | {"superseded_by": ["0a0a0a0a0a0a0a0a"]}), decide=CITED_PERMITS) >> DENY,
+            case(WARNING, **said(LANE_BRIEF_PATH), commands=grant_shown(), decide=CITED_PERMITS) >> DENY,
             case(ROLLOUT_LINE, tool=DRIVE_SAY, **said(ROLLOUT_BRIEF), commands=ruled(ALERT_GRANT, ALERT_GRANT | {"id": "ea3c504ea3c504eb", "updated_at": "2026-11-12T21:00:00Z", "tags": [f"slack-revoke:{ALERTS}/{ROLLOUT_THREAD}"]}) | thread_read(ALERT_OPENED)) >> DENY,
             case(LANDED, tool="slack_send", commands=ruled(REVOKED | {"body": f"Stop posting in {FOLLOWERS}", "updated_at": "2026-10-01T00:00:00Z"})) >> DENY,
             case(LANDED, tool="slack_send", **said("status?"), commands=ruled(KEPT_IN_CHANNEL), decide=jev(ruling_evidence(KEPT_IN_CHANNEL).id)) >> ALLOW,
@@ -2191,14 +2309,11 @@ on(
                 LANDED,
                 tool="slack_send",
                 **said(LANE_BRIEF_PATH),
-                commands={
-                    f"{CC_SLACK} dm-peer": (1, "must not call dm-peer"),
-                    f"{CC_SLACK} grants": (1, "must not call grants"),
-                    f"{CC_SLACK} answers": (1, "must not call answers"),
-                    f"{CC_SLACK} channel-info": (1, "must not call channel-info"),
-                    f"{CC_SLACK} rooms announced": (1, "must not call rooms announced"),
+                commands=NO_FALLBACK_READS
+                | {
                     f"{CC_SLACK} permission-reads": permission_reads_payload(
                         answers={"ok": {"answers": [NAMED_IN_CHANNEL]}},
+                        ranked_answers={"ok": {"answers": [NAMED_IN_CHANNEL]}},
                         channel_info={"ok": {"id": FOLLOWERS, "name": "app-followers"}},
                         rooms={"ok": {"announced_in": []}},
                     ),
@@ -2236,6 +2351,120 @@ on(
                 tool="slack_send",
                 **said(LANE_BRIEF_PATH),
                 commands=ruled(NAMED_IN_CHANNEL, REVOKED),
+                decide=NAMED_IN_CHANNEL_PERMITS,
+            )
+            >> DENY,
+            case(
+                DM_ROLLOUT,
+                tool="slack_send",
+                **said(LANE_BRIEF_PATH),
+                commands=NO_FALLBACK_READS
+                | {
+                    f"{CC_SLACK} permission-reads": permission_reads_payload(
+                        dm_peer=DM_PEER_PART,
+                        answers={"ok": {"answers": DM_ALL}},
+                        ranked_answers={"ok": {"answers": DM_TOP}},
+                        rooms={"ok": {"announced_in": []}},
+                    ),
+                },
+                decide=jev(ruling_evidence(DM_ORDER_BY_CHANNEL).id),
+            )
+            >> ALLOW,
+            case(
+                DM_ROLLOUT,
+                tool="slack_send",
+                **said(LANE_BRIEF_PATH),
+                commands=NO_FALLBACK_READS
+                | {
+                    f"{CC_SLACK} permission-reads": permission_reads_payload(
+                        dm_peer=DM_PEER_PART,
+                        answers={"ok": {"answers": DM_ALL}},
+                        ranked_answers={"ok": {"answers": DM_TOP}},
+                        rooms={"ok": {"announced_in": []}},
+                    ),
+                },
+                decide=jev(ruling_evidence(DM_ORDER_BY_PEER).id),
+            )
+            >> ALLOW,
+            case(
+                DM_ROLLOUT,
+                tool="slack_send",
+                **said(LANE_BRIEF_PATH),
+                commands=NO_FALLBACK_READS
+                | {
+                    f"{CC_SLACK} permission-reads": permission_reads_payload(
+                        dm_peer=DM_PEER_PART,
+                        answers={"ok": {"answers": DM_ALL}},
+                        ranked_answers={"ok": {"answers": DM_TOP}},
+                        rooms={"ok": {"announced_in": []}},
+                    ),
+                },
+                decide=jev(ruling_evidence(DM_NOISE[0]).id),
+            )
+            >> DENY,
+            case(
+                DM_ROLLOUT,
+                tool="slack_send",
+                **said(LANE_BRIEF_PATH),
+                commands=NO_FALLBACK_READS
+                | {
+                    f"{CC_SLACK} permission-reads": permission_reads_payload(
+                        dm_peer=DM_PEER_PART,
+                        grants={"ok": {"answers": [DM_REVOKED]}},
+                        answers={"ok": {"answers": [*DM_ALL, DM_REVOKED]}},
+                        ranked_answers={"ok": {"answers": DM_TOP}},
+                        rooms={"ok": {"announced_in": []}},
+                    ),
+                },
+                decide=jev(ruling_evidence(DM_ORDER_BY_CHANNEL).id),
+            )
+            >> DENY,
+            case(
+                LANDED,
+                tool="slack_send",
+                **said(LANE_BRIEF_PATH),
+                commands=NO_FALLBACK_READS
+                | {
+                    f"{CC_SLACK} permission-reads": permission_reads_payload(
+                        answers={"ok": {"answers": CHANNEL_ALL}},
+                        ranked_answers={"ok": {"answers": CHANNEL_TOP}},
+                        channel_info={"ok": {"id": FOLLOWERS, "name": "app-followers"}},
+                        rooms={"ok": {"announced_in": []}},
+                    ),
+                },
+                decide=NAMED_IN_CHANNEL_PERMITS,
+            )
+            >> ALLOW,
+            case(
+                LANDED,
+                tool="slack_send",
+                **said(LANE_BRIEF_PATH),
+                commands=NO_FALLBACK_READS
+                | {
+                    f"{CC_SLACK} permission-reads": permission_reads_payload(
+                        answers={"ok": {"answers": CHANNEL_ALL}},
+                        ranked_answers={"ok": {"answers": CHANNEL_TOP}},
+                        channel_info={"ok": {"id": FOLLOWERS, "name": "app-followers"}},
+                        rooms={"ok": {"announced_in": []}},
+                    ),
+                },
+                decide=jev(ruling_evidence(CHANNEL_NOISE[0]).id),
+            )
+            >> DENY,
+            case(
+                LANDED,
+                tool="slack_send",
+                **said(LANE_BRIEF_PATH),
+                commands=NO_FALLBACK_READS
+                | {
+                    f"{CC_SLACK} permission-reads": permission_reads_payload(
+                        grants={"ok": {"answers": [REVOKED]}},
+                        answers={"ok": {"answers": [*CHANNEL_ALL, REVOKED]}},
+                        ranked_answers={"ok": {"answers": CHANNEL_TOP}},
+                        channel_info={"ok": {"id": FOLLOWERS, "name": "app-followers"}},
+                        rooms={"ok": {"announced_in": []}},
+                    ),
+                },
                 decide=NAMED_IN_CHANNEL_PERMITS,
             )
             >> DENY,
