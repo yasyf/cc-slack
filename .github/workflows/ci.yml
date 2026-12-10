@@ -49,8 +49,8 @@ jobs:
               run_ids="$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$head&event=pull_request&status=success&per_page=10" --jq '.workflow_runs[].id')" || continue
               passed=false
               for run_id in $run_ids; do
-                succeeded="$(gh api "repos/$REPO/actions/runs/$run_id/jobs" --jq '[.jobs[] | select(.name == "test" and .conclusion == "success")] | length')" || continue
-                if [ "${succeeded:-0}" -gt 0 ]; then
+                graded="$(gh api "repos/$REPO/actions/runs/$run_id/jobs" --jq '[.jobs[] | select(.conclusion == "success") | .steps[]? | select(.name == "Test (race)" and .conclusion == "success")] | length')" || continue
+                if [ "${graded:-0}" -gt 0 ]; then
                   passed=true
                   break
                 fi
@@ -58,15 +58,15 @@ jobs:
               [ "$passed" = true ] || continue
               head_tree="$(gh api "repos/$REPO/git/commits/$head" --jq .tree.sha)" || continue
               if [ "$head_tree" = "$tree" ]; then
-                echo "$SHA has the tree of PR head $head, whose CI passed; skipping the rerun"
+                echo "$SHA has the tree of PR head $head, whose Go-graded CI passed; skipping the rerun"
                 mode=skip
                 break
               fi
-              echo "$SHA merged PR head $head, whose CI passed on a different tree; running merge-skew checks"
+              echo "$SHA merged PR head $head, whose Go-graded CI passed on a different tree; running merge-skew checks"
               mode=skew
             done
           fi
-          [ "$mode" != full ] || echo "$SHA has no passing PR run; running the full suite"
+          [ "$mode" != full ] || echo "$SHA has no passing Go-graded PR run; running the full suite"
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
       - if: ${{ !cancelled() && github.event_name == 'push' }}
         uses: yasyf/cc-skills/.github/actions/release-owed@14bae48af8f2c6c1cf2ebdb6ff039915eb5b2fe4
@@ -76,36 +76,76 @@ jobs:
         if: ${{ steps.check.outputs.mode != 'skip' }}
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.commit || github.sha }}
-      - id: setup-go
+          ref: ${{ inputs.commit }}
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+      - id: scope
         if: ${{ steps.check.outputs.mode != 'skip' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          MODE: ${{ steps.check.outputs.mode }}
+        run: |
+          go=true
+          safe_re='^(\.github/workflows/[^/]+|\.claude/.+|[^/]+\.md|plugin/capt-hook/hooks/[^/]+\.py|plugin/capt-hook/hooks/tests/.+|plugin/agents/.+|LICENSE)$'
+          files=""
+          have_diff=false
+          if [ "$EVENT" = "pull_request" ]; then
+            if files="$(git -c core.quotepath=false diff --name-only HEAD^1..HEAD)"; then
+              have_diff=true
+            fi
+          elif [ "$EVENT" = "push" ] && [ "$MODE" != "skew" ]; then
+            if base="$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // empty')" &&
+              [ -n "$base" ] &&
+              git fetch --no-tags --depth=1 origin "$base" &&
+              files="$(git -c core.quotepath=false diff --name-only "$base..HEAD")"; then
+              have_diff=true
+            fi
+          fi
+          if [ "$have_diff" = true ]; then
+            go=false
+            while IFS= read -r path; do
+              [ -n "$path" ] || continue
+              if [ "$path" = ".github/workflows/ci.yml" ] || [[ ! "$path" =~ $safe_re ]]; then
+                echo "scope: go=true (matched off safe list: $path)"
+                go=true
+                break
+              fi
+            done <<< "$files"
+            [ "$go" = true ] || echo "scope: go=false (all changed paths on safe list)"
+          else
+            echo "scope: go=true ($EVENT/$MODE)"
+          fi
+          echo "go=$go" >> "$GITHUB_OUTPUT"
+      - id: setup-go
+        if: ${{ steps.check.outputs.mode != 'skip' && steps.scope.outputs.go == 'true' }}
         uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
           cache: true
       - name: Vet
-        if: ${{ steps.check.outputs.mode != 'skip' }}
+        if: ${{ steps.check.outputs.mode != 'skip' && steps.scope.outputs.go == 'true' }}
         run: go vet ./...
       - name: Test (race)
-        if: ${{ steps.check.outputs.mode != 'skip' && steps.check.outputs.mode != 'skew' }}
+        if: ${{ steps.check.outputs.mode != 'skip' && steps.check.outputs.mode != 'skew' && steps.scope.outputs.go == 'true' }}
         run: go test -race -timeout 8m ./...
       - name: Build
-        if: ${{ steps.check.outputs.mode != 'skip' }}
+        if: ${{ steps.check.outputs.mode != 'skip' && steps.scope.outputs.go == 'true' }}
         run: go build ./...
       - name: Vet and build for darwin
-        if: ${{ steps.check.outputs.mode != 'skip' }}
+        if: ${{ steps.check.outputs.mode != 'skip' && steps.scope.outputs.go == 'true' }}
         env:
           GOOS: darwin
         run: |
           go vet ./...
           go build ./...
       - name: golangci-lint
-        if: ${{ !cancelled() && steps.setup-go.outcome == 'success' && steps.check.outputs.mode != 'skip' }}
+        if: ${{ !cancelled() && steps.setup-go.outcome == 'success' && steps.check.outputs.mode != 'skip' && steps.scope.outputs.go == 'true' }}
         uses: golangci/golangci-lint-action@v9
         with:
           version: latest
       - name: govulncheck
-        if: ${{ !cancelled() && steps.setup-go.outcome == 'success' && steps.check.outputs.mode != 'skip' && steps.check.outputs.mode != 'skew' }}
+        if: ${{ !cancelled() && steps.setup-go.outcome == 'success' && steps.check.outputs.mode != 'skip' && steps.check.outputs.mode != 'skew' && steps.scope.outputs.go == 'true' }}
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@latest
           govulncheck ./...
