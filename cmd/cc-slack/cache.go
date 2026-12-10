@@ -161,19 +161,7 @@ func (c *readCache) readOnce(ctx context.Context, api slackAPI, channelID, threa
 	}
 	_, asUser := api.(userReads)
 	if err != nil {
-		if errorCode(err) == "thread_not_found" {
-			next := threadEntry{syncedAt: now, fullAt: now, gen: entry.gen, followed: !asUser, missing: true}
-			if nudged {
-				next.syncedAt = time.UnixMilli(0)
-			}
-			c.mu.Lock()
-			commitErr := c.commit(ctx, channelID, threadTS, next)
-			c.mu.Unlock()
-			if commitErr != nil {
-				return nil, commitErr
-			}
-		}
-		return nil, err
+		return nil, c.cacheMissing(ctx, channelID, threadTS, now, entry.gen, !asUser, nudged, err)
 	}
 	next := threadEntry{msgs: fetched, syncedAt: now, fullAt: now, gen: entry.gen, followed: !asUser}
 	if nudged {
@@ -185,6 +173,22 @@ func (c *readCache) readOnce(ctx context.Context, api slackAPI, channelID, threa
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return next.msgs, c.commit(ctx, channelID, threadTS, next)
+}
+
+func (c *readCache) cacheMissing(ctx context.Context, channelID, threadTS string, now time.Time, gen int64, followed, nudged bool, err error) error {
+	if errorCode(err) != "thread_not_found" {
+		return err
+	}
+	next := threadEntry{syncedAt: now, fullAt: now, gen: gen, followed: followed, missing: true}
+	if nudged {
+		next.syncedAt = time.UnixMilli(0)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if commitErr := c.commit(ctx, channelID, threadTS, next); commitErr != nil {
+		return commitErr
+	}
+	return err
 }
 
 func (c *readCache) limited() time.Time {
