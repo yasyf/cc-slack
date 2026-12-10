@@ -112,16 +112,24 @@ func watchSessions(ctx context.Context, db *sql.DB, watches []watch) ([]string, 
 	return sessions, nil
 }
 
-func (p *poller) forwardAnswer(ctx context.Context, db *sql.DB, watches []watch, ans boardAnswer) {
+func (p *poller) forwardBoard(ctx context.Context, db *sql.DB, watches []watch, event string, ans boardAnswer) {
 	sessions, err := watchSessions(ctx, db, watches)
 	if err != nil {
 		p.log.Printf("waiting ask %s: the board was not told: %v", ans.Waits, err)
 	}
 	for _, session := range sessions {
-		if err := presentSync(ctx, origin{env: os.Environ()}, session, "answered", ans); err != nil {
+		if err := presentSync(ctx, origin{env: os.Environ()}, session, event, ans); err != nil {
 			p.log.Printf("waiting ask %s: the board was not told: %v", ans.Waits, err)
 		}
 	}
+}
+
+func (p *poller) forwardAnswer(ctx context.Context, db *sql.DB, watches []watch, ans boardAnswer) {
+	p.forwardBoard(ctx, db, watches, "answered", ans)
+}
+
+func (p *poller) forwardUndo(ctx context.Context, db *sql.DB, watches []watch, ans boardAnswer) {
+	p.forwardBoard(ctx, db, watches, "undone", ans)
 }
 
 func (p *poller) decideOnBoard(ctx context.Context, db *sql.DB, watches []watch, d boardDecision) error {
