@@ -832,3 +832,37 @@ func TestAMissingOwnerDMThreadHitsTheCacheWhileLive(t *testing.T) {
 		t.Fatalf("after mid-read nudge = %q, %v, want the arrived message", texts(msgs), err)
 	}
 }
+
+func TestObserveWithMessagesClearsAMissingFollowedThread(t *testing.T) {
+	f := newFixture(t)
+	f.cache.live = func() bool { return true }
+	f.slack.fail(repliesOf(testChannel, testThread), slack.SlackErrorResponse{Err: "thread_not_found"})
+	if _, err := f.cache.replies(f.ctx, f.slack, testChannel, testThread); errorCode(err) != "thread_not_found" {
+		t.Fatalf("first read err = %v, want thread_not_found", err)
+	}
+	if _, err := f.cache.replies(f.ctx, f.slack, testChannel, testThread); errorCode(err) != "thread_not_found" {
+		t.Fatalf("cached missing read err = %v, want thread_not_found", err)
+	}
+	if n := f.slack.callCount(methodReplies); n != 1 {
+		t.Fatalf("replies calls = %d, want 1 before observe", n)
+	}
+
+	gen, err := f.cache.generation(f.ctx, testChannel, testThread)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := rootMessage(testThread, "arrived")
+	f.slack.add(testChannel, msg)
+	if err := f.cache.observe(f.ctx, testChannel, testThread, testThread, gen, []slack.Message{msg}); err != nil {
+		t.Fatal(err)
+	}
+	if got := texts(f.read(testThread)); !slices.Equal(got, []string{"arrived"}) {
+		t.Fatalf("read after observe = %q, want [arrived]", got)
+	}
+	if n := f.slack.callCount(methodReplies); n != 2 {
+		t.Fatalf("replies calls = %d, want 2: observe with a message clears the missing entry so the next read calls Slack", n)
+	}
+	if got := f.slack.repliesOldest(); !slices.Equal(got, []string{""}) {
+		t.Fatalf("replies oldest = %q, want a full read after observe", got)
+	}
+}

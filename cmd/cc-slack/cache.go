@@ -310,8 +310,14 @@ func (c *readCache) observe(ctx context.Context, channelID, threadTS, since stri
 		return nil
 	}
 	entry, found, err := c.load(ctx, channelID, threadTS)
-	if err != nil || !found || entry.missing || entry.gen != gen || !entry.whole(now) || tsLess(entry.newest(), since) {
+	if err != nil || !found {
 		return err
+	}
+	if entry.missing {
+		return c.invalidateLocked(ctx, channelID, threadTS)
+	}
+	if entry.gen != gen || !entry.whole(now) || tsLess(entry.newest(), since) {
+		return nil
 	}
 	entry.msgs = mergeMessages(entry.msgs, fetched)
 	entry.syncedAt = now
@@ -321,7 +327,11 @@ func (c *readCache) observe(ctx context.Context, channelID, threadTS, since stri
 func (c *readCache) invalidate(ctx context.Context, channelID, threadTS string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if _, err := c.st.DB().ExecContext(ctx, `UPDATE threads SET synced_at = 0, full_at = 0, gen = gen + 1 WHERE channel_id = ? AND thread_ts = ?`,
+	return c.invalidateLocked(ctx, channelID, threadTS)
+}
+
+func (c *readCache) invalidateLocked(ctx context.Context, channelID, threadTS string) error {
+	if _, err := c.st.DB().ExecContext(ctx, `UPDATE threads SET synced_at = 0, full_at = 0, missing = 0, gen = gen + 1 WHERE channel_id = ? AND thread_ts = ?`,
 		channelID, threadTS); err != nil {
 		return fmt.Errorf("invalidate cached thread %s/%s: %w", channelID, threadTS, err)
 	}
