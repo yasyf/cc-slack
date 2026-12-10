@@ -160,13 +160,14 @@ card, since that edit would replace its layout and buttons with plain text.
 Reusing the id of a card the user answered is refused; ask again under a new id. A card cc-present mirrors (`--mirrored`) that changes only the words of a card the user answered, such as its title, body, refs, hints or PR text, redraws that card in place: the user's answer stays and no button comes back. A mirrored card whose `replaces` names a post cc-slack no longer remembers is refused when that post is a card with no answer left to tap. A withdrawn card, such as one whose PR closed, asked again under its id comes back in place: the same card and thread, its buttons back and the withdrawn line gone. A withdrawn PR tap card comes back the same way when the card command draws it asking again under any waits id, through a post naming its PR in `tap_prs`, `redraw-pr-cards --pr` or a new head of its PR; drawn with no waits id, it stays withdrawn. An answered PR tap card the card command draws under another waits id asks again in place: the same post, its buttons back for the new ask. A mirrored resend of a withdrawn card that changes only its words keeps it withdrawn, with the new words and no buttons.
 
 The lane that asks stops on the card. It starts no dependent work, takes
-no default, and never proceeds on a provisional pick. The answer reaches
-the top-level session as a `slack.action` whose payload carries the `id`,
-`waits: true`, the `question`, the card's `options`, the chosen `label`, and
-`other: true` for a written-in answer, and the `capture` line, plus
-`notes_label` for a permission card and `via` for an answer given on a board.
-When the `card_command` took a tapped answer before the session got it, the
-payload carries `recorded: true` and no `capture` or `notes_label`: that
+no default, and never proceeds on a provisional pick. A Slack tap, dashboard
+answer, or relayed Slack reply reaches the top-level session as a
+`slack.action` whose payload carries the `id`, `waits: true`, the `question`,
+the card's `options`, the chosen `label`, and `other: true` for a written-in
+answer, and the `capture` line, plus `notes_label` for a permission card and
+`via` for an answer given on another surface. When the `card_command` took a
+tapped answer before the session got it, the payload carries `recorded: true`
+and no `capture` or `notes_label`: that
 program's record already reaches the lane that asked, so the session posts no
 record or capture of it. Otherwise the top-level session
 hands the answer to the lane the id names, by `SendMessage`, and records the
@@ -214,9 +215,14 @@ card posted here directly also lands on this session's
 cc-present board as a card with the same question, answers, and
 recommendation.
 The user answers on whichever surface is in front of them. Whichever
-answer lands first wins. The other surface shows it, and the session gets
-one `slack.action` capture either way. A board answer's capture names the
-board, and its `via` carries the board's URL. `cc-slack card-answer` is
+answer lands first wins, the other surface shows it, and the board's session
+gets one event: `slack.action` for a Slack tap, or the board's own interaction
+event (`choice.selected`, `decision.created`, or `input.submitted`) for a pick
+on the cc-present board. When cc-present passes `--board-session` on
+`cc-slack card-answer`, cc-slack draws the answer on the Slack card, updates
+superseded posts, and skips delivering `slack.action` to the board's session,
+while any other session watching the card's thread still receives
+`slack.action` with `via` carrying the board's URL. `cc-slack card-answer` is
 the verb cc-present runs for a board answer, and `cc-slack card-fold`
 collapses a card in place to its question and settled line without deleting it;
 a session never needs either.
