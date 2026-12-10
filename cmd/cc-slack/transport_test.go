@@ -1001,13 +1001,13 @@ func TestTransportUploadsPicturesAtTopLevelAndInsideContainerChildBlocks(t *test
 			"subtitle":          map[string]any{"type": "plain_text", "text": "Folded post"},
 			"is_collapsible":    true,
 			"default_collapsed": true,
-			"child_blocks":      []any{
+			"child_blocks": []any{
 				map[string]any{"type": "markdown", "text": "See the diagram below."},
 				map[string]any{"type": "image", "image_url": nestedPath, "alt_text": "Nested diagram"},
 				map[string]any{"type": "image", "image_url": remoteURL, "alt_text": "Remote diagram"},
 				map[string]any{
-					"type":         "container",
-					"title":        map[string]any{"type": "plain_text", "text": "Inner fold"},
+					"type":  "container",
+					"title": map[string]any{"type": "plain_text", "text": "Inner fold"},
 					"child_blocks": []any{
 						map[string]any{"type": "image", "image_url": deepPath, "alt_text": "Deep diagram"},
 					},
