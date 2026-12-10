@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -15,6 +16,8 @@ import (
 
 	"github.com/slack-go/slack"
 	"github.com/yasyf/cc-interact/agent"
+	"github.com/yasyf/cc-interact/consume"
+	"github.com/yasyf/cc-interact/event"
 )
 
 func fakePresent(t *testing.T) string {
@@ -1516,6 +1519,450 @@ func TestUndoInsideWindowRedrawsCardOpenAndTellsTheBoard(t *testing.T) {
 		})
 		if got := logs.String(); !strings.Contains(got, "waiting ask "+card.Waits+": the board was not told") || !strings.Contains(got, "board-down") {
 			t.Fatalf("logs = %q, want failed undone sync logged like answered", got)
+		}
+	})
+}
+
+func (l *liveDaemon) subjectActionPayloads(subID string) []actionPayload {
+	l.t.Helper()
+	if _, err := l.srv.Append(l.ctx, &event.Event{
+		SubjectID: subID, Origin: event.OriginSystem, Type: sentinelType, Payload: json.RawMessage(`{"type":"` + sentinelType + `"}`),
+	}); err != nil {
+		l.t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(l.ctx, 10*time.Second)
+	defer cancel()
+	var actions []actionPayload
+	err := consume.ConsumeEvents(ctx, consume.StreamSource{
+		Port: l.port, SubjectID: subID, Consumer: channelConsumer, ExcludeOrigin: event.OriginAgent, Paths: appPaths(),
+	}, func(_ int64, data string) (bool, error) {
+		if strings.Contains(data, sentinelType) {
+			return true, nil
+		}
+		var msg actionPayload
+		if err := json.Unmarshal([]byte(data), &msg); err != nil {
+			l.t.Fatal(err)
+		}
+		if msg.Type == eventAction {
+			actions = append(actions, msg)
+		}
+		return false, nil
+	})
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	return actions
+}
+
+func attachOtherWatcher(t *testing.T, l *liveDaemon, thread string) string {
+	t.Helper()
+	d := l.deps
+	d.ClaudePID = func() int { return testPID + 1 }
+	started, err := invoke(l.ctx, d, "other-session", "/any/cwd", opSessionStart, mustJSON(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := invoke(l.ctx, d, "other-session", "/any/cwd", opDMStatus, mustJSON(map[string]any{"text": "following", "thread_ts": thread})); err != nil {
+		t.Fatal(err)
+	}
+	return started.SubjectID
+}
+
+func TestCardAnswerDeliveryBySurface(t *testing.T) {
+	const boardURL = "http://127.0.0.1:7000/p/asks--ab12"
+	const dashboardURL = "http://studio:41330/"
+
+	cases := []struct {
+		name         string
+		card         func() statusCard
+		withOther    bool
+		act          func(t *testing.T, l *liveDaemon, clock *testClock, c postedCard)
+		wantBoard    int
+		wantOther    int
+		wantUndo     bool
+		wantDrawn    string
+		wantNoWait   bool
+		wantPresent  string
+		wantReacted  bool
+		checkSettled bool
+	}{
+		{
+			name:      "pick on Slack",
+			card:      mergeCard,
+			withOther: true,
+			act: func(t *testing.T, l *liveDaemon, clock *testClock, c postedCard) {
+				l.tap(c.id, cardActionPush{
+					User: testUser, Channel: c.id.DMChannelID, MessageTS: c.ts, ThreadTS: c.thread,
+					ActionID: cardWaitAction + "0:step-3:merge",
+					Value:    string(mustJSON(askTap{ID: "step-3:merge", Label: "Hold", Question: "Merge #41 now?", Options: []string{"Hold", "Merge"}})),
+					ActionTS: fmt.Sprintf("%d.000100", clock.now().Unix()), Seq: "001800000100000-abde0001",
+				})
+			},
+			wantBoard:   1,
+			wantOther:   1,
+			wantDrawn:   "✓ *Hold* · answered",
+			wantNoWait:  true,
+			wantPresent: "slack-sync answered",
+			wantReacted: true,
+		},
+		{
+			name:      "undo on Slack",
+			card:      mergeCard,
+			withOther: true,
+			act: func(t *testing.T, l *liveDaemon, clock *testClock, c postedCard) {
+				l.tap(c.id, cardActionPush{
+					User: testUser, Channel: c.id.DMChannelID, MessageTS: c.ts, ThreadTS: c.thread,
+					ActionID: cardWaitAction + "0:step-3:merge",
+					Value:    string(mustJSON(askTap{ID: "step-3:merge", Label: "Hold", Question: "Merge #41 now?", Options: []string{"Hold", "Merge"}})),
+					ActionTS: fmt.Sprintf("%d.000100", clock.now().Unix()), Seq: "001800000100000-abde0002",
+				})
+				clock.advance(time.Minute)
+				l.tap(c.id, cardActionPush{
+					User: testUser, Channel: c.id.DMChannelID, MessageTS: c.ts, ThreadTS: c.thread,
+					ActionID: cardUndoAction + "step-3:merge",
+					Value:    "step-3:merge",
+					ActionTS: fmt.Sprintf("%d.000200", clock.now().Unix()), Seq: "001800000100000-abde0003",
+				})
+			},
+			wantBoard:   2,
+			wantOther:   2,
+			wantUndo:    true,
+			wantDrawn:   cardWaitAction,
+			wantPresent: "slack-sync undone",
+		},
+		{
+			name:      "pick on cc-present board with only board session watching",
+			card:      mergeCard,
+			withOther: false,
+			act: func(t *testing.T, l *liveDaemon, _ *testClock, c postedCard) {
+				var res cardAnswerResult
+				if err := json.Unmarshal(l.do(opCardAnswer, map[string]any{
+					"waits": "step-3:merge", "url": c.url(), "label": "Hold", "via": boardURL, "board_session": testSession,
+				}).Body, &res); err != nil || !res.Answered || res.Label != "Hold" {
+					t.Fatalf("board answer = %+v, %v; want answered Hold", res, err)
+				}
+			},
+			wantBoard:    0,
+			wantDrawn:    "✓ *Hold* · answered on <" + boardURL + "|the board>",
+			wantNoWait:   true,
+			wantReacted:  true,
+			checkSettled: true,
+		},
+		{
+			name:      "pick on cc-present board with another watcher",
+			card:      mergeCard,
+			withOther: true,
+			act: func(t *testing.T, l *liveDaemon, _ *testClock, c postedCard) {
+				var res cardAnswerResult
+				if err := json.Unmarshal(l.do(opCardAnswer, map[string]any{
+					"waits": "step-3:merge", "url": c.url(), "label": "Hold", "via": boardURL, "board_session": testSession,
+				}).Body, &res); err != nil || !res.Answered || res.Label != "Hold" {
+					t.Fatalf("board answer = %+v, %v; want answered Hold", res, err)
+				}
+			},
+			wantBoard:   0,
+			wantOther:   1,
+			wantDrawn:   "✓ *Hold* · answered on <" + boardURL + "|the board>",
+			wantNoWait:  true,
+			wantReacted: true,
+		},
+		{
+			name:      "answer from drive dashboard",
+			card:      mergeCard,
+			withOther: true,
+			act: func(t *testing.T, l *liveDaemon, _ *testClock, c postedCard) {
+				var res cardAnswerResult
+				if err := json.Unmarshal(l.do(opCardAnswer, map[string]any{
+					"waits": "step-3:merge", "url": c.url(), "label": "Hold", "via": dashboardURL, "surface": surfaceDashboard,
+				}).Body, &res); err != nil || !res.Answered || res.Label != "Hold" {
+					t.Fatalf("dashboard answer = %+v, %v; want answered Hold", res, err)
+				}
+			},
+			wantBoard:   1,
+			wantOther:   1,
+			wantDrawn:   "✓ *Hold* · answered on <" + dashboardURL + "|the dashboard>",
+			wantNoWait:  true,
+			wantReacted: true,
+		},
+		{
+			name:      "answer relayed from Slack message",
+			card:      mergeCard,
+			withOther: true,
+			act: func(t *testing.T, l *liveDaemon, _ *testClock, c postedCard) {
+				reply := c.id.permalink(c.id.DMChannelID, "1800000009.000100", c.thread)
+				var res cardAnswerResult
+				if err := json.Unmarshal(l.do(opCardAnswer, map[string]any{
+					"waits": "step-3:merge", "url": c.url(), "label": "Hold", "via": reply,
+				}).Body, &res); err != nil || !res.Answered || res.Label != "Hold" {
+					t.Fatalf("relayed answer = %+v, %v; want answered Hold", res, err)
+				}
+			},
+			wantBoard:   1,
+			wantOther:   1,
+			wantDrawn:   "|Slack>",
+			wantNoWait:  true,
+			wantReacted: true,
+		},
+		{
+			name:      "row tap on Slack",
+			card:      func() statusCard { return groupCard(prRow(41), prRow(42)) },
+			withOther: true,
+			act: func(t *testing.T, l *liveDaemon, _ *testClock, c postedCard) {
+				l.tap(c.id, rowTap(c, prRow(41), 0, 500))
+			},
+			wantBoard:   0,
+			wantOther:   0,
+			wantDrawn:   "✓ *Approve* · answered",
+			wantPresent: "slack-sync decided",
+		},
+		{
+			name:      "withdrawn from board",
+			card:      mergeCard,
+			withOther: true,
+			act: func(t *testing.T, l *liveDaemon, _ *testClock, c postedCard) {
+				var res cardAnswerResult
+				if err := json.Unmarshal(l.do(opCardAnswer, map[string]any{
+					"waits": "step-3:merge", "url": c.url(), "label": "PR closed", "withdrawn": true, "via": boardURL,
+				}).Body, &res); err != nil || !res.Answered {
+					t.Fatalf("withdraw = %+v, %v; want withdrawn", res, err)
+				}
+			},
+			wantBoard:  0,
+			wantOther:  0,
+			wantDrawn:  "*Withdrawn:*",
+			wantNoWait: true,
+		},
+		{
+			name:      "settled from Slack",
+			card:      mergeCard,
+			withOther: true,
+			act: func(t *testing.T, l *liveDaemon, _ *testClock, c postedCard) {
+				reply := c.id.permalink(c.id.DMChannelID, "1800000009.000200", c.thread)
+				var res cardAnswerResult
+				if err := json.Unmarshal(l.do(opCardAnswer, map[string]any{
+					"waits": "step-3:merge", "url": c.url(), "label": "Merged already", "other": true, "settled": true, "via": reply,
+				}).Body, &res); err != nil || !res.Answered {
+					t.Fatalf("settle = %+v, %v; want settled", res, err)
+				}
+			},
+			wantBoard:   0,
+			wantOther:   0,
+			wantDrawn:   "|Merged already>",
+			wantNoWait:  true,
+			wantReacted: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := fakePresent(t)
+			clock := &testClock{}
+			clock.at.Store(time.Unix(1_800_000_100, 0).UnixNano())
+			l := startDaemon(t, func(a *app) { a.now, a.poller.now, a.cards.now = clock.now, clock.now, clock.now })
+			loggedIn(t, l)
+
+			var supersededTS string
+			card := tc.card()
+			if tc.checkSettled {
+				var prior map[string]string
+				if err := json.Unmarshal(l.do(opDMStatus, map[string]any{"text": "Merge #41 now? Reply A or B."}).Body, &prior); err != nil {
+					t.Fatal(err)
+				}
+				id, err := loadIdentity(l.ctx, l.srv.DB())
+				if err != nil {
+					t.Fatal(err)
+				}
+				supersededTS = prior["ts"]
+				card.Supersedes = []string{id.permalink(id.DMChannelID, supersededTS, "")}
+			}
+
+			c := postWaiting(t, l, card)
+			var otherSub string
+			if tc.withOther {
+				otherSub = attachOtherWatcher(t, l, c.thread)
+			}
+
+			tc.act(t, l, clock, c)
+
+			boardActions := l.subjectActionPayloads(l.subID)
+			if len(boardActions) != tc.wantBoard {
+				t.Fatalf("board session got %d slack.action events (%+v), want %d", len(boardActions), boardActions, tc.wantBoard)
+			}
+			if tc.wantBoard == 0 {
+				if got := l.inject(agent.TopLevel); got != "" {
+					t.Fatalf("board session directive = %q, want empty", got)
+				}
+			}
+			if tc.wantUndo && (len(boardActions) == 0 || !boardActions[len(boardActions)-1].Undo) {
+				t.Fatalf("board actions = %+v, want final undo=true", boardActions)
+			}
+			if tc.withOther {
+				otherActions := l.subjectActionPayloads(otherSub)
+				if len(otherActions) != tc.wantOther {
+					t.Fatalf("other watcher got %d slack.action events (%+v), want %d", len(otherActions), otherActions, tc.wantOther)
+				}
+				if tc.wantUndo && (len(otherActions) == 0 || !otherActions[len(otherActions)-1].Undo) {
+					t.Fatalf("other watcher actions = %+v, want final undo=true", otherActions)
+				}
+			}
+
+			edits := editsOf(l.slack.edited(), c.ts)
+			if len(edits) == 0 {
+				t.Fatal("card was never redrawn")
+			}
+			last := edits[len(edits)-1]
+			if !strings.Contains(last, tc.wantDrawn) {
+				t.Fatalf("last card edit = %s, want %q", last, tc.wantDrawn)
+			}
+			if tc.wantNoWait && strings.Contains(last, cardWaitAction) {
+				t.Fatalf("last card edit = %s, want buttons removed", last)
+			}
+			if tc.wantReacted {
+				if got := l.slack.reactedTo(c.ts); !slices.Equal(got, []string{cardAnsweredReaction}) {
+					t.Fatalf("reactions on card = %v, want [%s]", got, cardAnsweredReaction)
+				}
+			}
+			if tc.wantPresent != "" {
+				if got := presentCalls(t, calls); !strings.Contains(got, tc.wantPresent) {
+					t.Fatalf("cc-present calls = %q, want %q", got, tc.wantPresent)
+				}
+			}
+			if tc.checkSettled {
+				l.tap(c.id, cardActionPush{
+					User: testUser, Channel: c.id.DMChannelID, MessageTS: c.ts, ThreadTS: c.thread,
+					ActionID: cardWaitAction + "1:step-3:merge",
+					Value:    string(mustJSON(askTap{ID: "step-3:merge", Label: "Merge", Question: "Merge #41 now?"})),
+					ActionTS: fmt.Sprintf("%d.000500", clock.now().Unix()), Seq: "001800000100000-abde0009",
+				})
+				if got := l.inject(agent.TopLevel); got != "" {
+					t.Fatalf("late Slack tap after board answer steered %q", got)
+				}
+				var again cardAnswerResult
+				if err := json.Unmarshal(l.do(opCardAnswer, map[string]any{
+					"waits": "step-3:merge", "url": c.url(), "label": "Merge", "via": boardURL, "board_session": testSession,
+				}).Body, &again); err != nil || again.Answered || !again.Already || again.Label != "Hold" {
+					t.Fatalf("second board answer = %+v, %v; want already Hold", again, err)
+				}
+				var supersededEdits []string
+				for _, e := range l.slack.edited() {
+					if e.ts == supersededTS {
+						supersededEdits = append(supersededEdits, e.text)
+					}
+				}
+				if len(supersededEdits) == 0 || !strings.Contains(supersededEdits[len(supersededEdits)-1], "answered *Hold*") {
+					t.Fatalf("superseded edits = %q, want answered Hold", supersededEdits)
+				}
+			}
+		})
+	}
+}
+
+func TestCardAnswerBoardSessionValidation(t *testing.T) {
+	l := startDaemon(t)
+	loggedIn(t, l)
+	c := postWaiting(t, l, mergeCard())
+	reply := c.id.permalink(c.id.DMChannelID, "1800000009.000300", c.thread)
+
+	cases := []struct {
+		name string
+		body map[string]any
+	}{
+		{
+			name: "dashboard surface",
+			body: map[string]any{"waits": "step-3:merge", "url": c.url(), "label": "Hold", "via": "http://studio:41330/", "surface": surfaceDashboard, "board_session": testSession},
+		},
+		{
+			name: "Slack permalink relay",
+			body: map[string]any{"waits": "step-3:merge", "url": c.url(), "label": "Hold", "via": reply, "board_session": testSession},
+		},
+		{
+			name: "settled",
+			body: map[string]any{"waits": "step-3:merge", "url": c.url(), "label": "Done", "other": true, "settled": true, "via": "http://127.0.0.1:7000/p/asks--ab12", "board_session": testSession},
+		},
+		{
+			name: "withdrawn",
+			body: map[string]any{"waits": "step-3:merge", "url": c.url(), "label": "Gone", "withdrawn": true, "via": "http://127.0.0.1:7000/p/asks--ab12", "board_session": testSession},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			l.refused(opCardAnswer, tc.body, "board_session applies only to a cc-present board answer")
+		})
+	}
+}
+
+func TestBoardAnswerWithCardCommandSkipsBoardSession(t *testing.T) {
+	const boardURL = "http://127.0.0.1:7000/p/asks--ab12"
+
+	t.Run("immediate record", func(t *testing.T) {
+		cmd := fakeCardCommand(t, nil)
+		l, _ := prLinksDaemon(t, map[string]any{"card_command": cmd.argv})
+		t.Cleanup(l.settleTaps)
+
+		card := statusCard{Status: "needs_you", Title: "Which store keeps the tally?", Waits: "demo:j3-661441", Options: []string{"Ring", "Table"}, Recommended: "Ring"}
+		c := postWaiting(t, l, card)
+		otherSub := attachOtherWatcher(t, l, c.thread)
+
+		l.do(opCardAnswer, map[string]any{
+			"waits": card.Waits, "url": c.url(), "label": "Ring", "via": boardURL, "board_session": testSession,
+		})
+		l.settleTaps()
+
+		if got := answersOf(cmd.requests(t)); len(got) != 1 || !strings.Contains(got[0], `"label":"Ring"`) {
+			t.Fatalf("card command requests = %v, want one Ring answer", got)
+		}
+		if got := l.subjectActionPayloads(l.subID); len(got) != 0 {
+			t.Fatalf("board session got %+v, want 0 slack.action events", got)
+		}
+		otherActions := l.subjectActionPayloads(otherSub)
+		if len(otherActions) != 1 || otherActions[0].Label != "Ring" || !otherActions[0].Recorded {
+			t.Fatalf("other watcher actions = %+v, want one recorded Ring action", otherActions)
+		}
+		if edits := editsOf(l.slack.edited(), c.ts); len(edits) == 0 || !strings.Contains(edits[len(edits)-1], "✓ *Ring* · answered on <"+boardURL+"|the board>") {
+			t.Fatalf("card edits = %v, want answered on the board", edits)
+		}
+	})
+
+	t.Run("retried record", func(t *testing.T) {
+		dir := t.TempDir()
+		failed, asked := filepath.Join(dir, "failed"), filepath.Join(dir, "asked")
+		script := filepath.Join(dir, "card")
+		body := fmt.Sprintf("#!/bin/sh\nin=$(cat)\necho \"$in\" >> '%s'\nif [ ! -e '%s' ]; then touch '%s'; echo busy >&2; exit 1; fi\necho '{\"ok\":true}'\n", asked, failed, failed)
+		if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		clock := &testClock{}
+		clock.at.Store(time.Unix(1_800_000_100, 0).UnixNano())
+		l := startDaemon(t, func(a *app) { a.now, a.poller.now, a.cards.now = clock.now, clock.now, clock.now })
+		t.Cleanup(l.settleTaps)
+		l.slack.setUser(&slack.User{ID: testUser, Name: "ym", RealName: "Yasyf Mohamedali", Profile: slack.UserProfile{
+			Email: "ym@example.com", Image512: "https://avatars/ym.png", DisplayName: "yasyf",
+		}})
+		l.do(opLogin, map[string]any{
+			"token": "xoxb-test", "email": "ym@example.com", "socket_url": "ws://127.0.0.1:1/live", "repo_root": "/repo", "capt_hook_path": testCaptHook,
+			"avatar_key_id": "r2-key", "avatar_secret": "r2-secret",
+			"config": map[string]any{"pr_links": map[string]any{"card_command": []string{script}}},
+		})
+
+		card := statusCard{Status: "needs_you", Title: "Which store keeps the tally?", Waits: "demo:j3-661442", Options: []string{"Ring", "Table"}, Recommended: "Ring"}
+		c := postWaiting(t, l, card)
+		otherSub := attachOtherWatcher(t, l, c.thread)
+
+		l.do(opCardAnswer, map[string]any{
+			"waits": card.Waits, "url": c.url(), "label": "Ring", "via": boardURL, "board_session": testSession,
+		})
+		l.settleTaps()
+		clock.advance(prCardPatience + time.Second)
+		l.app.poller.retryTaps(l.ctx, c.id)
+		l.settleTaps()
+
+		if got := l.subjectActionPayloads(l.subID); len(got) != 0 {
+			t.Fatalf("board session got %+v after retry, want 0 slack.action events", got)
+		}
+		otherActions := l.subjectActionPayloads(otherSub)
+		if len(otherActions) != 1 || otherActions[0].Label != "Ring" || !otherActions[0].Recorded || otherActions[0].Via != boardURL {
+			t.Fatalf("other watcher actions after retry = %+v, want one recorded Ring action with board via", otherActions)
 		}
 	})
 }
