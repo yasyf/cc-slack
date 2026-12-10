@@ -82,6 +82,9 @@ func copyLead(blocks []slack.Block, answers int) string {
 		if title, isTitle := cardTitle(block); isTitle {
 			return title
 		}
+		if b, ok := block.(*slack.SectionBlock); ok && b.BlockID == cardFoldedBlock && b.Text != nil {
+			return cmp.Or(foldedTitle(b.Text.Text), b.Text.Text)
+		}
 	}
 	panic("a copied card always carries its header")
 }
@@ -99,6 +102,11 @@ func copiedCard(card []slack.Block, ref permalinkRef) ([]slack.Block, int) {
 		}
 		switch b := block.(type) {
 		case *slack.SectionBlock:
+			if b.BlockID == cardFoldedBlock && b.Text != nil {
+				title = cmp.Or(title, foldedTitle(b.Text.Text), b.Text.Text)
+				blocks = append(blocks, b)
+				continue
+			}
 			row, isPick := copiedPick(b, ref)
 			if isPick {
 				picks++

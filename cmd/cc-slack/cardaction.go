@@ -1541,7 +1541,11 @@ func (p *poller) reopen(ctx context.Context, id identity, db *sql.DB, press card
 	recorded := rec == tapRecorded
 	if len(watches) == 0 && !recorded {
 		undid := cardActionPush{Channel: u.card.channel, ThreadTS: u.card.thread, MessageTS: u.card.ts, ActionTS: press.ActionTS}
-		return p.keepTap(ctx, id, undid, askTap{Label: "Undo of " + u.answer.Label, Question: u.question})
+		if err := p.keepTap(ctx, id, undid, askTap{Label: "Undo of " + u.answer.Label, Question: u.question}); err != nil {
+			return err
+		}
+		p.tellBoardUndone(ctx, db, u, slackTime(press.ActionTS), permalink)
+		return nil
 	}
 	line := fmt.Sprintf("%s: %s to the waiting ask %q, so treat it as never given. Tell the lane that asked to stop or redirect "+
 		"whatever it started on that answer and to supersede anything recorded from it; the card waits for their answer again.", who, why, u.waits)
@@ -1567,7 +1571,25 @@ func (p *poller) reopen(ctx context.Context, id identity, db *sql.DB, press card
 			return fmt.Errorf("waiting ask %s is open again, but telling watch %d its answer %q was undone failed: %w", u.waits, w.ID, u.answer.Label, err)
 		}
 	}
+	p.tellBoardUndone(ctx, db, u, slackTime(press.ActionTS), permalink)
 	return nil
+}
+
+func (p *poller) tellBoardUndone(ctx context.Context, db *sql.DB, u undoneAnswer, at time.Time, permalink string) {
+	if u.waits == "" || u.answer.Via != "" {
+		return
+	}
+	bw, err := p.dmWatches(ctx, db, u.card.channel, u.card.thread)
+	if err != nil {
+		p.log.Printf("waiting ask %s: the board was not told: %v", u.waits, err)
+	}
+	if len(bw) == 0 {
+		bw, err = p.threadPosters(ctx, u.card.channel, u.card.thread)
+		if err != nil {
+			p.log.Printf("waiting ask %s: the board was not told: %v", u.waits, err)
+		}
+	}
+	p.forwardUndo(ctx, db, bw, boardAnswer{Waits: u.waits, Label: u.answer.Label, Other: u.answer.Other, At: at, Permalink: permalink})
 }
 
 func (p *poller) answerElsewhere(ctx context.Context, id identity, named, card, label string, other, settled, withdrawn bool, via, from, replaces string) (cardAnswerResult, error) {
@@ -1919,6 +1941,10 @@ func (p *poller) confirmTap(ctx context.Context, id identity, r cardRef, blockID
 			if title, settled := settledMessage(blocks, line); settled != nil {
 				return title, settled
 			}
+			if slices.ContainsFunc(blocks, func(b slack.Block) bool { return b.ID() == cardFoldedBlock }) {
+				title := messageTitle(slack.Message{Msg: slack.Msg{Text: text, Blocks: slack.Blocks{BlockSet: blocks}}})
+				return foldedCard(title, line)
+			}
 		}
 		return text, tappedBlocks(blocks, blockID, line)
 	})
@@ -1965,11 +1991,15 @@ func settledMessage(blocks []slack.Block, line string) (string, []slack.Block) {
 }
 
 func outcomeLine(blocks []slack.Block) string {
-	at := slices.IndexFunc(blocks, func(b slack.Block) bool { return b.ID() == cardTappedBlock+cardActionsBlock })
-	if at < 0 {
-		return ""
+	if at := slices.IndexFunc(blocks, func(b slack.Block) bool { return b.ID() == cardTappedBlock+cardActionsBlock }); at >= 0 {
+		return strings.Join(blockTexts(slack.Blocks{BlockSet: blocks[at : at+1]}), "")
 	}
-	return strings.Join(blockTexts(slack.Blocks{BlockSet: blocks[at : at+1]}), "")
+	for _, block := range blocks {
+		if b, ok := block.(*slack.SectionBlock); ok && b.BlockID == cardFoldedBlock && b.Text != nil {
+			return foldedOutcome(b.Text.Text)
+		}
+	}
+	return ""
 }
 
 func warnedBlocks(blocks []slack.Block, blockID, line string) []slack.Block {

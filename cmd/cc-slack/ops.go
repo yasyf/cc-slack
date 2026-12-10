@@ -61,7 +61,7 @@ const (
 	opDMStatus      daemon.Op = "dm-status"
 	opOperatorChan  daemon.Op = "operator-channel"
 	opCardAnswer    daemon.Op = "card-answer"
-	opCardDelete    daemon.Op = "card-delete"
+	opCardFold      daemon.Op = "card-fold"
 	opCardReopen    daemon.Op = "card-reopen"
 	opDMRelay       daemon.Op = "dm-relay"
 	opRevoke        daemon.Op = "revoke"
@@ -370,7 +370,7 @@ func (a *app) register(s *daemon.Server) {
 	register(opDMStatus, a.handleDMStatus)
 	register(opOperatorChan, a.handleOperatorChannel)
 	register(opCardAnswer, a.handleCardAnswer)
-	register(opCardDelete, a.handleCardDelete)
+	register(opCardFold, a.handleCardFold)
 	register(opCardReopen, a.handleCardReopen)
 	register(opDMRelay, a.handleDMRelay)
 	register(opWithdrawPRCard, a.handleWithdrawPRCard)
@@ -3374,26 +3374,26 @@ func (a *app) dmStatusReply(hc daemon.HandlerCtx, subjectID string, id identity,
 	return res
 }
 
-func (a *app) handleCardDelete(hc daemon.HandlerCtx) daemon.Reply {
+func (a *app) handleCardFold(hc daemon.HandlerCtx) daemon.Reply {
 	b, err := decodeBody(hc)
 	if err != nil {
 		return fail(err.Error())
 	}
-	if b.URL == "" || b.Waits == "" {
-		return fail("card-delete needs url, the card's Slack permalink, and waits, the id it was posted under")
+	if b.URL == "" {
+		return fail("card-fold needs url, the card's Slack permalink")
 	}
 	if b.ChannelID == "" || b.TS == "" {
-		return fail(fmt.Sprintf("card-delete url %q names no Slack message", b.URL))
+		return fail(fmt.Sprintf("card-fold url %q names no Slack message", b.URL))
 	}
 	id, err := loadIdentity(hc.Ctx, hc.DB)
 	if err != nil {
 		return fail(err.Error())
 	}
-	deleted, folded, err := a.cards.deleteCard(hc.Ctx, a.newAPI(id.Token), id, b.ChannelID, b.messageThread(), b.TS, b.Waits)
+	folded, err := a.cards.foldCard(hc.Ctx, a.newAPI(id.Token), id, b.ChannelID, b.messageThread(), b.TS, b.Waits)
 	if err != nil {
 		return fail(err.Error())
 	}
-	return ok(map[string]int{"deleted": deleted, "folded": folded})
+	return ok(map[string]int{"folded": folded})
 }
 
 func (a *app) handleCardAnswer(hc daemon.HandlerCtx) daemon.Reply {
@@ -3593,9 +3593,7 @@ func (a *app) placeStatusCard(ctx context.Context, db *sql.DB, sub subject.Subje
 	changed = append(changed, cards.dropReplaced(t, replaces, placed)...)
 	cards.commit(t, changed...)
 	if superseded != nil {
-		if _, _, err := a.newAPI(id.Token).DeleteMessageContext(ctx, id.DMChannelID, superseded.TS); err != nil {
-			a.poller.log.Printf("card %s/%s superseded by %s not deleted: %v", id.DMChannelID, superseded.TS, placed.TS, err)
-		}
+		a.foldSuperseded(ctx, id, superseded, t, placed)
 	}
 	if asked == nil {
 		a.poller.noteSuperseded(ctx, id, card.Supersedes, askedAgainLine)
@@ -3607,6 +3605,15 @@ func (a *app) placeStatusCard(ctx context.Context, db *sql.DB, sub subject.Subje
 		return "", placed.TS, true, nil, err
 	}
 	return t.Thread, placed.TS, true, was, nil
+}
+
+func (a *app) foldSuperseded(ctx context.Context, id identity, superseded *liveMessage, t *liveThread, placed *liveMessage) {
+	now := a.now()
+	line := withdrawnLine("updated with new rows", id.permalink(id.DMChannelID, placed.TS, t.Thread), superseded.TS, clock(now, now), false)
+	text, blocks := foldedCard(cmp.Or(withoutHidden(superseded.Card.Title), superseded.Card.emoji()), line)
+	if err := updateMessage(ctx, a.newAPI(id.Token), id.DMChannelID, superseded.TS, text, blocks); err != nil && !goneCardCodes[errorCode(err)] {
+		a.poller.log.Printf("card %s/%s superseded by %s not folded: %v", id.DMChannelID, superseded.TS, placed.TS, err)
+	}
 }
 
 func (a *app) markReworded(ctx context.Context, id identity, old *liveMessage, t *liveThread, placed *liveMessage) {

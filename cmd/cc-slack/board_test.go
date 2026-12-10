@@ -1,15 +1,19 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/slack-go/slack"
 	"github.com/yasyf/cc-interact/agent"
 )
 
@@ -1335,4 +1339,183 @@ func TestPermissionCardTapNamesItsGrantOrRevokeLabel(t *testing.T) {
 			t.Errorf("slackLabel(%+v) = %q, want %q", c.tap, got, c.want)
 		}
 	}
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func (b *syncBuffer) Reset() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf.Reset()
+}
+
+func TestUndoInsideWindowRedrawsCardOpenAndTellsTheBoard(t *testing.T) {
+	newClock := func() *testClock {
+		c := &testClock{}
+		c.at.Store(time.Unix(1_800_000_100, 0).UnixNano())
+		return c
+	}
+
+	t.Run("live session", func(t *testing.T) {
+		calls := fakePresent(t)
+		clock := newClock()
+		l := startDaemon(t, func(a *app) { a.now, a.poller.now, a.cards.now = clock.now, clock.now, clock.now })
+		loggedIn(t, l)
+
+		card := mergeCard()
+		card.Waits = "step-undo:merge"
+		c := mirroredCard(t, l, map[string]any{"card": card})
+
+		l.tap(c.id, cardActionPush{
+			User: testUser, Channel: c.id.DMChannelID, MessageTS: c.ts, ThreadTS: c.thread,
+			ActionID: cardWaitAction + "0:" + card.Waits,
+			Value:    string(mustJSON(askTap{ID: card.Waits, Label: "Hold", Question: card.Title})),
+			ActionTS: fmt.Sprintf("%d.000100", clock.now().Unix()), Seq: "001800000100000-abcf1001",
+		})
+		editsAfterTap := editsOf(l.slack.edited(), c.ts)
+		if len(editsAfterTap) == 0 || !strings.Contains(editsAfterTap[len(editsAfterTap)-1], cardUndoAction+card.Waits) {
+			t.Fatalf("card edits after tap = %v, want collapsed card with Undo", editsAfterTap)
+		}
+		beforeUndo := presentCalls(t, calls)
+		if !strings.Contains(beforeUndo, testSession+" slack-sync answered --session "+testSession) {
+			t.Fatalf("cc-present calls after tap = %q, want answered", beforeUndo)
+		}
+
+		clock.advance(time.Minute)
+		l.tap(c.id, cardActionPush{
+			User: testUser, Channel: c.id.DMChannelID, MessageTS: c.ts, ThreadTS: c.thread,
+			ActionID: cardUndoAction + card.Waits,
+			Value:    card.Waits,
+			ActionTS: fmt.Sprintf("%d.000200", clock.now().Unix()), Seq: "001800000100000-abcf1002",
+		})
+		editsAfterUndo := editsOf(l.slack.edited(), c.ts)
+		if len(editsAfterUndo) <= len(editsAfterTap) {
+			t.Fatalf("Undo did not redraw the card: %d edits", len(editsAfterUndo))
+		}
+		reopened := editsAfterUndo[len(editsAfterUndo)-1]
+		for _, want := range []string{"CI is green.", cardWaitAction + "0:" + card.Waits, cardWaitAction + "1:" + card.Waits} {
+			if !strings.Contains(reopened, want) {
+				t.Fatalf("reopened card = %s, want %q", reopened, want)
+			}
+		}
+		if strings.Contains(reopened, cardUndoAction) || strings.Contains(reopened, cardFoldedBlock) {
+			t.Fatalf("reopened card = %s, still shows Undo or folded block", reopened)
+		}
+		got := strings.TrimPrefix(presentCalls(t, calls), beforeUndo)
+		for _, part := range []string{
+			testSession + " slack-sync undone --session " + testSession,
+			`"waits":"` + card.Waits + `"`,
+			`"label":"Hold"`,
+			`"permalink":` + string(mustJSON(c.url())),
+		} {
+			if !strings.Contains(got, part) {
+				t.Fatalf("cc-present calls after Undo = %q, want %s", got, part)
+			}
+		}
+	})
+
+	t.Run("ended session", func(t *testing.T) {
+		calls := fakePresent(t)
+		clock := newClock()
+		l := startDaemon(t, func(a *app) { a.now, a.poller.now, a.cards.now = clock.now, clock.now, clock.now })
+		loggedIn(t, l)
+
+		card := mergeCard()
+		card.Waits = "step-undo:ended"
+		c := mirroredCard(t, l, map[string]any{"card": card})
+		l.tap(c.id, cardActionPush{
+			User: testUser, Channel: c.id.DMChannelID, MessageTS: c.ts, ThreadTS: c.thread,
+			ActionID: cardWaitAction + "0:" + card.Waits,
+			Value:    string(mustJSON(askTap{ID: card.Waits, Label: "Hold", Question: card.Title})),
+			ActionTS: fmt.Sprintf("%d.000300", clock.now().Unix()), Seq: "001800000100000-abcf1003",
+		})
+		if _, err := l.srv.DB().ExecContext(l.ctx, `UPDATE watches SET status = 'stopped' WHERE kind = 'dm'`); err != nil {
+			t.Fatal(err)
+		}
+		beforeUndo := presentCalls(t, calls)
+		clock.advance(time.Minute)
+		l.tap(c.id, cardActionPush{
+			User: testUser, Channel: c.id.DMChannelID, MessageTS: c.ts, ThreadTS: c.thread,
+			ActionID: cardUndoAction + card.Waits,
+			Value:    card.Waits,
+			ActionTS: fmt.Sprintf("%d.000400", clock.now().Unix()), Seq: "001800000100000-abcf1004",
+		})
+		if after := strings.TrimPrefix(presentCalls(t, calls), beforeUndo); !strings.Contains(after, testSession+" slack-sync undone --session "+testSession) || !strings.Contains(after, `"waits":"`+card.Waits+`"`) {
+			t.Fatalf("ended-session Undo calls = %q, want undone sent to posting session", after)
+		}
+	})
+
+	t.Run("thread reply answer does not echo to board", func(t *testing.T) {
+		calls := fakePresent(t)
+		clock := newClock()
+		l := startDaemon(t, func(a *app) { a.now, a.poller.now, a.cards.now = clock.now, clock.now, clock.now })
+		loggedIn(t, l)
+
+		card := mergeCard()
+		card.Waits = "step-undo:reply"
+		c := mirroredCard(t, l, map[string]any{"card": card})
+		replyTS := fmt.Sprintf("%d.000100", slackTime(c.ts).Unix()+1)
+		l.slack.add(c.id.DMChannelID, slack.Message{Msg: slack.Msg{Timestamp: replyTS, ThreadTimestamp: c.thread, User: testUser, Text: "hold it for now"}})
+		replyURL := c.id.permalink(c.id.DMChannelID, replyTS, c.thread)
+		l.do(opCardAnswer, map[string]any{"url": c.url(), "label": "hold it for now", "other": true, "via": replyURL})
+		before := presentCalls(t, calls)
+		l.do(opCardReopen, map[string]any{"url": c.url(), "via": replyURL})
+		if edits := editsOf(l.slack.edited(), c.ts); len(edits) == 0 || !strings.Contains(edits[len(edits)-1], cardWaitAction) {
+			t.Fatalf("card edits = %v, want reopened open card", edits)
+		}
+		if after := presentCalls(t, calls); after != before {
+			t.Fatalf("non-Slack-tap reopen echoed to board: %q", strings.TrimPrefix(after, before))
+		}
+	})
+
+	t.Run("failure logged", func(t *testing.T) {
+		bin := t.TempDir()
+		if err := os.WriteFile(filepath.Join(bin, presentBinary), []byte("#!/bin/sh\necho board-down >&2\nexit 1\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		clock := newClock()
+		var logs syncBuffer
+		l := startDaemon(t, func(a *app) {
+			a.now, a.poller.now, a.cards.now = clock.now, clock.now, clock.now
+			a.poller.log = log.New(&logs, "", 0)
+		})
+		loggedIn(t, l)
+
+		card := mergeCard()
+		card.Waits = "step-undo:fail"
+		c := mirroredCard(t, l, map[string]any{"card": card})
+		l.tap(c.id, cardActionPush{
+			User: testUser, Channel: c.id.DMChannelID, MessageTS: c.ts, ThreadTS: c.thread,
+			ActionID: cardWaitAction + "0:" + card.Waits,
+			Value:    string(mustJSON(askTap{ID: card.Waits, Label: "Hold", Question: card.Title})),
+			ActionTS: fmt.Sprintf("%d.000500", clock.now().Unix()), Seq: "001800000100000-abcf1005",
+		})
+		logs.Reset()
+		clock.advance(time.Minute)
+		l.tap(c.id, cardActionPush{
+			User: testUser, Channel: c.id.DMChannelID, MessageTS: c.ts, ThreadTS: c.thread,
+			ActionID: cardUndoAction + card.Waits,
+			Value:    card.Waits,
+			ActionTS: fmt.Sprintf("%d.000600", clock.now().Unix()), Seq: "001800000100000-abcf1006",
+		})
+		if got := logs.String(); !strings.Contains(got, "waiting ask "+card.Waits+": the board was not told") || !strings.Contains(got, "board-down") {
+			t.Fatalf("logs = %q, want failed undone sync logged like answered", got)
+		}
+	})
 }
