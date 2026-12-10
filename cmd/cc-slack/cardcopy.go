@@ -103,7 +103,7 @@ func copiedCard(card []slack.Block, ref permalinkRef) ([]slack.Block, int) {
 		switch b := block.(type) {
 		case *slack.SectionBlock:
 			if b.BlockID == cardFoldedBlock && b.Text != nil {
-				title = cmp.Or(title, cmp.Or(foldedTitle(b.Text.Text), b.Text.Text))
+				title = cmp.Or(title, foldedTitle(b.Text.Text), b.Text.Text)
 				blocks = append(blocks, b)
 				continue
 			}

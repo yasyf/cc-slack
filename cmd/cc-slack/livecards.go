@@ -1017,11 +1017,10 @@ func (l *liveCards) foldCard(ctx context.Context, api slackAPI, id identity, cha
 	l.mu.Unlock()
 	folded := 0
 	if first == nil {
-		f, err := foldForgottenCard(ctx, api, id, channel, thread, ts, waits)
-		folded += f
-		if err != nil {
-			return folded, err
+		if err := foldForgottenCard(ctx, api, id, channel, thread, ts, waits); err != nil {
+			return 0, err
 		}
+		folded++
 	}
 	for _, key := range slices.Sorted(maps.Keys(pages)) {
 		f, err := l.foldPosts(ctx, api, channel, key, pages[key])
@@ -1066,16 +1065,16 @@ func (l *liveCards) cardPages(channel string, t *liveThread, first *liveMessage,
 	return pages
 }
 
-func foldForgottenCard(ctx context.Context, api slackAPI, id identity, channel, thread, ts, waits string) (int, error) {
+func foldForgottenCard(ctx context.Context, api slackAPI, id identity, channel, thread, ts, waits string) error {
 	m, found, err := fetchCardMessage(ctx, api, channel, thread, ts)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	if !found {
-		return 1, nil
+		return nil
 	}
 	if err := checkCardMessage(id, m, ts, waits); err != nil {
-		return 0, err
+		return err
 	}
 	return foldCardMessage(ctx, api, channel, ts, m)
 }
@@ -1230,18 +1229,15 @@ func (l *liveCards) foldPosts(ctx context.Context, api slackAPI, channel, key st
 	return folded, failed
 }
 
-func foldCardMessage(ctx context.Context, api slackAPI, channel, ts string, m slack.Message) (int, error) {
+func foldCardMessage(ctx context.Context, api slackAPI, channel, ts string, m slack.Message) error {
 	if alreadyFolded(m.Blocks.BlockSet) {
-		return 1, nil
+		return nil
 	}
 	text, blocks := foldedCard(messageTitle(m), settledLineFromBlocks(m.Blocks.BlockSet))
-	if err := updateMessage(ctx, api, channel, ts, text, blocks); err != nil {
-		if goneCardCodes[errorCode(err)] {
-			return 1, nil
-		}
-		return 0, fmt.Errorf("fold card %s: %w", ts, err)
+	if err := updateMessage(ctx, api, channel, ts, text, blocks); err != nil && !goneCardCodes[errorCode(err)] {
+		return fmt.Errorf("fold card %s: %w", ts, err)
 	}
-	return 1, nil
+	return nil
 }
 
 func (l *liveCards) dropReplaced(into *liveThread, replaces string, placed *liveMessage) []string {

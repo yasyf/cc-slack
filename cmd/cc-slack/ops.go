@@ -3593,12 +3593,7 @@ func (a *app) placeStatusCard(ctx context.Context, db *sql.DB, sub subject.Subje
 	changed = append(changed, cards.dropReplaced(t, replaces, placed)...)
 	cards.commit(t, changed...)
 	if superseded != nil {
-		now := a.now()
-		line := withdrawnLine("updated with new rows", id.permalink(id.DMChannelID, placed.TS, t.Thread), superseded.TS, clock(now, now), false)
-		text, blocks := foldedCard(cmp.Or(withoutHidden(superseded.Card.Title), superseded.Card.emoji()), line)
-		if err := updateMessage(ctx, a.newAPI(id.Token), id.DMChannelID, superseded.TS, text, blocks); err != nil && !goneCardCodes[errorCode(err)] {
-			a.poller.log.Printf("card %s/%s superseded by %s not folded: %v", id.DMChannelID, superseded.TS, placed.TS, err)
-		}
+		a.foldSuperseded(ctx, id, superseded, t, placed)
 	}
 	if asked == nil {
 		a.poller.noteSuperseded(ctx, id, card.Supersedes, askedAgainLine)
@@ -3610,6 +3605,15 @@ func (a *app) placeStatusCard(ctx context.Context, db *sql.DB, sub subject.Subje
 		return "", placed.TS, true, nil, err
 	}
 	return t.Thread, placed.TS, true, was, nil
+}
+
+func (a *app) foldSuperseded(ctx context.Context, id identity, superseded *liveMessage, t *liveThread, placed *liveMessage) {
+	now := a.now()
+	line := withdrawnLine("updated with new rows", id.permalink(id.DMChannelID, placed.TS, t.Thread), superseded.TS, clock(now, now), false)
+	text, blocks := foldedCard(cmp.Or(withoutHidden(superseded.Card.Title), superseded.Card.emoji()), line)
+	if err := updateMessage(ctx, a.newAPI(id.Token), id.DMChannelID, superseded.TS, text, blocks); err != nil && !goneCardCodes[errorCode(err)] {
+		a.poller.log.Printf("card %s/%s superseded by %s not folded: %v", id.DMChannelID, superseded.TS, placed.TS, err)
+	}
 }
 
 func (a *app) markReworded(ctx context.Context, id identity, old *liveMessage, t *liveThread, placed *liveMessage) {

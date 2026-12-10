@@ -1539,28 +1539,12 @@ func (p *poller) reopen(ctx context.Context, id identity, db *sql.DB, press card
 		p.log.Printf("waiting card %s: the undo of %q stays with the sessions alone, since the card command did not take it: %v", u.waits, u.answer.Label, err)
 	}
 	recorded := rec == tapRecorded
-	notifyBoard := func() {
-		if u.waits == "" || u.answer.Via != "" {
-			return
-		}
-		bw, berr := p.dmWatches(ctx, db, u.card.channel, u.card.thread)
-		if berr != nil {
-			p.log.Printf("waiting ask %s: the board was not told: %v", u.waits, berr)
-		}
-		if len(bw) == 0 {
-			bw, berr = p.threadPosters(ctx, u.card.channel, u.card.thread)
-			if berr != nil {
-				p.log.Printf("waiting ask %s: the board was not told: %v", u.waits, berr)
-			}
-		}
-		p.forwardUndo(ctx, db, bw, boardAnswer{Waits: u.waits, Label: u.answer.Label, Other: u.answer.Other, At: slackTime(press.ActionTS), Permalink: permalink})
-	}
 	if len(watches) == 0 && !recorded {
 		undid := cardActionPush{Channel: u.card.channel, ThreadTS: u.card.thread, MessageTS: u.card.ts, ActionTS: press.ActionTS}
 		if err := p.keepTap(ctx, id, undid, askTap{Label: "Undo of " + u.answer.Label, Question: u.question}); err != nil {
 			return err
 		}
-		notifyBoard()
+		p.tellBoardUndone(ctx, db, u, slackTime(press.ActionTS), permalink)
 		return nil
 	}
 	line := fmt.Sprintf("%s: %s to the waiting ask %q, so treat it as never given. Tell the lane that asked to stop or redirect "+
@@ -1587,8 +1571,25 @@ func (p *poller) reopen(ctx context.Context, id identity, db *sql.DB, press card
 			return fmt.Errorf("waiting ask %s is open again, but telling watch %d its answer %q was undone failed: %w", u.waits, w.ID, u.answer.Label, err)
 		}
 	}
-	notifyBoard()
+	p.tellBoardUndone(ctx, db, u, slackTime(press.ActionTS), permalink)
 	return nil
+}
+
+func (p *poller) tellBoardUndone(ctx context.Context, db *sql.DB, u undoneAnswer, at time.Time, permalink string) {
+	if u.waits == "" || u.answer.Via != "" {
+		return
+	}
+	bw, err := p.dmWatches(ctx, db, u.card.channel, u.card.thread)
+	if err != nil {
+		p.log.Printf("waiting ask %s: the board was not told: %v", u.waits, err)
+	}
+	if len(bw) == 0 {
+		bw, err = p.threadPosters(ctx, u.card.channel, u.card.thread)
+		if err != nil {
+			p.log.Printf("waiting ask %s: the board was not told: %v", u.waits, err)
+		}
+	}
+	p.forwardUndo(ctx, db, bw, boardAnswer{Waits: u.waits, Label: u.answer.Label, Other: u.answer.Other, At: at, Permalink: permalink})
 }
 
 func (p *poller) answerElsewhere(ctx context.Context, id identity, named, card, label string, other, settled, withdrawn bool, via, from, replaces string) (cardAnswerResult, error) {

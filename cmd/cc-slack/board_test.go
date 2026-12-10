@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/slack-go/slack"
 	"github.com/yasyf/cc-interact/agent"
 )
 
@@ -1459,20 +1460,26 @@ func TestUndoInsideWindowRedrawsCardOpenAndTellsTheBoard(t *testing.T) {
 		}
 	})
 
-	t.Run("dashboard answer does not echo to board", func(t *testing.T) {
+	t.Run("thread reply answer does not echo to board", func(t *testing.T) {
 		calls := fakePresent(t)
 		clock := newClock()
 		l := startDaemon(t, func(a *app) { a.now, a.poller.now, a.cards.now = clock.now, clock.now, clock.now })
 		loggedIn(t, l)
 
 		card := mergeCard()
-		card.Waits = "step-undo:dashboard"
+		card.Waits = "step-undo:reply"
 		c := mirroredCard(t, l, map[string]any{"card": card})
-		l.do(opCardAnswer, map[string]any{"url": c.url(), "label": "Hold", "via": "http://studio:41330/", "surface": surfaceDashboard})
+		replyTS := fmt.Sprintf("%d.000100", slackTime(c.ts).Unix()+1)
+		l.slack.add(c.id.DMChannelID, slack.Message{Msg: slack.Msg{Timestamp: replyTS, ThreadTimestamp: c.thread, User: testUser, Text: "hold it for now"}})
+		replyURL := c.id.permalink(c.id.DMChannelID, replyTS, c.thread)
+		l.do(opCardAnswer, map[string]any{"url": c.url(), "label": "hold it for now", "other": true, "via": replyURL})
 		before := presentCalls(t, calls)
-		l.do(opCardReopen, map[string]any{"url": c.url()})
+		l.do(opCardReopen, map[string]any{"url": c.url(), "via": replyURL})
+		if edits := editsOf(l.slack.edited(), c.ts); len(edits) == 0 || !strings.Contains(edits[len(edits)-1], cardWaitAction) {
+			t.Fatalf("card edits = %v, want reopened open card", edits)
+		}
 		if after := presentCalls(t, calls); after != before {
-			t.Fatalf("dashboard reopen echoed to board: %q", strings.TrimPrefix(after, before))
+			t.Fatalf("non-Slack-tap reopen echoed to board: %q", strings.TrimPrefix(after, before))
 		}
 	})
 
