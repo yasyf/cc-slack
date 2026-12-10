@@ -40,6 +40,7 @@ CREATE TABLE threads (
   bytes      INTEGER NOT NULL,
   gen        INTEGER NOT NULL,
   followed   INTEGER NOT NULL,
+  missing    INTEGER NOT NULL,
   PRIMARY KEY (channel_id, thread_ts)
 );
 CREATE INDEX idx_threads_used ON threads(used_at);
@@ -74,6 +75,7 @@ type threadEntry struct {
 	fullAt   time.Time
 	gen      int64
 	followed bool
+	missing  bool
 }
 
 type inflightRead struct {
@@ -132,9 +134,15 @@ func (c *readCache) readOnce(ctx context.Context, api slackAPI, channelID, threa
 	if err != nil {
 		return nil, err
 	}
-	held := found && (want == "" || slices.ContainsFunc(entry.msgs, func(m slack.Message) bool { return m.Timestamp == want }))
+	held := found && (entry.missing || want == "" || slices.ContainsFunc(entry.msgs, func(m slack.Message) bool { return m.Timestamp == want }))
 	if held && entry.fresh(now, c.live()) {
-		return entry.msgs, c.touch(ctx, channelID, threadTS, now)
+		if err := c.touch(ctx, channelID, threadTS, now); err != nil {
+			return nil, err
+		}
+		if entry.missing {
+			return nil, slack.SlackErrorResponse{Err: "thread_not_found"}
+		}
+		return entry.msgs, nil
 	}
 	if until := c.limited(); held && now.Before(until) {
 		return nil, &slack.RateLimitedError{RetryAfter: until.Sub(now)}
@@ -143,7 +151,7 @@ func (c *readCache) readOnce(ctx context.Context, api slackAPI, channelID, threa
 		return nil, err
 	}
 	since := ""
-	if found && entry.whole(now) {
+	if found && !entry.missing && entry.whole(now) {
 		since = entry.newest()
 	}
 	fetched, nudged, err := c.fetch(withoutRateWait(ctx), api, cursorKey{channelID, threadTS}, since)
@@ -151,10 +159,22 @@ func (c *readCache) readOnce(ctx context.Context, api slackAPI, channelID, threa
 	if errors.As(err, &rate) {
 		c.limit(c.now().Add(rate.RetryAfter))
 	}
+	_, asUser := api.(userReads)
 	if err != nil {
+		if errorCode(err) == "thread_not_found" {
+			next := threadEntry{syncedAt: now, fullAt: now, gen: entry.gen, followed: !asUser, missing: true}
+			if nudged {
+				next.syncedAt = time.UnixMilli(0)
+			}
+			c.mu.Lock()
+			commitErr := c.commit(ctx, channelID, threadTS, next)
+			c.mu.Unlock()
+			if commitErr != nil {
+				return nil, commitErr
+			}
+		}
 		return nil, err
 	}
-	_, asUser := api.(userReads)
 	next := threadEntry{msgs: fetched, syncedAt: now, fullAt: now, gen: entry.gen, followed: !asUser}
 	if nudged {
 		next.syncedAt = time.UnixMilli(0)
@@ -271,8 +291,8 @@ func (c *readCache) observe(ctx context.Context, channelID, threadTS, since stri
 		var entry threadEntry
 		var fullAt int64
 		var newest string
-		err := c.st.DB().QueryRowContext(ctx, `SELECT gen, full_at, newest_ts FROM threads WHERE channel_id = ? AND thread_ts = ?`,
-			channelID, threadTS).Scan(&entry.gen, &fullAt, &newest)
+		err := c.st.DB().QueryRowContext(ctx, `SELECT gen, full_at, newest_ts, missing FROM threads WHERE channel_id = ? AND thread_ts = ?`,
+			channelID, threadTS).Scan(&entry.gen, &fullAt, &newest, &entry.missing)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -280,7 +300,7 @@ func (c *readCache) observe(ctx context.Context, channelID, threadTS, since stri
 			return fmt.Errorf("load cached thread %s/%s: %w", channelID, threadTS, err)
 		}
 		entry.fullAt = time.UnixMilli(fullAt)
-		if entry.gen != gen || !entry.whole(now) || tsLess(newest, since) {
+		if entry.missing || entry.gen != gen || !entry.whole(now) || tsLess(newest, since) {
 			return nil
 		}
 		if _, err := c.st.DB().ExecContext(ctx, `UPDATE threads SET synced_at = ?, used_at = ?, gen = gen + 1 WHERE channel_id = ? AND thread_ts = ?`,
@@ -290,8 +310,14 @@ func (c *readCache) observe(ctx context.Context, channelID, threadTS, since stri
 		return nil
 	}
 	entry, found, err := c.load(ctx, channelID, threadTS)
-	if err != nil || !found || entry.gen != gen || !entry.whole(now) || tsLess(entry.newest(), since) {
+	if err != nil || !found {
 		return err
+	}
+	if entry.missing {
+		return c.invalidateLocked(ctx, channelID, threadTS)
+	}
+	if entry.gen != gen || !entry.whole(now) || tsLess(entry.newest(), since) {
+		return nil
 	}
 	entry.msgs = mergeMessages(entry.msgs, fetched)
 	entry.syncedAt = now
@@ -301,7 +327,11 @@ func (c *readCache) observe(ctx context.Context, channelID, threadTS, since stri
 func (c *readCache) invalidate(ctx context.Context, channelID, threadTS string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if _, err := c.st.DB().ExecContext(ctx, `UPDATE threads SET synced_at = 0, full_at = 0, gen = gen + 1 WHERE channel_id = ? AND thread_ts = ?`,
+	return c.invalidateLocked(ctx, channelID, threadTS)
+}
+
+func (c *readCache) invalidateLocked(ctx context.Context, channelID, threadTS string) error {
+	if _, err := c.st.DB().ExecContext(ctx, `UPDATE threads SET synced_at = 0, full_at = 0, missing = 0, gen = gen + 1 WHERE channel_id = ? AND thread_ts = ?`,
 		channelID, threadTS); err != nil {
 		return fmt.Errorf("invalidate cached thread %s/%s: %w", channelID, threadTS, err)
 	}
@@ -397,16 +427,17 @@ func (c *readCache) load(ctx context.Context, channelID, threadTS string) (threa
 		syncedAt, fullAt int64
 		gen              int64
 		followed         bool
+		missing          bool
 	)
-	err := c.st.DB().QueryRowContext(ctx, `SELECT messages, synced_at, full_at, gen, followed FROM threads WHERE channel_id = ? AND thread_ts = ?`,
-		channelID, threadTS).Scan(&body, &syncedAt, &fullAt, &gen, &followed)
+	err := c.st.DB().QueryRowContext(ctx, `SELECT messages, synced_at, full_at, gen, followed, missing FROM threads WHERE channel_id = ? AND thread_ts = ?`,
+		channelID, threadTS).Scan(&body, &syncedAt, &fullAt, &gen, &followed, &missing)
 	if errors.Is(err, sql.ErrNoRows) {
 		return threadEntry{}, false, nil
 	}
 	if err != nil {
 		return threadEntry{}, false, fmt.Errorf("load cached thread %s/%s: %w", channelID, threadTS, err)
 	}
-	e := threadEntry{syncedAt: time.UnixMilli(syncedAt), fullAt: time.UnixMilli(fullAt), gen: gen, followed: followed}
+	e := threadEntry{syncedAt: time.UnixMilli(syncedAt), fullAt: time.UnixMilli(fullAt), gen: gen, followed: followed, missing: missing}
 	if err := json.Unmarshal(body, &e.msgs); err != nil {
 		return threadEntry{}, false, fmt.Errorf("decode cached thread %s/%s: %w", channelID, threadTS, err)
 	}
@@ -430,12 +461,12 @@ func (c *readCache) save(ctx context.Context, channelID, threadTS string, e thre
 		}
 		c.totalReady = true
 	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO threads(channel_id, thread_ts, messages, newest_ts, synced_at, full_at, used_at, bytes, gen, followed)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	if _, err := db.ExecContext(ctx, `INSERT INTO threads(channel_id, thread_ts, messages, newest_ts, synced_at, full_at, used_at, bytes, gen, followed, missing)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(channel_id, thread_ts) DO UPDATE SET messages = excluded.messages, newest_ts = excluded.newest_ts,
 		synced_at = excluded.synced_at, full_at = excluded.full_at, used_at = excluded.used_at, bytes = excluded.bytes, gen = excluded.gen,
-		followed = excluded.followed`,
-		channelID, threadTS, body, e.newest(), e.syncedAt.UnixMilli(), e.fullAt.UnixMilli(), c.now().UnixMilli(), len(body), e.gen, e.followed); err != nil {
+		followed = excluded.followed, missing = excluded.missing`,
+		channelID, threadTS, body, e.newest(), e.syncedAt.UnixMilli(), e.fullAt.UnixMilli(), c.now().UnixMilli(), len(body), e.gen, e.followed, e.missing); err != nil {
 		return fmt.Errorf("save cached thread %s/%s: %w", channelID, threadTS, err)
 	}
 	c.totalBytes += int64(len(body)) - prevBytes

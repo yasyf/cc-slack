@@ -338,14 +338,14 @@ func TestEmptyPollUpdatesOnlyCacheFreshness(t *testing.T) {
 			type row struct {
 				body, newest                        string
 				syncedAt, fullAt, usedAt, size, gen int64
-				followed                            bool
+				followed, missing                   bool
 			}
 			readRow := func() row {
 				t.Helper()
 				var got row
-				err := c.st.DB().QueryRowContext(ctx, `SELECT messages, newest_ts, synced_at, full_at, used_at, bytes, gen, followed
+				err := c.st.DB().QueryRowContext(ctx, `SELECT messages, newest_ts, synced_at, full_at, used_at, bytes, gen, followed, missing
 					FROM threads WHERE channel_id = ? AND thread_ts = ?`, testChannel, testThread).
-					Scan(&got.body, &got.newest, &got.syncedAt, &got.fullAt, &got.usedAt, &got.size, &got.gen, &got.followed)
+					Scan(&got.body, &got.newest, &got.syncedAt, &got.fullAt, &got.usedAt, &got.size, &got.gen, &got.followed, &got.missing)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -353,7 +353,7 @@ func TestEmptyPollUpdatesOnlyCacheFreshness(t *testing.T) {
 			}
 			want := readRow()
 			for _, stmt := range []string{
-				`CREATE TRIGGER no_body_rewrite BEFORE UPDATE OF messages, newest_ts, full_at, bytes, followed ON threads
+				`CREATE TRIGGER no_body_rewrite BEFORE UPDATE OF messages, newest_ts, full_at, bytes, followed, missing ON threads
 					BEGIN SELECT RAISE(ABORT, 'empty poll rewrote cached content'); END`,
 				`CREATE TRIGGER no_eviction BEFORE DELETE ON threads
 					BEGIN SELECT RAISE(ABORT, 'empty poll evicted a thread'); END`,
@@ -378,7 +378,7 @@ func TestEmptyPollUpdatesOnlyCacheFreshness(t *testing.T) {
 }
 
 func TestEmptyPollIgnoresUnusableCacheEntries(t *testing.T) {
-	for _, name := range []string{"missing", "stale generation", "expired", "invalidated", "newer cursor"} {
+	for _, name := range []string{"missing", "cached missing", "stale generation", "expired", "invalidated", "newer cursor"} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			c := openTestCache(t)
@@ -390,6 +390,9 @@ func TestEmptyPollIgnoresUnusableCacheEntries(t *testing.T) {
 			}
 			gen, since := entry.gen, firstReply
 			switch name {
+			case "cached missing":
+				entry.msgs = nil
+				entry.missing = true
 			case "stale generation":
 				gen--
 			case "expired":
@@ -744,4 +747,122 @@ func TestThreadOpSaysWhatItReadAndRefusesAFieldItDoesNotKnow(t *testing.T) {
 	l.refused(opThread, map[string]any{"channel_id": "U0NOBODY001", "thread_ts": testThread}, "U0NOBODY001 is not a conversation the bot can read (user_not_found)")
 	l.slack.fail(repliesOf("D"+testUser, "1790000000.000001"), slack.SlackErrorResponse{Err: "thread_not_found"})
 	l.refused(opThread, map[string]any{"thread_ts": "1790000000.000001"}, "thread 1790000000.000001 is not in your DM with the app")
+}
+
+func TestAMissingOwnerDMThreadHitsTheCacheWhileLive(t *testing.T) {
+	now := time.Unix(1_800_000_100, 0)
+	live := true
+	l := startDaemon(t, func(a *app) {
+		a.cache.now = func() time.Time { return now }
+		a.cache.live = func() bool { return live }
+	})
+	loggedIn(t, l)
+	dm := "D" + testUser
+	wantErr := "thread " + testThread + " is not in " + dm + " (thread_not_found)"
+	permalink := "https://acme.slack.com/archives/" + dm + "/p" + strings.ReplaceAll(testThread, ".", "")
+
+	l.slack.fail(repliesOf(dm, testThread), slack.SlackErrorResponse{Err: "thread_not_found"})
+	l.refused(opThread, map[string]any{"channel_id": dm, "thread_ts": testThread}, wantErr)
+
+	now = now.Add(cacheFullRefresh - time.Second)
+	l.refused(opThread, map[string]any{"channel_id": dm, "thread_ts": testThread}, wantErr)
+	l.refused(opThread, map[string]any{"url": permalink}, wantErr)
+	if n := l.slack.callCount(methodReplies); n != 1 {
+		t.Fatalf("replies calls = %d, want 1: repeat reads of a missing DM thread hit the cache while live", n)
+	}
+
+	live = false
+	l.slack.fail(repliesOf(dm, testThread), slack.SlackErrorResponse{Err: "thread_not_found"})
+	l.refused(opThread, map[string]any{"channel_id": dm, "thread_ts": testThread}, wantErr)
+	if n := l.slack.callCount(methodReplies); n != 2 {
+		t.Fatalf("replies calls = %d, want 2: when not live, the 15s window expires", n)
+	}
+	now = now.Add(cacheFresh - time.Second)
+	l.refused(opThread, map[string]any{"channel_id": dm, "thread_ts": testThread}, wantErr)
+	if n := l.slack.callCount(methodReplies); n != 2 {
+		t.Fatalf("replies calls = %d, want 2: inside the 15s window when not live", n)
+	}
+
+	live = true
+	l.slack.add(dm, rootMessage(testThread, "order"))
+	l.app.cache.nudged(l.ctx, messageNudge{Channel: dm, TS: testThread})
+	var res threadResult
+	if err := json.Unmarshal(l.do(opThread, map[string]any{"channel_id": dm, "thread_ts": testThread}).Body, &res); err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Messages) != 1 || res.Messages[0].Text != "order" {
+		t.Fatalf("nudged thread = %+v, want the new message", res)
+	}
+	if n := l.slack.callCount(methodReplies); n != 3 {
+		t.Fatalf("replies calls = %d, want 3 after nudge", n)
+	}
+	now = now.Add(cacheFullRefresh - time.Second)
+	if err := json.Unmarshal(l.do(opThread, map[string]any{"channel_id": dm, "thread_ts": testThread}).Body, &res); err != nil {
+		t.Fatal(err)
+	}
+	if n := l.slack.callCount(methodReplies); n != 3 {
+		t.Fatalf("replies calls = %d, want 3: cached message served without calling Slack", n)
+	}
+
+	userThread := "1800000000.000500"
+	l.slack.fail(repliesOf(dm, userThread), slack.SlackErrorResponse{Err: "thread_not_found"})
+	if _, err := l.app.cache.replies(l.ctx, userReads{l.slack}, dm, userThread); errorCode(err) != "thread_not_found" {
+		t.Fatalf("first user read err = %v, want thread_not_found", err)
+	}
+	now = now.Add(cacheFresh)
+	l.slack.fail(repliesOf(dm, userThread), slack.SlackErrorResponse{Err: "thread_not_found"})
+	if _, err := l.app.cache.replies(l.ctx, userReads{l.slack}, dm, userThread); errorCode(err) != "thread_not_found" {
+		t.Fatalf("second user read err = %v, want thread_not_found", err)
+	}
+	if n := l.slack.callCount(repliesOf(dm, userThread)); n != 2 {
+		t.Fatalf("user read replies calls = %d, want 2: user reads keep the 15s window", n)
+	}
+
+	racedThread := "1800000000.000600"
+	l.slack.fail(repliesOf(dm, racedThread), slack.SlackErrorResponse{Err: "thread_not_found"})
+	api := nudgedMidRead{l.slack, func() {
+		l.slack.add(dm, rootMessage(racedThread, "arrived"))
+		l.app.cache.nudged(l.ctx, messageNudge{Channel: dm, TS: racedThread})
+	}}
+	if _, err := l.app.cache.replies(l.ctx, api, dm, racedThread); errorCode(err) != "thread_not_found" {
+		t.Fatalf("raced read err = %v, want thread_not_found", err)
+	}
+	msgs, err := l.app.cache.replies(l.ctx, l.slack, dm, racedThread)
+	if err != nil || !slices.Equal(texts(msgs), []string{"arrived"}) {
+		t.Fatalf("after mid-read nudge = %q, %v, want the arrived message", texts(msgs), err)
+	}
+}
+
+func TestObserveWithMessagesClearsAMissingFollowedThread(t *testing.T) {
+	f := newFixture(t)
+	f.cache.live = func() bool { return true }
+	f.slack.fail(repliesOf(testChannel, testThread), slack.SlackErrorResponse{Err: "thread_not_found"})
+	if _, err := f.cache.replies(f.ctx, f.slack, testChannel, testThread); errorCode(err) != "thread_not_found" {
+		t.Fatalf("first read err = %v, want thread_not_found", err)
+	}
+	if _, err := f.cache.replies(f.ctx, f.slack, testChannel, testThread); errorCode(err) != "thread_not_found" {
+		t.Fatalf("cached missing read err = %v, want thread_not_found", err)
+	}
+	if n := f.slack.callCount(methodReplies); n != 1 {
+		t.Fatalf("replies calls = %d, want 1 before observe", n)
+	}
+
+	gen, err := f.cache.generation(f.ctx, testChannel, testThread)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := rootMessage(testThread, "arrived")
+	f.slack.add(testChannel, msg)
+	if err := f.cache.observe(f.ctx, testChannel, testThread, testThread, gen, []slack.Message{msg}); err != nil {
+		t.Fatal(err)
+	}
+	if got := texts(f.read(testThread)); !slices.Equal(got, []string{"arrived"}) {
+		t.Fatalf("read after observe = %q, want [arrived]", got)
+	}
+	if n := f.slack.callCount(methodReplies); n != 2 {
+		t.Fatalf("replies calls = %d, want 2: observe with a message clears the missing entry so the next read calls Slack", n)
+	}
+	if got := f.slack.repliesOldest(); !slices.Equal(got, []string{""}) {
+		t.Fatalf("replies oldest = %q, want a full read after observe", got)
+	}
 }
