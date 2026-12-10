@@ -81,7 +81,8 @@ DEADLINE_MARGIN = 5
 DRIVE_WRITE = "a drive session's Slack write, which the drive checks itself"
 CHECK_FAILURES = (OSError, LookupError, ValueError, RuntimeError, TypeError, AttributeError, subprocess.SubprocessError, sqlite3.Error, DecideError)
 JEV_MODEL = Provider("jev", "jev-1.14.0")
-MAX_EVIDENCE = 254
+MAX_EVIDENCE = 20
+RECENT_UNMATCHED = 5
 MIN_TIME = datetime.min.replace(tzinfo=UTC)
 PROJECTION_BRIEF = re.compile(r'^\s*\{"now":\s*"[^"]+",\s*"events":\s*\[', re.S)
 CHANNEL_TOKEN = re.compile(r"[a-z0-9]{4,}", re.I)
@@ -823,8 +824,18 @@ class Judged(CustomTicketCondition):
                     chosen = prev[2] if isinstance(prev[2], Answer) and not isinstance(item, Answer) else item
                     collected[item.id] = (max(prev[0], score), pos, chosen)
                 pos += 1
-        ranked = sorted(collected.values(), key=lambda entry: (entry[0], entry[2].said_at or MIN_TIME, entry[1]), reverse=True)
-        return [entry[2] for entry in ranked[:MAX_EVIDENCE]]
+        entries = list(collected.values())
+        matched = sorted(
+            (entry for entry in entries if entry[0] > 0),
+            key=lambda entry: (entry[0], entry[2].said_at or MIN_TIME, entry[1]),
+            reverse=True,
+        )
+        unmatched = sorted(
+            (entry for entry in entries if entry[0] == 0 and entry[2].source != "board"),
+            key=lambda entry: (entry[2].said_at or MIN_TIME, entry[1]),
+            reverse=True,
+        )[:RECENT_UNMATCHED]
+        return [entry[2] for entry in (matched + unmatched)[:MAX_EVIDENCE]]
 
     def verdict(self, ctx: Context, items: Sequence[Evidence]) -> Verdict:
         evt = live(ctx)
