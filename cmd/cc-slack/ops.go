@@ -1743,42 +1743,51 @@ func messageButtons(m slack.Message) []string {
 	return labels
 }
 
-func blockTexts(blocks slack.Blocks) []string {
-	var out []string
-	text := func(t *slack.TextBlockObject) {
+func appendTexts(out []string, objects ...*slack.TextBlockObject) []string {
+	for _, t := range objects {
 		if t != nil {
 			out = append(out, t.Text)
 		}
 	}
-	button := func(e slack.BlockElement) {
-		if b, ok := e.(*slack.ButtonBlockElement); ok && b.URL != "" {
-			out = append(out, b.URL)
-		}
+	return out
+}
+
+func appendButtonURL(out []string, e slack.BlockElement) []string {
+	if b, ok := e.(*slack.ButtonBlockElement); ok && b.URL != "" {
+		return append(out, b.URL)
 	}
+	return out
+}
+
+func blockTexts(blocks slack.Blocks) []string {
+	var out []string
 	for _, block := range blocks.BlockSet {
 		switch b := block.(type) {
 		case *slack.HeaderBlock:
-			text(b.Text)
+			out = appendTexts(out, b.Text)
 		case *slack.SectionBlock:
-			text(b.Text)
-			for _, f := range b.Fields {
-				text(f)
-			}
+			out = appendTexts(out, b.Text)
+			out = appendTexts(out, b.Fields...)
 			if b.Accessory != nil && b.Accessory.ButtonElement != nil {
-				button(b.Accessory.ButtonElement)
+				out = appendButtonURL(out, b.Accessory.ButtonElement)
 			}
 		case *slack.ContextBlock:
 			for _, e := range b.ContextElements.Elements {
 				if t, ok := e.(*slack.TextBlockObject); ok {
-					text(t)
+					out = appendTexts(out, t)
 				}
 			}
 		case *slack.ActionBlock:
 			if b.Elements != nil {
 				for _, e := range b.Elements.ElementSet {
-					button(e)
+					out = appendButtonURL(out, e)
 				}
 			}
+		case *slack.MarkdownBlock:
+			out = append(out, b.Text)
+		case *slack.ContainerBlock:
+			out = appendTexts(out, b.Title, b.Subtitle)
+			out = append(out, blockTexts(b.ChildBlocks)...)
 		case *slack.TableBlock:
 			out = append(out, tableText(b.Rows, cellText))
 		case *slack.DataTableBlock:
