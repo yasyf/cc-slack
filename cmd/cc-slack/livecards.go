@@ -1064,7 +1064,9 @@ func deleteForgottenCard(ctx context.Context, api slackAPI, id identity, channel
 }
 
 func fetchCardMessage(ctx context.Context, api slackAPI, channel, thread, ts string) (slack.Message, bool, error) {
-	msgs, err := fetchCardCandidates(ctx, api, channel, thread, ts)
+	msgs, _, _, err := api.GetConversationRepliesContext(ctx, &slack.GetConversationRepliesParameters{
+		ChannelID: channel, Timestamp: cmp.Or(thread, ts), Oldest: ts, Latest: ts, Inclusive: true, Limit: pageLimit, IncludeAllMetadata: true,
+	})
 	if err != nil {
 		if goneCardCodes[errorCode(err)] {
 			return slack.Message{}, false, nil
@@ -1076,22 +1078,6 @@ func fetchCardMessage(ctx context.Context, api slackAPI, channel, thread, ts str
 		return slack.Message{}, false, nil
 	}
 	return msgs[at], true, nil
-}
-
-func fetchCardCandidates(ctx context.Context, api slackAPI, channel, thread, ts string) ([]slack.Message, error) {
-	if thread != "" {
-		msgs, _, _, err := api.GetConversationRepliesContext(ctx, &slack.GetConversationRepliesParameters{
-			ChannelID: channel, Timestamp: thread, Oldest: ts, Latest: ts, Inclusive: true, Limit: pageLimit, IncludeAllMetadata: true,
-		})
-		return msgs, err
-	}
-	resp, err := api.GetConversationHistoryContext(ctx, &slack.GetConversationHistoryParameters{
-		ChannelID: channel, Latest: ts, Inclusive: true, Limit: 1, IncludeAllMetadata: true,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return resp.Messages, nil
 }
 
 func checkCardMessage(id identity, m slack.Message, ts, waits string) error {
