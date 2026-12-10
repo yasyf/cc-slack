@@ -2,31 +2,23 @@ from __future__ import annotations
 
 import json
 import re
-import time
-from concurrent.futures import wait
 from fnmatch import fnmatchcase
-from hashlib import sha256
 from typing import Any
 
-from loguru import logger
-from spawnllm import BinaryAnswer
-
-from captain_hook import CONFIRMED, UNCONFIRMED, Allow, Block, Event, HookResult, Input, PreToolUseEvent, on
-from captain_hook.confirm import CONFIRM_QUESTIONS, PROTECTED, ConfirmDecisions, detached, noted_once, remember
+from captain_hook import CONFIRMED, UNCONFIRMED, Allow, Block, Confirm, Event, HookResult, Input, PreToolUseEvent, on
 
 from .drives import DriveHome
 from .permission import CC_SLACK, FIXTURES, Conversation, Message, read_thread, thread_from_payload
 from .plain_words import DISABLED, ENABLED, P, THREAD, WritesSlack, block_text
 from .writes import Write, capture, pending, permissions, shared_reads
 
-CONFIRM_TIMEOUT = 3.0
 EVIDENCE_ASK = re.compile(
     r"\b(?:send|share|attach|paste|upload|grab|post|forward|provide|give)\b[^.?!\n]{0,40}\b(?:logs?|screenshots?|screen ?(?:recordings?|captures?)|recordings?|versions?|console (?:output|logs?)|har files?)\b"
     r"|\b(?:what|which) (?:app |build |client )?version\b|\bversion (?:are|is) you\b",
     re.IGNORECASE,
 )
-EVIDENCE_RULE = (
-    "Block only when the post asks a person to provide logs, a version, a screenshot or a recording;"
+EVIDENCE_JUDGE = Confirm(
+    rule="Block only when the post asks a person to provide logs, a version, a screenshot or a recording;"
     " a post that reports what telemetry showed, or thanks someone for what they already sent, never blocks."
 )
 NO_EVIDENCE_ASKS = (
@@ -37,8 +29,8 @@ FIXED_CLAIM = re.compile(r"\b(?:fixed|resolved|works? (?:again|now)|working agai
 PROVEN_USER = re.compile(r"\busr_[A-Za-z0-9]+\b")
 PROOF_CITED = re.compile(r"(?<![\w/])#\d{3,}\b|https?://[^\s|>]*(?:sentry\.io|datadoghq\.com)[^\s|>]*")
 RELEASE_NOTE = re.compile(r"\bv?\d+\.\d+\.\d+\b")
-FIXED_RULE = (
-    "Block only when a line of the post tells a person their problem is fixed, works, or should open;"
+FIXED_JUDGE = Confirm(
+    rule="Block only when a line of the post tells a person their problem is fixed, works, or should open;"
     " a line saying a fix is in progress or not yet verified, or a release note naming a version to upgrade to, never blocks."
 )
 UNPROVEN_FIX = (
@@ -131,38 +123,6 @@ def send(text: str, channel: str = THREAD["channel_id"]) -> Input:
     return Input(env=ENABLED, tool=P + "slack_send", tool_input={"channel_id": channel, "text": text}, commands=CHANNELS, decide=CONFIRMED)
 
 
-def confirm_post(evt: PreToolUseEvent, hook: str, rule: str, message: str, post: str) -> HookResult | None:
-    deadline = time.monotonic() + CONFIRM_TIMEOUT
-    key = f"{hook}:{sha256(json.dumps([post, message], ensure_ascii=False).encode()).hexdigest()[:16]}"
-    if (known := evt.ctx.session[ConfirmDecisions].get(ConfirmDecisions()).blocks.get(key)) is not None:
-        return evt.block(message) if known else None
-    state = {"rule": rule, "post": post}
-    state_chars = len(json.dumps(state, ensure_ascii=False))
-
-    def ask() -> bool | None:
-        if (decision := evt.decide(state, CONFIRM_QUESTIONS, timeout=CONFIRM_TIMEOUT)) is None:
-            return None
-        match decision.answers["protected"]:
-            case BinaryAnswer(p_yes=p_yes):
-                return p_yes >= PROTECTED
-            case _:
-                return False
-
-    future = detached(ask, name=f"capt-hook-confirm-{hook}")
-    if not wait([future], timeout=CONFIRM_TIMEOUT).done:
-        logger.bind(hook=hook, state_chars=state_chars, allowed=True, reason="timeout").info("proof confirm checked")
-        return noted_once(evt, f"{hook}: allowed, could not confirm in {CONFIRM_TIMEOUT:g} s")
-    if (failure := future.exception()) is not None:
-        logger.bind(hook=hook, state_chars=state_chars).opt(exception=failure).warning("confirm step failed; allowing")
-        return noted_once(evt, f"{hook}: allowed, the confirm step failed ({type(failure).__name__})")
-    if (blocks := future.result()) is None:
-        logger.bind(hook=hook, state_chars=state_chars, allowed=True, reason="no answer").info("proof confirm checked")
-        return noted_once(evt, f"{hook}: allowed, the confirm step got no answer from Jev")
-    logger.bind(hook=hook, state_chars=state_chars, allowed=not blocks).info("proof confirm checked")
-    remember(evt, key, blocks, deadline=deadline)
-    return evt.block(message) if blocks else None
-
-
 @on(
     Event.PreToolUse,
     only_if=[WritesSlack()],
@@ -182,8 +142,8 @@ def confirm_post(evt: PreToolUseEvent, hook: str, rule: str, message: str, post:
     },
 )
 def comms_never_asks_for_evidence(evt: PreToolUseEvent) -> HookResult | None:
-    asks = [text for write, text in posts(evt) if EVIDENCE_ASK.search(text) and not posted_by_us(thread_root(evt, write))]
-    return confirm_post(evt, "comms_never_asks_for_evidence", EVIDENCE_RULE, NO_EVIDENCE_ASKS, "\n\n".join(asks)) if asks else None
+    asks = [write for write, text in posts(evt) if EVIDENCE_ASK.search(text) and not posted_by_us(thread_root(evt, write))]
+    return evt.block(NO_EVIDENCE_ASKS, confirm=EVIDENCE_JUDGE) if asks else None
 
 
 @on(
@@ -239,5 +199,4 @@ def comms_never_asks_for_evidence(evt: PreToolUseEvent) -> HookResult | None:
     },
 )
 def fixed_lines_name_the_proven_user(evt: PreToolUseEvent) -> HookResult | None:
-    bad = [text for write, text in posts(evt) if unproven(evt, write, text)]
-    return confirm_post(evt, "fixed_lines_name_the_proven_user", FIXED_RULE, UNPROVEN_FIX, "\n\n".join(bad)) if bad else None
+    return evt.block(UNPROVEN_FIX, confirm=FIXED_JUDGE) if any(unproven(evt, write, text) for write, text in posts(evt)) else None

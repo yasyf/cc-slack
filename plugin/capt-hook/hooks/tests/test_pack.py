@@ -16,8 +16,7 @@ from copy import copy
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from captain_hook import Action, CONFIRMED, Event, UNCONFIRMED, app
-from captain_hook.confirm import CONFIRM_QUESTIONS
+from captain_hook import Action, Event, app
 from captain_hook.context import VERDICT_TIMEOUT_SECONDS
 from captain_hook.events import PreToolUseEvent
 from captain_hook.loader import discover_pack
@@ -578,59 +577,6 @@ class PackTest(unittest.TestCase):
                     self.assertEqual(kwargs["timeout"], VERDICT_TIMEOUT_SECONDS)
                 self.assertIsInstance(exc, self.permission.CHECK_FAILURES)
 
-    def test_proof_judge_sends_only_rule_and_post_text(self) -> None:
-        channel_out = json.dumps({"id": THREAD["channel_id"], "name": "acc-dana"})
-        root = self.permission.Message(THREAD["thread_ts"], "U0DANA00001", "Dana", "uploads fail")
-        for label, handler, rule, text in (
-            ("evidence", self.proof.comms_never_asks_for_evidence, self.proof.EVIDENCE_RULE, "Can you send us your logs from this morning?"),
-            ("fixed", self.proof.fixed_lines_name_the_proven_user, self.proof.FIXED_RULE, "Dana, this is fixed now."),
-        ):
-            with self.subTest(label):
-                evt = mock_tool_event(
-                    TOOLS + "slack_reply",
-                    tool_input=THREAD | {"text": text},
-                    session_dir=Path(self.tmp.name) / f"proof-{label}",
-                )
-                with (
-                    mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.permission.FIXTURES / "enabled")}),
-                    mock.patch.object(self.proof, "capture", return_value=channel_out),
-                    mock.patch.object(self.proof, "thread_root", return_value=root),
-                    mock.patch.object(evt, "decide", return_value=Decision(CONFIRMED, "jev-1.14.0", 50, 40.0)) as mocked,
-                ):
-                    result = handler(evt)
-                self.assertEqual(result.action, Action.block)
-                state, questions = mocked.call_args.args
-                self.assertEqual(state, {"rule": rule, "post": text})
-                self.assertEqual(questions, CONFIRM_QUESTIONS)
-
-        evt = mock_tool_event(
-            TOOLS + "slack_reply",
-            tool_input=THREAD | {"text": "Can you send us your logs from this morning?"},
-            session_dir=Path(self.tmp.name) / "proof-failopen",
-        )
-        with (
-            mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.permission.FIXTURES / "enabled")}),
-            mock.patch.object(self.proof, "capture", return_value=channel_out),
-            mock.patch.object(self.proof, "thread_root", return_value=root),
-            mock.patch.object(evt, "decide", return_value=None),
-        ):
-            result = self.proof.comms_never_asks_for_evidence(evt)
-        self.assertEqual(result.action, Action.warn)
-        self.assertIn("allowed", result.message)
-
-        evt_unconfirmed = mock_tool_event(
-            TOOLS + "slack_reply",
-            tool_input=THREAD | {"text": "Dana, this is fixed now."},
-            session_dir=Path(self.tmp.name) / "proof-unconfirmed",
-        )
-        with (
-            mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.permission.FIXTURES / "enabled")}),
-            mock.patch.object(self.proof, "capture", return_value=channel_out),
-            mock.patch.object(self.proof, "thread_root", return_value=root),
-            mock.patch.object(evt_unconfirmed, "decide", return_value=Decision(UNCONFIRMED, "jev-1.14.0", 50, 40.0)),
-        ):
-            self.assertIsNone(self.proof.fixed_lines_name_the_proven_user(evt_unconfirmed))
-
     def test_permission_reads_shared_with_read_guard_and_proof_hooks(self) -> None:
         session_dir = Path(self.tmp.name) / "shared-batch"
         evt = mock_tool_event(
@@ -682,7 +628,6 @@ class PackTest(unittest.TestCase):
             mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.permission.FIXTURES / "enabled")}),
             mock.patch.object(self.proof, "capture", side_effect=AssertionError("must use batched channel_info")),
             mock.patch.object(self.proof, "read_thread", side_effect=AssertionError("must use batched thread")),
-            mock.patch.object(fork_proof, "decide", return_value=Decision(CONFIRMED, "jev-1.14.0", 50, 40.0)),
         ):
             proof_block = self.proof.comms_never_asks_for_evidence(fork_proof)
         self.assertEqual(proof_block.action, Action.block)
