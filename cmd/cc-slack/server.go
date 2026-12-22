@@ -225,6 +225,7 @@ func (a *app) buildServer() (*daemon.Server, error) {
 		MuteConsumer:  channelConsumer,
 		WithholdFrame: a.endedWatchFrame,
 		StoreSchema:   storeSchema,
+		ToolServer:    toolServerConfig(),
 	})
 	if err != nil {
 		return nil, err
@@ -271,7 +272,7 @@ func serve(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = tr.Close() }()
-	a := newApp(cachedSlackAPI(), procs.LiveClaude, cache, owed, holds, feeds, threads, replay, tr)
+	a := newApp(cachedSlackAPI(), procs.LiveWindow, cache, owed, holds, feeds, threads, replay, tr)
 	defer func() { _ = a.cards.close() }()
 	s, err := a.buildServer()
 	if err != nil {
