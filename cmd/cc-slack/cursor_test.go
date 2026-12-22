@@ -332,7 +332,7 @@ func TestCursorCloudSteerCallbackOnDMMessageAndCardAction(t *testing.T) {
 		Permalink: "https://acme.slack.com/archives/D" + testUser + "/p1800000000000100",
 	}
 	wDM := watch{ID: 1, SubjectID: l.subID, Owner: agent.TopLevel, Kind: kindDM, ChannelID: "D" + testUser}
-	err := l.app.poller.deliverTopLevel(context.Background(), wDM, delivery{
+	err := l.app.poller.deliverTopLevel(context.Background(), wDM, slackDelivery{
 		base:    eventAction,
 		origin:  "slack",
 		dedup:   "slack-action-test-1",
@@ -353,7 +353,7 @@ func TestCursorCloudSteerCallbackOnDMMessageAndCardAction(t *testing.T) {
 		UserName:  "yasyf",
 		Text:      "pause the deploy",
 	}
-	err = l.app.poller.deliverTopLevel(context.Background(), wDM, delivery{
+	err = l.app.poller.deliverTopLevel(context.Background(), wDM, slackDelivery{
 		base:    eventMessage,
 		origin:  "slack",
 		dedup:   "slack-dm-test-1",
@@ -366,7 +366,7 @@ func TestCursorCloudSteerCallbackOnDMMessageAndCardAction(t *testing.T) {
 
 	// 3. Regular channel message does NOT trigger DM steer callback.
 	wChan := watch{ID: 2, SubjectID: l.subID, Owner: agent.TopLevel, Kind: kindChannel, ChannelID: testChannel}
-	err = l.app.poller.deliverTopLevel(context.Background(), wChan, delivery{
+	err = l.app.poller.deliverTopLevel(context.Background(), wChan, slackDelivery{
 		base:    eventMessage,
 		origin:  "slack",
 		dedup:   "slack-chan-test-1",

@@ -108,7 +108,7 @@ type ownerStoppedPayload struct {
 	Watches []ownedWatch `json:"watches"`
 }
 
-type delivery struct {
+type slackDelivery struct {
 	base    string
 	origin  string
 	dedup   string
@@ -124,14 +124,14 @@ func mustJSON(v any) []byte {
 	return b
 }
 
-func (p *poller) messageDelivery(ctx context.Context, api slackAPI, id identity, w watch, m slack.Message, mates driveMates, to addressee) (delivery, error) {
+func (p *poller) messageDelivery(ctx context.Context, api slackAPI, id identity, w watch, m slack.Message, mates driveMates, to addressee) (slackDelivery, error) {
 	thread := m.ThreadTimestamp
 	if thread == "" {
 		thread = m.Timestamp
 	}
 	files, err := messageFiles(ctx, api, m)
 	if err != nil {
-		return delivery{}, err
+		return slackDelivery{}, err
 	}
 	msg := messagePayload{
 		WatchID: w.ID, Kind: w.Kind, ChannelID: w.ChannelID, ThreadTS: thread, TS: m.Timestamp, User: m.User,
@@ -145,7 +145,7 @@ func (p *poller) messageDelivery(ctx context.Context, api slackAPI, id identity,
 	case m.BotID != "" && thread != m.Timestamp:
 		repeats, err := p.repeatsParent(ctx, w, thread, msg.Text)
 		if err != nil {
-			return delivery{}, err
+			return slackDelivery{}, err
 		}
 		if repeats {
 			first, _, _ := strings.Cut(msg.Text, "\n")
@@ -155,11 +155,11 @@ func (p *poller) messageDelivery(ctx context.Context, api slackAPI, id identity,
 	return p.messageTo(ctx, id, w, msg, mates)
 }
 
-func (p *poller) messageTo(ctx context.Context, id identity, w watch, msg messagePayload, mates driveMates) (delivery, error) {
+func (p *poller) messageTo(ctx context.Context, id identity, w watch, msg messagePayload, mates driveMates) (slackDelivery, error) {
 	if w.ChannelID == id.DMChannelID && msg.ThreadTS != msg.TS {
 		owner, err := p.threadOwner(ctx, w, msg.ThreadTS)
 		if err != nil {
-			return delivery{}, err
+			return slackDelivery{}, err
 		}
 		msg.ThreadOwner = owner
 		msg.ThreadCard = p.cards.threadWaits(w.ChannelID, msg.ThreadTS)
@@ -168,7 +168,7 @@ func (p *poller) messageTo(ctx context.Context, id identity, w watch, msg messag
 	if msg.FromClaude {
 		origin = event.OriginSystem
 	}
-	return delivery{
+	return slackDelivery{
 		base:   eventMessage,
 		origin: origin,
 		dedup:  messageDedup(w, msg.TS),
@@ -318,9 +318,9 @@ func attached(files []messageFile) string {
 	return " It attaches " + strings.Join(at, ", ") + ": whoever acts on it opens each first."
 }
 
-func watchErrorDelivery(w watch, text string) delivery {
+func watchErrorDelivery(w watch, text string) slackDelivery {
 	msg := watchErrorPayload{WatchID: w.ID, Kind: w.Kind, ChannelID: w.ChannelID, ThreadTS: w.ThreadTS, Error: text}
-	return delivery{
+	return slackDelivery{
 		base:   eventWatchError,
 		origin: event.OriginSystem,
 		dedup:  fmt.Sprintf("slack-error:%d", w.ID),
@@ -332,7 +332,7 @@ func watchErrorDelivery(w watch, text string) delivery {
 	}
 }
 
-func (p *poller) deliver(ctx context.Context, db *sql.DB, w watch, d delivery) error {
+func (p *poller) deliver(ctx context.Context, db *sql.DB, w watch, d slackDelivery) error {
 	seen, err := delivered(ctx, db, w.SubjectID, d.dedup)
 	if err != nil || seen {
 		return err
@@ -411,7 +411,7 @@ func (p *poller) handBack(ctx context.Context, db *sql.DB, id identity, live []w
 	return nil
 }
 
-func (p *poller) deliverTopLevel(ctx context.Context, w watch, d delivery) error {
+func (p *poller) deliverTopLevel(ctx context.Context, w watch, d slackDelivery) error {
 	streamed, err := p.holds.streamed(ctx, w.SubjectID)
 	if err != nil {
 		return err
