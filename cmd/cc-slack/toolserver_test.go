@@ -84,10 +84,8 @@ func dialToolSocket(t *testing.T, sockPath string) (net.Conn, *bufio.Reader) {
 func mcpStdioListedTools(t *testing.T, d cmd.Deps, cwd string) []mcpListedTool {
 	t.Helper()
 	srv := newMCPStdioServer(d, "", cwd, "", func(string) string { return "" })
-	reqs := strings.Join([]string{
-		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`,
-		`{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`,
-	}, "\n") + "\n"
+	reqs := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}` + "\n" +
+		`{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}` + "\n"
 	var out bytes.Buffer
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
