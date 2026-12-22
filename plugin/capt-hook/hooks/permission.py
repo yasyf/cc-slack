@@ -841,21 +841,10 @@ def read_brief(path: Path) -> str | None:
         return None
 
 
-def first_prompt(evt: BaseHookEvent) -> str:
-    if (path := evt.ctx.transcript_path) is None:
-        return ""
-    with Path(path).open(encoding="utf-8") as handle:
-        for line in handle:
-            record = json.loads(line)
-            if record.get("type") == "user" and isinstance(content := record.get("message", {}).get("content"), str):
-                return content
-    return ""
-
-
 def brief_texts(ctx: Context) -> list[str]:
     def read(ctx: Context) -> BriefTexts:
         prompts = [
-            first_prompt(live(ctx)),
+            live(ctx).ctx.t.first_prompt or "",
             *(item.quote for item in ctx.said),
             *(prompt for touch in ctx.touches if touch.tool in ("Agent", "Task") and isinstance(prompt := touch.input.get("prompt"), str)),
         ]
@@ -1180,6 +1169,8 @@ def judged(evt: PreToolUseEvent, write: Write, resolved: list[Conversation]) -> 
         logger.bind(hook=GATE, agent=evt.agent_id or "main", tool=evt.tool_name, allowed=True, detail="an edit in the user's own DM with the app").info("slack write checked")
         return evt.allow()
     resolved[0] = conversation(write, peer)
+    if resolved[0].peer:
+        reads = replace(reads, tag=f"{BOARD_CARD}{card_id(write, resolved[0].place)}")
     ctx = context_of(evt, write, resolved[0], reads=reads)
     if peer is not None:
         ctx.facts[DMPeers] = DMPeers({write.channel: peer})
@@ -1473,20 +1464,23 @@ def rooms_part_from_fakes(fakes: dict[str, str | tuple[int, str]]) -> dict[str, 
 
 def batched_reads(fakes: dict[str, str | tuple[int, str]], write: Write) -> dict[str, Any]:
     bin_words = CC_SLACK.split()
-    tag = f"{BOARD_CARD}{card_id(write, {'channel': write.channel, 'thread': write.thread})}"
     parts: dict[str, Any] = {}
     for name, tail in (
         ("dm_peer", ("dm-peer", "--channel", write.channel)),
         ("grants", ("grants",)),
         ("answers", ("answers", "--channel", write.channel)),
-        ("board", ("answers", "--tag", tag)),
     ):
         if (found := match_fake(fakes, (*bin_words, *tail))) is not None:
             parts[name] = part_from_fake(found)
+    dm = parts.get("dm_peer")
+    peer = dm["ok"].get("peer") if dm is not None and "ok" in dm else ""
+    board_place = {"channel": peer, "thread": ""} if peer else {"channel": write.channel, "thread": write.thread}
+    tag = f"{BOARD_CARD}{card_id(write, board_place)}"
+    if (found := match_fake(fakes, (*bin_words, "answers", "--tag", tag))) is not None:
+        parts["board"] = part_from_fake(found)
     if "answers" in parts:
         parts["ranked_answers"] = parts["answers"]
-    dm = parts.get("dm_peer")
-    if dm is not None and "ok" in dm and not dm["ok"].get("peer"):
+    if dm is not None and "ok" in dm and not peer:
         if (found := match_fake(fakes, (*bin_words, "channel-info", "--channel", write.channel))) is not None:
             parts["channel_info"] = part_from_fake(found)
     if write.thread:
@@ -1645,7 +1639,7 @@ DM_ORDER_BY_CHANNEL = {
     "superseded_by": None,
 }
 DM_ORDER_BY_PEER = {
-    "id": "a1b2c3d4e5f60002",
+    "id": "b2c3d4e5f6070002",
     "title": "Notify Wren",
     "body": f"Tell <@{OWNER_USER}> when the cache migration rollout finishes",
     "updated_at": "2026-10-01T00:01:00Z",
@@ -1654,7 +1648,7 @@ DM_ORDER_BY_PEER = {
 }
 DM_NOISE = [
     {
-        "id": f"a1b2c3d4e5f6100{i}",
+        "id": f"c3d4e5{i}a1b2c100{i}",
         "title": "Billing check",
         "body": f"Hold billing alert {i} in {OWNER_DM}",
         "updated_at": f"2026-10-16T10:0{i}:00Z",
@@ -1675,7 +1669,7 @@ DM_REVOKED = LABELED_GRANT | {
 DM_PEER_PART = {"ok": {"peer": OWNER_USER, "peer_name": "Wren", "own": True, "own_dm": OWNER_DM}}
 CHANNEL_NOISE = [
     {
-        "id": f"f10df10df10d100{i}",
+        "id": f"e10df1{i}df10d100{i}",
         "title": "Weekly metric",
         "body": f"Hold weekly metric {i} in #app-followers",
         "updated_at": f"2026-10-16T10:0{i}:00Z",

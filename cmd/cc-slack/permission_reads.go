@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/spf13/cobra"
@@ -78,6 +79,21 @@ func channelNames(info channelInfo) []string {
 	return names
 }
 
+func boardTagForPeer(tag string, peer dmPeerResult, ok bool) string {
+	if !ok || peer.Peer == "" {
+		return tag
+	}
+	rest, found := strings.CutPrefix(tag, "board-card:slack:")
+	if !found {
+		return tag
+	}
+	parts := strings.Split(rest, ":")
+	if len(parts) != 3 {
+		return tag
+	}
+	return "board-card:slack:" + peer.Peer + "::" + parts[2]
+}
+
 func (a *app) handlePermissionReads(hc daemon.HandlerCtx) daemon.Reply {
 	b, err := decodeBody(hc)
 	if err != nil {
@@ -114,6 +130,9 @@ func (a *app) handlePermissionReads(hc daemon.HandlerCtx) daemon.Reply {
 		allReply, rankedReply := a.placeAnswersFor(hc.Ctx, repo, channels, names, b.Query, limit)
 		res.Answers = partFromReply(allReply)
 		res.RankedAnswers = partFromReply(rankedReply)
+		if b.Tag != "" {
+			res.Board = partFromReply(a.answersFor(hc.Ctx, repo, boardTagForPeer(b.Tag, peerRes, peerReply.OK), ""))
+		}
 	}()
 	go func() {
 		defer wg.Done()
@@ -123,13 +142,6 @@ func (a *app) handlePermissionReads(hc daemon.HandlerCtx) daemon.Reply {
 			res.Rooms = partFromReply(a.permissionRoomsFor(hc.Ctx, hc.DB, b.ChannelID, grantsAnswers, grantsReply))
 		}
 	}()
-	if b.Tag != "" {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			res.Board = partFromReply(a.answersFor(hc.Ctx, repo, b.Tag, ""))
-		}()
-	}
 	if b.ThreadTS != "" && b.ChannelID != "" {
 		wg.Add(2)
 		go func() {
