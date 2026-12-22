@@ -245,9 +245,9 @@ func (t transcriptMark) written() ([]byte, error) {
 	return io.ReadAll(io.NewSectionReader(f, t.offset, math.MaxInt64-t.offset))
 }
 
-func ackedDelivery(w watch, m slack.Message, acked string) delivery {
+func ackedDelivery(w watch, m slack.Message, acked string) slackDelivery {
 	msg := ackedPayload{WatchID: w.ID, ChannelID: w.ChannelID, ThreadTS: cmp.Or(m.ThreadTimestamp, m.Timestamp), TS: m.Timestamp, Acked: acked}
-	return delivery{
+	return slackDelivery{
 		base:   eventAcked,
 		origin: event.OriginSystem,
 		dedup:  fmt.Sprintf("slack-acked:%s:%s:%s", w.Owner, w.ChannelID, m.Timestamp),

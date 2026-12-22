@@ -522,7 +522,7 @@ func redeliveredLine(age time.Duration, takers []string) string {
 	return fmt.Sprintf("cc-slack delivers this again: it is not in this session's transcript and nobody has answered it %s after it arrived (%s). ", age.Round(time.Second), took)
 }
 
-func (p *poller) deliverDirect(ctx context.Context, w watch, d delivery) error {
+func (p *poller) deliverDirect(ctx context.Context, w watch, d slackDelivery) error {
 	if w.Owner != agent.TopLevel {
 		return fmt.Errorf("redeliver %s to agent %s: only a session's top level holds a conversation", d.dedup, w.Owner)
 	}

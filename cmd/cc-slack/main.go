@@ -21,7 +21,7 @@ func claudePID() int {
 	if os.Getenv("LONG_RUNNING_DETACHED") != "" {
 		return 0
 	}
-	return procs.ClaudePID()
+	return procs.WindowPID()
 }
 
 func deps() cmd.Deps {
@@ -34,7 +34,7 @@ func deps() cmd.Deps {
 		EnsureCurrentIfRunning: nameReconnect(keepIncumbent(requireCurrentState(refuseForeignRollback(func(ctx context.Context) error { return launcher().EnsureCurrentIfRunning(ctx) })))),
 		Stop:                   func(ctx context.Context) error { return launcher().Stop(ctx) },
 		ClaudePID:              claudePID,
-		WindowAlive:            procs.LiveClaude,
+		WindowAlive:            procs.LiveWindow,
 		TerminalEvent:          func(string) bool { return false },
 		ChannelEvent:           channelEvent,
 		ChannelResumesLive:     true,

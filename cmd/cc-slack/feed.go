@@ -407,7 +407,7 @@ func (p *poller) deliverFeed(ctx context.Context, db *sql.DB, fed []fedWatch, it
 			continue
 		}
 		msg := feedPayload{WatchID: fw.ID, Line: it.line}
-		d := delivery{
+		d := slackDelivery{
 			base:   eventFeed,
 			origin: event.OriginSystem,
 			dedup:  fmt.Sprintf("feed:%s:%s:%s", fw.Owner, fw.ChannelID, it.key),

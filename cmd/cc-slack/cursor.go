@@ -425,7 +425,7 @@ func (s *cursorSteerStore) endpoint() (base, token string) {
 	return strings.TrimRight(base, "/"), token
 }
 
-func (s *cursorSteerStore) deliver(ctx context.Context, subjectID string, d delivery) error {
+func (s *cursorSteerStore) deliver(ctx context.Context, subjectID string, d slackDelivery) error {
 	b, ok := s.binding(subjectID)
 	if !ok {
 		return nil
@@ -475,7 +475,7 @@ func (s *cursorSteerStore) deliver(ctx context.Context, subjectID string, d deli
 	return nil
 }
 
-func formatSteerPrompt(d delivery) string {
+func formatSteerPrompt(d slackDelivery) string {
 	var parts []string
 	if line := strings.TrimSpace(d.line); line != "" {
 		parts = append(parts, line)

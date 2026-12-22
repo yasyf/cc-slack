@@ -633,7 +633,7 @@ func (p *poller) askedOn(ctx context.Context, id identity, card cardRef, answer 
 			WatchID: w.ID, ChannelID: card.channel, ThreadTS: card.thread, TS: card.ts, ActionTS: answer.ActionTS, Label: answer.Label, ID: answer.Waits,
 			Waits: true, Other: true, Question: k.Question, Asks: true, Permalink: permalink,
 		}
-		if err := p.deliver(ctx, db, w, delivery{
+		if err := p.deliver(ctx, db, w, slackDelivery{
 			base:   eventAction,
 			origin: event.OriginHuman,
 			dedup:  fmt.Sprintf("slack-asked:%s:%s:%s", card.channel, card.ts, answer.ActionTS),
@@ -798,7 +798,7 @@ func (p *poller) tellHolder(ctx context.Context, id identity, a cardActionPush, 
 	if k.Waits && !k.Explain {
 		msg.Capture, msg.NotesLabel = capture, slackLabel(k)
 	}
-	if err := p.deliver(ctx, db, w, delivery{
+	if err := p.deliver(ctx, db, w, slackDelivery{
 		base:   eventAction,
 		origin: event.OriginHuman,
 		dedup:  tapKey(a),
@@ -975,7 +975,7 @@ func (p *poller) applyTap(ctx context.Context, id identity, a cardActionPush, k 
 			WatchID: w.ID, ChannelID: a.Channel, ThreadTS: a.ThreadTS, TS: a.MessageTS, ActionTS: a.ActionTS, Label: k.Label, ID: k.ID,
 			Waits: k.Waits, Question: k.Question, Options: k.Options, Permalink: permalink,
 		}
-		if err := p.deliver(ctx, db, w, delivery{
+		if err := p.deliver(ctx, db, w, slackDelivery{
 			base:   eventAction,
 			origin: event.OriginHuman,
 			dedup:  tapKey(a),
@@ -1350,7 +1350,7 @@ func (p *poller) deliverWaits(ctx context.Context, db *sql.DB, id identity, w wa
 			Waits: true, Other: w.other, Question: w.tap.Question, Options: w.tap.Options, Via: w.via,
 			Capture: capture, NotesLabel: notesLabel, Recorded: recorded, Permalink: permalink,
 		}
-		if err := p.deliver(ctx, db, watch, delivery{
+		if err := p.deliver(ctx, db, watch, slackDelivery{
 			base:   eventAction,
 			origin: event.OriginHuman,
 			dedup:  w.dedup,
@@ -1573,7 +1573,7 @@ func (p *poller) reopen(ctx context.Context, id identity, db *sql.DB, press card
 			WatchID: w.ID, ChannelID: u.card.channel, ThreadTS: u.card.thread, TS: u.card.ts, ActionTS: press.ActionTS, Label: u.answer.Label, ID: u.waits,
 			Waits: true, Other: u.answer.Other, Question: u.question, Undo: true, Recorded: recorded, Permalink: permalink,
 		}
-		if err := p.deliver(ctx, db, w, delivery{
+		if err := p.deliver(ctx, db, w, slackDelivery{
 			base:   eventAction,
 			origin: event.OriginHuman,
 			dedup:  fmt.Sprintf("slack-undo:%s:%s:%s", u.card.channel, u.card.ts, press.ActionTS),

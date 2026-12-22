@@ -44,10 +44,12 @@ func TestPermissionReadsPartPresence(t *testing.T) {
 	repo := filepath.Join(t.TempDir(), "repo")
 	initFakeGitRepo(t, repo)
 	boardTag := "board-card:slack:" + roomTarget + "::abcd1234"
+	dmBoardTag := "board-card:slack:UPEER::abcd1234"
 	payload := []map[string]any{
 		{"id": "g1", "title": "Grant alert", "body": "ok", "updated_at": "2026-10-16T20:16:11Z", "tags": []string{"slack-grant:" + roomAlertChan}, "superseded_by": nil},
 		{"id": "c1", "title": "Room note", "body": "Use " + roomTarget, "updated_at": "2026-10-16T20:16:12Z", "tags": []string{"scope:durable"}, "superseded_by": nil},
 		{"id": "b1", "title": "Board", "body": "Yes", "updated_at": "2026-10-16T20:16:13Z", "tags": []string{boardTag}, "superseded_by": nil},
+		{"id": "b2", "title": "DM Board", "body": "Yes", "updated_at": "2026-10-16T20:16:14Z", "tags": []string{dmBoardTag}, "superseded_by": nil},
 	}
 
 	l := startDaemon(t, func(a *app) {
@@ -133,6 +135,16 @@ func TestPermissionReadsPartPresence(t *testing.T) {
 	dmRooms := decodePart[roomsAnnouncedResult](t, dm, "rooms")
 	if len(dmRooms.AnnouncedIn) != 0 {
 		t.Fatalf("rooms for DM = %+v, want empty", dmRooms)
+	}
+
+	dmWithTag := callPermissionReads(t, l, map[string]any{
+		"repo_root":  repo,
+		"channel_id": "D0PEER00001",
+		"tag":        "board-card:slack:D0PEER00001::abcd1234",
+	})
+	dmBoard := decodePart[grantsResult](t, dmWithTag, "board")
+	if ids := answerIDs(t, dmBoard.Answers); !slices.Equal(ids, []string{"b2"}) {
+		t.Fatalf("DM board = %v, want [b2]", ids)
 	}
 
 	l.slack.fail("conversations.info", slack.SlackErrorResponse{Err: "ratelimited"})
@@ -425,12 +437,13 @@ func TestPermissionReadsRanksAndBoundsDMAndChannelAnswers(t *testing.T) {
 		priyaDM   = "D0PRIYADM01"
 		priyaUser = "U0PRIYA0001"
 	)
-	payload := []map[string]any{
-		{"id": "dm-conv", "title": "Search outage", "body": "Post the search outage summary in " + priyaDM, "updated_at": "2026-10-01T00:00:00Z", "tags": []string{"from:owner", "scope:durable"}, "superseded_by": nil},
-		{"id": "dm-peer", "title": "Priya update", "body": "Tell <@" + priyaUser + "> the search outage is fixed", "updated_at": "2026-10-01T00:01:00Z", "tags": []string{"from:owner", "scope:durable"}, "superseded_by": nil},
-		{"id": "ch-hash", "title": "Search outage update", "body": "Share the search outage update in #app-followers", "updated_at": "2026-10-01T00:00:00Z", "tags": []string{"from:owner", "scope:durable"}, "superseded_by": nil},
-		{"id": "ch-id", "title": "Incident notes", "body": "Post search outage notes in " + followers, "updated_at": "2026-10-01T00:01:00Z", "tags": []string{"scope:durable"}, "superseded_by": nil},
-	}
+	payload := make([]map[string]any, 0, 20)
+	payload = append(payload,
+		map[string]any{"id": "dm-conv", "title": "Search outage", "body": "Post the search outage summary in " + priyaDM, "updated_at": "2026-10-01T00:00:00Z", "tags": []string{"from:owner", "scope:durable"}, "superseded_by": nil},
+		map[string]any{"id": "dm-peer", "title": "Priya update", "body": "Tell <@" + priyaUser + "> the search outage is fixed", "updated_at": "2026-10-01T00:01:00Z", "tags": []string{"from:owner", "scope:durable"}, "superseded_by": nil},
+		map[string]any{"id": "ch-hash", "title": "Search outage update", "body": "Share the search outage update in #app-followers", "updated_at": "2026-10-01T00:00:00Z", "tags": []string{"from:owner", "scope:durable"}, "superseded_by": nil},
+		map[string]any{"id": "ch-id", "title": "Incident notes", "body": "Post search outage notes in " + followers, "updated_at": "2026-10-01T00:01:00Z", "tags": []string{"scope:durable"}, "superseded_by": nil},
+	)
 	for i := range 8 {
 		payload = append(payload,
 			map[string]any{
@@ -519,14 +532,15 @@ func TestPermissionReadsKeepsRevocationOutsideRankedBound(t *testing.T) {
 		priyaDM   = "D0PRIYADM01"
 		priyaUser = "U0PRIYA0001"
 	)
-	payload := []map[string]any{
-		{"id": "ch-hash", "title": "Search outage update", "body": "Share the search outage update in #app-followers", "updated_at": "2026-10-01T00:00:00Z", "tags": []string{"from:owner", "scope:durable"}, "superseded_by": nil},
-		{"id": "ch-id", "title": "Incident notes", "body": "Post search outage notes in " + followers, "updated_at": "2026-10-01T00:01:00Z", "tags": []string{"scope:durable"}, "superseded_by": nil},
-		{"id": "ch-revoke", "title": "Revoke channel", "body": "Stop posting in " + followers, "updated_at": "2026-10-17T01:00:00Z", "tags": []string{"owner-ruling", "slack-revoke:" + followers}, "superseded_by": nil},
-		{"id": "dm-conv", "title": "Search outage", "body": "Post the search outage summary in " + priyaDM, "updated_at": "2026-10-01T00:00:00Z", "tags": []string{"from:owner", "scope:durable"}, "superseded_by": nil},
-		{"id": "dm-peer", "title": "Priya update", "body": "Tell <@" + priyaUser + "> the search outage is fixed", "updated_at": "2026-10-01T00:01:00Z", "tags": []string{"from:owner", "scope:durable"}, "superseded_by": nil},
-		{"id": "dm-revoke", "title": "Revoke DM", "body": "Stop posting in " + priyaDM, "updated_at": "2026-10-17T01:00:00Z", "tags": []string{"owner-ruling", "slack-revoke:" + priyaUser}, "superseded_by": nil},
-	}
+	payload := make([]map[string]any, 0, 22)
+	payload = append(payload,
+		map[string]any{"id": "ch-hash", "title": "Search outage update", "body": "Share the search outage update in #app-followers", "updated_at": "2026-10-01T00:00:00Z", "tags": []string{"from:owner", "scope:durable"}, "superseded_by": nil},
+		map[string]any{"id": "ch-id", "title": "Incident notes", "body": "Post search outage notes in " + followers, "updated_at": "2026-10-01T00:01:00Z", "tags": []string{"scope:durable"}, "superseded_by": nil},
+		map[string]any{"id": "ch-revoke", "title": "Revoke channel", "body": "Stop posting in " + followers, "updated_at": "2026-10-17T01:00:00Z", "tags": []string{"owner-ruling", "slack-revoke:" + followers}, "superseded_by": nil},
+		map[string]any{"id": "dm-conv", "title": "Search outage", "body": "Post the search outage summary in " + priyaDM, "updated_at": "2026-10-01T00:00:00Z", "tags": []string{"from:owner", "scope:durable"}, "superseded_by": nil},
+		map[string]any{"id": "dm-peer", "title": "Priya update", "body": "Tell <@" + priyaUser + "> the search outage is fixed", "updated_at": "2026-10-01T00:01:00Z", "tags": []string{"from:owner", "scope:durable"}, "superseded_by": nil},
+		map[string]any{"id": "dm-revoke", "title": "Revoke DM", "body": "Stop posting in " + priyaDM, "updated_at": "2026-10-17T01:00:00Z", "tags": []string{"owner-ruling", "slack-revoke:" + priyaUser}, "superseded_by": nil},
+	)
 	for i := range 3 {
 		payload = append(payload,
 			map[string]any{

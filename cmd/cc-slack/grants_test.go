@@ -589,13 +589,14 @@ func TestAnswerCacheForPlaceRanksAndBounds(t *testing.T) {
 	repo := filepath.Join(t.TempDir(), "repo")
 	initFakeGitRepo(t, repo)
 
-	rows := []map[string]any{
-		{"id": "dm-match", "title": "Cache rollout?", "body": "Post the cache migration rollout summary in D0OWNDM0001", "updated_at": "2026-10-01T00:00:00Z", "tags": []string{"from:owner", "scope:durable"}},
-		{"id": "peer-match", "title": "Notify owner", "body": "Tell U0OWNER0001 when done", "retrieval_text": "cache migration", "updated_at": "2026-10-01T00:01:00Z", "tags": []string{"from:owner", "scope:durable"}},
-		{"id": "both-dm", "title": "DM note", "body": "D0OWNDM0001 for U0OWNER0001", "updated_at": "2026-10-16T10:08:00Z", "tags": []string{"from:owner"}},
-		{"id": "tag-peer", "title": "Peer grant", "body": "Allowed", "updated_at": "2026-10-16T10:09:00Z", "tags": []string{"slack-grant:U0OWNER0001"}},
-		{"id": "other-chan", "title": "Other", "body": "Post the cache migration rollout summary in C0OTHER0001", "updated_at": "2026-10-16T10:10:00Z", "tags": []string{"from:owner"}},
-	}
+	rows := make([]map[string]any, 0, 13)
+	rows = append(rows,
+		map[string]any{"id": "dm-match", "title": "Cache rollout?", "body": "Post the cache migration rollout summary in D0OWNDM0001", "updated_at": "2026-10-01T00:00:00Z", "tags": []string{"from:owner", "scope:durable"}},
+		map[string]any{"id": "peer-match", "title": "Notify owner", "body": "Tell U0OWNER0001 when done", "retrieval_text": "cache migration", "updated_at": "2026-10-01T00:01:00Z", "tags": []string{"from:owner", "scope:durable"}},
+		map[string]any{"id": "both-dm", "title": "DM note", "body": "D0OWNDM0001 for U0OWNER0001", "updated_at": "2026-10-16T10:08:00Z", "tags": []string{"from:owner"}},
+		map[string]any{"id": "tag-peer", "title": "Peer grant", "body": "Allowed", "updated_at": "2026-10-16T10:09:00Z", "tags": []string{"slack-grant:U0OWNER0001"}},
+		map[string]any{"id": "other-chan", "title": "Other", "body": "Post the cache migration rollout summary in C0OTHER0001", "updated_at": "2026-10-16T10:10:00Z", "tags": []string{"from:owner"}},
+	)
 	for i := range 8 {
 		rows = append(rows, map[string]any{
 			"id":         fmt.Sprintf("noise-%d", i),

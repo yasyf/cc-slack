@@ -1,6 +1,6 @@
 module github.com/yasyf/cc-slack
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/BurntSushi/toml v1.6.0
@@ -12,11 +12,11 @@ require (
 	github.com/coder/websocket v1.8.15
 	github.com/slack-go/slack v0.29.0
 	github.com/spf13/cobra v1.10.2
-	github.com/yasyf/cc-interact v0.46.1
+	github.com/yasyf/cc-interact v0.47.0
 	github.com/yasyf/daemonkit v0.39.0
 	github.com/yasyf/spawnllm/go v0.17.10
 	golang.org/x/image v0.47.0
-	golang.org/x/sys v0.49.0
+	golang.org/x/sys v0.50.0
 )
 
 require (
