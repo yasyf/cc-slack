@@ -368,85 +368,70 @@ func readTranscriptTail(path string) (transcriptTail, error) {
 }
 
 func (t *transcriptTail) read(line []byte) bool {
-	if bytes.Contains(line, compactBoundary) {
-		var r struct {
-			Type     string `json:"type"`
-			Subtype  string `json:"subtype"`
-			Metadata struct {
-				Trigger   string `json:"trigger"`
-				PreTokens int64  `json:"preTokens"`
-			} `json:"compactMetadata"`
-		}
-		if json.Unmarshal(line, &r) != nil || r.Type != "system" || r.Subtype != "compact_boundary" {
-			return false
-		}
+	if isCompactionRecord(line) {
+		return t.readCompaction(line)
+	}
+	if t.model != "" || (!bytes.Contains(line, assistantRecord) && !bytes.Contains(line, piAssistantRole)) {
+		return false
+	}
+	var r struct {
+		Type        string `json:"type"`
+		IsSidechain bool   `json:"isSidechain"`
+		Message     struct {
+			Role  string `json:"role"`
+			Model string `json:"model"`
+			Usage struct {
+				Input         int64 `json:"input_tokens"`
+				CacheCreation int64 `json:"cache_creation_input_tokens"`
+				CacheRead     int64 `json:"cache_read_input_tokens"`
+				PiInput       int64 `json:"input"`
+				PiCacheRead   int64 `json:"cacheRead"`
+				PiCacheWrite  int64 `json:"cacheWrite"`
+				TotalTokens   int64 `json:"totalTokens"`
+			} `json:"usage"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(line, &r) != nil {
+		return false
+	}
+	u := r.Message.Usage
+	var tokens int64
+	switch {
+	case r.Type == "assistant" && !r.IsSidechain:
+		tokens = u.Input + u.CacheCreation + u.CacheRead
+	case r.Type == "message" && r.Message.Role == "assistant":
+		tokens = cmp.Or(u.PiInput+u.PiCacheRead+u.PiCacheWrite, u.TotalTokens)
+	}
+	if tokens > 0 {
+		t.model, t.context = r.Message.Model, tokens
+	}
+	return false
+}
+
+func (t *transcriptTail) readCompaction(line []byte) bool {
+	var r struct {
+		Type         string `json:"type"`
+		Subtype      string `json:"subtype"`
+		TokensBefore int64  `json:"tokensBefore"`
+		Metadata     struct {
+			Trigger   string `json:"trigger"`
+			PreTokens int64  `json:"preTokens"`
+		} `json:"compactMetadata"`
+	}
+	if json.Unmarshal(line, &r) != nil {
+		return false
+	}
+	switch {
+	case r.Type == "system" && r.Subtype == "compact_boundary":
 		if r.Metadata.Trigger == "auto" {
 			t.point = r.Metadata.PreTokens
 		}
 		return true
-	}
-	if bytes.Contains(line, piCompaction) {
-		var r struct {
-			Type         string `json:"type"`
-			TokensBefore int64  `json:"tokensBefore"`
-		}
-		if json.Unmarshal(line, &r) != nil || r.Type != "compaction" {
-			return false
-		}
+	case r.Type == "compaction":
 		if r.TokensBefore > 0 {
 			t.point = r.TokensBefore
 		}
 		return true
-	}
-	if t.model != "" {
-		return false
-	}
-	if bytes.Contains(line, assistantRecord) {
-		var r struct {
-			Type        string `json:"type"`
-			IsSidechain bool   `json:"isSidechain"`
-			Message     struct {
-				Model string `json:"model"`
-				Usage struct {
-					Input         int64 `json:"input_tokens"`
-					CacheCreation int64 `json:"cache_creation_input_tokens"`
-					CacheRead     int64 `json:"cache_read_input_tokens"`
-				} `json:"usage"`
-			} `json:"message"`
-		}
-		if json.Unmarshal(line, &r) != nil || r.Type != "assistant" || r.IsSidechain {
-			return false
-		}
-		if u := r.Message.Usage; u.Input+u.CacheCreation+u.CacheRead > 0 {
-			t.model, t.context = r.Message.Model, u.Input+u.CacheCreation+u.CacheRead
-		}
-		return false
-	}
-	if bytes.Contains(line, piAssistantRole) {
-		var r struct {
-			Type    string `json:"type"`
-			Message struct {
-				Role  string `json:"role"`
-				Model string `json:"model"`
-				Usage struct {
-					Input       int64 `json:"input"`
-					CacheRead   int64 `json:"cacheRead"`
-					CacheWrite  int64 `json:"cacheWrite"`
-					TotalTokens int64 `json:"totalTokens"`
-				} `json:"usage"`
-			} `json:"message"`
-		}
-		if json.Unmarshal(line, &r) != nil || r.Type != "message" || r.Message.Role != "assistant" {
-			return false
-		}
-		u := r.Message.Usage
-		tokens := u.Input + u.CacheRead + u.CacheWrite
-		if tokens == 0 {
-			tokens = u.TotalTokens
-		}
-		if tokens > 0 {
-			t.model, t.context = r.Message.Model, tokens
-		}
 	}
 	return false
 }

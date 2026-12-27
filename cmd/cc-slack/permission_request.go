@@ -112,13 +112,55 @@ func (p *poller) takePermissionWaiter(waitsID string) (chan waitsAnswer, bool) {
 	return ch, ok
 }
 
+func permissionCardField(fields map[string]any, keys ...string) string {
+	for _, key := range keys {
+		if v, ok := fields[key].(string); ok {
+			if s := strings.TrimSpace(v); s != "" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+func permissionCardFence(s string) string {
+	return "```\n" + strings.ReplaceAll(s, "```", "` ` `") + "\n```"
+}
+
+func permissionInputParts(rawInput json.RawMessage) []string {
+	trimmed := bytes.TrimSpace(rawInput)
+	if len(trimmed) == 0 {
+		return nil
+	}
+	var fields map[string]any
+	if json.Unmarshal(trimmed, &fields) != nil || len(fields) == 0 {
+		if string(trimmed) == "{}" || string(trimmed) == "null" {
+			return nil
+		}
+		return []string{permissionCardFence(string(trimmed))}
+	}
+	var parts []string
+	if command := permissionCardField(fields, "command"); command != "" {
+		if desc := permissionCardField(fields, "description"); desc != "" {
+			parts = append(parts, desc)
+		}
+		return append(parts, permissionCardFence(command))
+	}
+	if target := permissionCardField(fields, "file_path", "path", "target_file"); target != "" {
+		parts = append(parts, "`"+target+"`")
+	}
+	var pretty bytes.Buffer
+	if json.Indent(&pretty, trimmed, "", "  ") == nil {
+		parts = append(parts, permissionCardFence(pretty.String()))
+	}
+	return parts
+}
+
 func permissionCardTitle(toolName string, rawInput json.RawMessage) string {
 	var fields map[string]any
 	if len(rawInput) > 0 && json.Unmarshal(rawInput, &fields) == nil {
-		for _, key := range []string{"file_path", "path", "target_file"} {
-			if target, ok := fields[key].(string); ok && strings.TrimSpace(target) != "" {
-				return clipRunes(fmt.Sprintf("Allow %s on %s?", toolName, filepath.Base(strings.TrimSpace(target))), cardMaxTitleLen)
-			}
+		if target := permissionCardField(fields, "file_path", "path", "target_file"); target != "" {
+			return clipRunes(fmt.Sprintf("Allow %s on %s?", toolName, filepath.Base(target)), cardMaxTitleLen)
 		}
 	}
 	return clipRunes(fmt.Sprintf("Allow %s?", toolName), cardMaxTitleLen)
@@ -129,34 +171,9 @@ func permissionCardBody(toolName string, rawInput json.RawMessage, promptMessage
 	if msg := strings.TrimSpace(promptMessage); msg != "" {
 		parts = append(parts, msg)
 	}
-	trimmed := bytes.TrimSpace(rawInput)
-	var fields map[string]any
-	if len(trimmed) > 0 && json.Unmarshal(trimmed, &fields) == nil && len(fields) > 0 {
-		if command, ok := fields["command"].(string); ok && strings.TrimSpace(command) != "" {
-			if desc, ok := fields["description"].(string); ok && strings.TrimSpace(desc) != "" {
-				parts = append(parts, strings.TrimSpace(desc))
-			}
-			safe := strings.ReplaceAll(strings.TrimSpace(command), "```", "` ` `")
-			parts = append(parts, "```\n"+safe+"\n```")
-			return clipRunes(strings.Join(parts, "\n\n"), permissionBodyMaxRunes)
-		}
-		for _, key := range []string{"file_path", "path", "target_file"} {
-			if target, ok := fields[key].(string); ok && strings.TrimSpace(target) != "" {
-				parts = append(parts, "`"+strings.TrimSpace(target)+"`")
-				break
-			}
-		}
-		var pretty bytes.Buffer
-		if json.Indent(&pretty, trimmed, "", "  ") == nil {
-			safe := strings.ReplaceAll(pretty.String(), "```", "` ` `")
-			parts = append(parts, "```\n"+safe+"\n```")
-		}
-	} else if len(trimmed) > 0 && string(trimmed) != "{}" && string(trimmed) != "null" {
-		safe := strings.ReplaceAll(string(trimmed), "```", "` ` `")
-		parts = append(parts, "```\n"+safe+"\n```")
-	}
+	parts = append(parts, permissionInputParts(rawInput)...)
 	if len(parts) == 0 {
-		return fmt.Sprintf("Tool: `%s`", toolName)
+		return fmt.Sprintf("Tool: %#q", toolName)
 	}
 	return clipRunes(strings.Join(parts, "\n\n"), permissionBodyMaxRunes)
 }

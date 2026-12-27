@@ -38,9 +38,9 @@ func parsePermissionButtons(t *testing.T, rawBlocks string) []parsedActionButton
 	var blocks []struct {
 		Type     string `json:"type"`
 		Elements []struct {
-			Type     string `json:"type"`
-			ActionID string `json:"action_id"`
-			Value    string `json:"value"`
+			Type     string          `json:"type"`
+			ActionID string          `json:"action_id"`
+			Value    string          `json:"value"`
 			Text     json.RawMessage `json:"text"`
 		} `json:"elements"`
 	}
