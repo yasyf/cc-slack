@@ -41,9 +41,7 @@ func parsePermissionButtons(t *testing.T, rawBlocks string) []parsedActionButton
 			Type     string `json:"type"`
 			ActionID string `json:"action_id"`
 			Value    string `json:"value"`
-			Text     struct {
-				Text string `json:"text"`
-			} `json:"text"`
+			Text     json.RawMessage `json:"text"`
 		} `json:"elements"`
 	}
 	if err := json.Unmarshal([]byte(rawBlocks), &blocks); err != nil {
@@ -60,10 +58,16 @@ func parsePermissionButtons(t *testing.T, rawBlocks string) []parsedActionButton
 			}
 			var k askTap
 			_ = json.Unmarshal([]byte(el.Value), &k)
+			var label struct {
+				Text string `json:"text"`
+			}
+			if err := json.Unmarshal(el.Text, &label); err != nil {
+				t.Fatalf("parse button text: %v", err)
+			}
 			out = append(out, parsedActionButton{
 				ActionID: el.ActionID,
 				Value:    el.Value,
-				Text:     el.Text.Text,
+				Text:     label.Text,
 				Tap:      k,
 			})
 		}
@@ -176,7 +180,7 @@ func TestPermissionRequestOtherAnswerReturnsOperatorReason(t *testing.T) {
 	defer cancel()
 	done := dispatchPermissionAsync(ctx, l, "pi-perm-other", t.TempDir(), permissionRequestBody{
 		ToolName:  "Write",
-		ToolInput: json.RawMessage(`{"file_path":"/tmp/doc.md","content":"![](shot.png)\n` + "```chart\n```" + `"}`),
+		ToolInput: json.RawMessage(`{"file_path":"/tmp/doc.md","content":"![](shot.png)\n` + "```chart\\n```" + `"}`),
 	})
 
 	card := waitForPostedPermissionCard(t, l)
