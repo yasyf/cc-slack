@@ -47,6 +47,7 @@ class PackTest(unittest.TestCase):
         cls.agent_plane = sys.modules[f"{cls.package}.agent_plane"]
         cls.session = sys.modules[f"{cls.package}.session"]
         cls.permission = sys.modules[f"{cls.package}.permission"]
+        cls.permission_request = sys.modules[f"{cls.package}.permission_request"]
         cls.proof = sys.modules[f"{cls.package}.slack_comms_need_proof"]
         cls.read_guard = sys.modules[f"{cls.package}.read_before_reply"]
         cls.writes = sys.modules[f"{cls.package}.writes"]
@@ -116,8 +117,8 @@ class PackTest(unittest.TestCase):
 
     def test_discover_pack_loads_every_module_and_hook(self) -> None:
         self.assertEqual(app._state.load_errors, [])
-        self.assertEqual(len(app._state.hooks), 13)
-        for module in ("agent_plane", "common", "drives", "slack_comms_need_proof", "session", "permission", "plain_words", "read_before_reply", "writes"):
+        self.assertEqual(len(app._state.hooks), 17)
+        for module in ("agent_plane", "common", "drives", "slack_comms_need_proof", "session", "permission", "permission_request", "plain_words", "read_before_reply", "writes"):
             self.assertIn(f"{self.package}.{module}", sys.modules)
 
         expected = {
@@ -126,6 +127,10 @@ class PackTest(unittest.TestCase):
             "agent_stop": (Event.SubagentStop, False, False),
             "agent_report": (Event.PostToolUse, True, True),
             "session_record": (Event.SessionStart, True, True),
+            "session_start": (Event.SessionStart, False, True),
+            "pre_compact": (Event.PreCompact, False, True),
+            "channel_check": (Event.Stop, False, True),
+            "pi_permission_request": (Event.PermissionRequest, False, True),
             "slack_writes_need_permission": (Event.PreToolUse, False, True),
             "slack_posts_use_plain_words": (Event.PreToolUse, False, True),
             "comms_never_asks_for_evidence": (Event.PreToolUse, False, True),
@@ -741,6 +746,126 @@ class PackTest(unittest.TestCase):
         )
         revoked_ch_ctx = self.permission.context_of(ch_evt, ch_write, ch_conv, reads=revoked_ch_reads)
         self.assertIsNone(self.permission.RecordedWords().evidence(revoked_ch_ctx))
+
+    def test_pi_session_lifecycle_hooks_fire_and_skip_claude(self) -> None:
+        text = "You are watching #app-followers."
+        envelope = json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}})
+        record = self.stub(stdout=envelope + "\n")
+
+        for provider in ("claude", "cursor"):
+            with mock.patch.dict(os.environ, {"CAPT_HOOK_PROVIDER": provider}):
+                self.assertIsNone(self.session.session_start(mock_event(Event.SessionStart)))
+                self.assertIsNone(self.session.pre_compact(mock_event(Event.PreCompact)))
+                self.assertIsNone(self.session.channel_check(mock_event(Event.Stop)))
+                self.assertFalse(record.exists())
+
+        with mock.patch.dict(os.environ, {"CAPT_HOOK_PROVIDER": "pi"}):
+            res = self.session.session_start(mock_event(Event.SessionStart))
+            self.assertIsNotNone(res)
+            self.assertEqual(res.action, Action.warn)
+            self.assertEqual(res.message, text)
+            self.assertEqual(json.loads(record.read_text())["argv"], ["session-start"])
+
+            record.unlink()
+            self.assertIsNone(self.session.pre_compact(mock_event(Event.PreCompact)))
+            self.assertEqual(json.loads(record.read_text())["argv"], ["pre-compact"])
+
+            record.unlink()
+            self.assertIsNone(self.session.channel_check(mock_event(Event.Stop)))
+            self.assertEqual(json.loads(record.read_text())["argv"], ["channel-check"])
+
+    def test_pi_root_transcript_resolved_from_header_and_registry(self) -> None:
+        root_dir = Path(self.tmp.name) / "pi"
+        root_dir.mkdir()
+        root_file = root_dir / "2026-12-27_root-sid.jsonl"
+        root_lines = [
+            json.dumps({"type": "session", "version": 3, "id": "root-sid", "timestamp": "2026-12-27T00:00:00Z", "cwd": str(root_dir)}),
+            json.dumps({"type": "message", "id": "m1", "timestamp": "2026-12-27T00:00:01Z", "message": {"role": "user", "content": [{"type": "text", "text": f"reply to {self.permission.DANA_URL}"}]}}),
+        ]
+        root_file.write_text("\n".join(root_lines) + "\n")
+
+        child_file = root_dir / "2026-12-27_child-sid.jsonl"
+        child_lines = [
+            json.dumps({"type": "session", "version": 3, "id": "child-sid", "parentSession": str(root_file), "timestamp": "2026-12-27T00:00:02Z", "cwd": str(root_dir)}),
+            json.dumps({"type": "message", "id": "m2", "timestamp": "2026-12-27T00:00:03Z", "message": {"role": "user", "content": [{"type": "text", "text": "status?"}]}}),
+        ]
+        child_file.write_text("\n".join(child_lines) + "\n")
+
+        evt = PreToolUseEvent(
+            _raw={"session_id": "child-sid", "agent_id": "lane-1", "transcript_path": str(child_file), "tool_name": TOOLS + "slack_send", "tool_input": self.permission.DANA},
+            ctx=build_context(),
+        )
+        with mock.patch.dict(os.environ, {"CAPT_HOOK_PROVIDER": "pi"}):
+            resolved_evt, root_id = self.permission.with_root_transcript(evt)
+        self.assertEqual(root_id, "root-sid")
+        self.assertEqual(resolved_evt.ctx.root_path, root_file)
+        self.assertIsNotNone(resolved_evt.ctx.root_transcript)
+        self.assertIn(self.permission.DANA_URL, resolved_evt.ctx.root_transcript.first_prompt or "")
+
+        sessions_dir = Path(self.tmp.name) / "sessions"
+        sessions_dir.mkdir()
+        (sessions_dir / "root-sid.json").write_text(
+            json.dumps({"v": 1, "id": "root-sid", "harness": "pi", "pid": os.getpid(), "cwd": str(root_dir), "session_file": str(root_file), "started_at": "2026-12-27T00:00:00Z"})
+        )
+        child_no_parent = root_dir / "2026-12-27_child2.jsonl"
+        child_no_parent.write_text(json.dumps({"type": "session", "version": 3, "id": "child-2", "timestamp": "2026-12-27T00:00:02Z", "cwd": str(root_dir)}) + "\n")
+        evt_reg = PreToolUseEvent(
+            _raw={"session_id": "child-2", "agent_id": "lane-2", "transcript_path": str(child_no_parent), "tool_name": TOOLS + "slack_send", "tool_input": self.permission.DANA},
+            ctx=build_context(),
+        )
+        with mock.patch.dict(os.environ, {"CAPT_HOOK_PROVIDER": "pi", "AGENT_CORE_SESSIONS_DIR": str(sessions_dir), "PI_PARENT_SESSION_ID": "root-sid"}):
+            resolved_reg, reg_root_id = self.permission.with_root_transcript(evt_reg)
+        self.assertEqual(reg_root_id, "root-sid")
+        self.assertEqual(resolved_reg.ctx.root_path, root_file)
+        self.assertIsNotNone(resolved_reg.ctx.root_transcript)
+
+    def test_pi_channel_orders_and_card_taps_match_agent_core_source(self) -> None:
+        order_payload = json.dumps({"channel_id": self.permission.OWNER_DM, "ts": "1791950000.000100", "text": "go ahead", "operator": True})
+        order_line = f'<channel source="cc-slack" type="slack.message">\n{order_payload}\n</channel>'
+        self.assertIsNotNone(self.permission.ORDER_LINE.fullmatch(order_line))
+
+        tap_payload = json.dumps({"action_ts": "1791950000.000900", "label": "Yes", "question": self.permission.DANA_CARD, "options": ["Yes", "No"]})
+        tap_line = f'<channel source="cc-slack" type="slack.action">\n{tap_payload}\n</channel>'
+        self.assertIsNotNone(self.permission.CARD_TAP_LINE.fullmatch(tap_line))
+
+    def test_pi_permission_request_routes_decisions_and_skips_non_pi(self) -> None:
+        evt = mock_event(Event.PermissionRequest, tool="Bash", command="rm -rf build")
+        record = self.stub(stdout=json.dumps({"action": "allow"}) + "\n")
+
+        for provider in ("claude", "cursor"):
+            with mock.patch.dict(os.environ, {"CAPT_HOOK_PROVIDER": provider}):
+                self.assertIsNone(self.permission_request.pi_permission_request(evt))
+                self.assertFalse(record.exists())
+
+        with mock.patch.dict(os.environ, {"CAPT_HOOK_PROVIDER": "pi"}):
+            res = self.permission_request.pi_permission_request(evt)
+            self.assertIsNotNone(res)
+            self.assertEqual(res.action, Action.allow)
+            called = json.loads(record.read_text())
+            self.assertEqual(called["argv"], ["permission-request"])
+            self.assertEqual(json.loads(called["stdin"])["tool_name"], "Bash")
+
+            self.stub(stdout=json.dumps({"action": "block", "reason": "Denied by operator in Slack: use rg"}) + "\n")
+            res = self.permission_request.pi_permission_request(evt)
+            self.assertIsNotNone(res)
+            self.assertEqual(res.action, Action.block)
+            self.assertEqual(res.message, "Denied by operator in Slack: use rg")
+
+            self.stub(stdout=json.dumps({"action": "block"}) + "\n")
+            res = self.permission_request.pi_permission_request(evt)
+            self.assertIsNotNone(res)
+            self.assertEqual(res.action, Action.block)
+            self.assertEqual(res.message, "Denied by operator in Slack")
+
+            self.stub(stdout=json.dumps({"action": "rewrite", "updated_input": {"command": "ls"}}) + "\n")
+            res = self.permission_request.pi_permission_request(evt)
+            self.assertIsNotNone(res)
+            self.assertEqual(res.action, Action.rewrite)
+            self.assertEqual(res.updated_input, {"command": "ls"})
+
+            for fallback_out in (json.dumps({"action": "fallthrough"}) + "\n", "", "not-json"):
+                self.stub(stdout=fallback_out)
+                self.assertIsNone(self.permission_request.pi_permission_request(evt))
 
 
 if __name__ == "__main__":

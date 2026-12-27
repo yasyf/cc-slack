@@ -25,6 +25,7 @@ import (
 
 	"github.com/yasyf/cc-interact/cmd"
 	"github.com/yasyf/cc-interact/daemon"
+	"github.com/yasyf/cc-interact/delivery"
 )
 
 const (
@@ -49,7 +50,7 @@ type sessionFlags struct {
 }
 
 func (f *sessionFlags) bind(c *cobra.Command) {
-	c.Flags().StringVar(&f.session, "session", os.Getenv("CLAUDE_CODE_SESSION_ID"), "Claude session id (defaults to $CLAUDE_CODE_SESSION_ID)")
+	c.Flags().StringVar(&f.session, "session", cmp.Or(os.Getenv("CLAUDE_CODE_SESSION_ID"), os.Getenv(delivery.PiSessionEnv), os.Getenv(cursorSessionEnv)), "session id (defaults to $CLAUDE_CODE_SESSION_ID, $PI_SESSION_ID, or $CC_SLACK_SESSION_ID)")
 	c.Flags().StringVar(&f.cwd, "cwd", "", "working directory (defaults to the current directory)")
 }
 
@@ -149,6 +150,7 @@ type hookInput struct {
 	TranscriptPath string   `json:"transcript_path"`
 	Trigger        string   `json:"trigger"`
 	Source         string   `json:"source"`
+	TokensBefore   int64    `json:"tokens_before"`
 }
 
 func (in hookInput) session() string {

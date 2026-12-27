@@ -14,6 +14,7 @@ import (
 	"github.com/yasyf/cc-interact/channel"
 	"github.com/yasyf/cc-interact/cmd"
 	"github.com/yasyf/cc-interact/daemon"
+	"github.com/yasyf/cc-interact/delivery"
 )
 
 const (
@@ -32,7 +33,13 @@ var (
 )
 
 func invoke(ctx context.Context, d cmd.Deps, session, scope string, op daemon.Op, body json.RawMessage) (daemon.Reply, error) {
-	return invokeWithPID(ctx, d, session, scope, d.ClaudePID(), op, body)
+	pid := d.ClaudePID()
+	if pid == 0 && session != "" {
+		if entry, found, err := delivery.LookupSession("", session); err == nil && found && entry.Alive() {
+			pid = entry.PID
+		}
+	}
+	return invokeWithPID(ctx, d, session, scope, pid, op, body)
 }
 
 func invokeWithPID(ctx context.Context, d cmd.Deps, session, scope string, pid int, op daemon.Op, body json.RawMessage) (daemon.Reply, error) {

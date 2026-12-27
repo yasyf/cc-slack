@@ -1203,6 +1203,14 @@ func (p *poller) takeWaits(ctx context.Context, id identity, w waitsAnswer) (car
 	if w.settled {
 		return p.settleWaits(ctx, id, w)
 	}
+	if ch, ok := p.takePermissionWaiter(w.tap.ID); ok {
+		answered := w.answeredLine(p.now())
+		p.drawAnswered(ctx, id, w, answered)
+		p.cards.answerDelivered(w.card.channel, w.card.thread, w.tap.ID)
+		p.answerSuperseded(ctx, id, w)
+		ch <- w
+		return cardAnswerResult{Answered: true, Label: w.tap.Label, Other: w.other, At: w.at}, nil
+	}
 	answered := w.answeredLine(p.now())
 	rec := p.recordWaits(ctx, id, w, answered)
 	if rec == tapUndone || rec == tapAsking {
@@ -1407,7 +1415,7 @@ func askedAgain(title, card string) string {
 }
 
 func (p *poller) undoable(id identity, card cardRef, k askTap) bool {
-	if _, drawn := p.cards.cardAt(card.channel, card.ts); permissionAsk(k.ID) || !drawn {
+	if _, drawn := p.cards.cardAt(card.channel, card.ts); permissionAsk(k.ID) || isPiPermissionAsk(k.ID) || !drawn {
 		return false
 	}
 	if len(id.Config.PRLinks.CardCommand) == 0 || k.Other {
@@ -1632,9 +1640,9 @@ func (p *poller) answerElsewhere(ctx context.Context, id identity, named, card, 
 			return p.answerPRCardElsewhere(ctx, id, cardRef{id.DMChannelID, thread, m.TS}, waits, m, label, via, name)
 		}
 	}
-	waits, m, err := p.waitingCard(ctx, id, cardRef{id.DMChannelID, thread, ref.ts})
+	waits, m, err := p.answerableCard(ctx, id, named, card, cardRef{id.DMChannelID, thread, ref.ts})
 	if err != nil {
-		return cardAnswerResult{}, fmt.Errorf("no waiting card %q at %s in your DM: %w", named, card, err)
+		return cardAnswerResult{}, err
 	}
 	p.cards.dropTap(cardRef{id.DMChannelID, thread, m.TS}, replaces)
 	if line, again := withdrawnAgain(m.Tapped, label, via, m.TS); withdrawn && again {
@@ -1712,6 +1720,17 @@ func (p *poller) takeWaitsElsewhere(ctx context.Context, id identity, answer wai
 
 func (p *poller) offAck(ctx context.Context, card cardRef, apply func(context.Context)) {
 	p.taps.run(context.WithoutCancel(ctx), card.channel+"/"+card.ts, apply)
+}
+
+func (p *poller) answerableCard(ctx context.Context, id identity, named, card string, r cardRef) (string, liveMessage, error) {
+	waits, m, err := p.waitingCard(ctx, id, r)
+	if err != nil {
+		return "", liveMessage{}, fmt.Errorf("no waiting card %q at %s in your DM: %w", named, card, err)
+	}
+	if isPiPermissionAsk(waits) {
+		return "", liveMessage{}, fmt.Errorf("permission card %s resolves only from a Slack tap", card)
+	}
+	return waits, m, nil
 }
 
 func (p *poller) waitingCard(ctx context.Context, id identity, r cardRef) (string, liveMessage, error) {
