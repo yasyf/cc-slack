@@ -1253,9 +1253,6 @@ func (p *poller) withdrawWaits(ctx context.Context, id identity, w waitsAnswer) 
 		return cardAnswerResult{}, err
 	}
 	p.react(ctx, id, w.card, cardWithdrawnReaction)
-	if ch, ok := p.takePermissionWaiter(w.tap.ID); ok {
-		ch <- w
-	}
 	return cardAnswerResult{Answered: true, Label: w.tap.Label, Other: true, At: w.at}, nil
 }
 
@@ -1292,9 +1289,6 @@ func (p *poller) settleWaits(ctx context.Context, id identity, w waitsAnswer) (c
 	}
 	p.react(ctx, id, w.card, cardAnsweredReaction)
 	p.answerSuperseded(ctx, id, w)
-	if ch, ok := p.takePermissionWaiter(w.tap.ID); ok {
-		ch <- w
-	}
 	return cardAnswerResult{Answered: true, Label: w.tap.Label, Other: true, At: w.at}, nil
 }
 
@@ -1649,6 +1643,9 @@ func (p *poller) answerElsewhere(ctx context.Context, id identity, named, card, 
 	waits, m, err := p.waitingCard(ctx, id, cardRef{id.DMChannelID, thread, ref.ts})
 	if err != nil {
 		return cardAnswerResult{}, fmt.Errorf("no waiting card %q at %s in your DM: %w", named, card, err)
+	}
+	if isPiPermissionAsk(waits) {
+		return cardAnswerResult{}, fmt.Errorf("permission card %s resolves only from a Slack tap", card)
 	}
 	p.cards.dropTap(cardRef{id.DMChannelID, thread, m.TS}, replaces)
 	if line, again := withdrawnAgain(m.Tapped, label, via, m.TS); withdrawn && again {

@@ -162,9 +162,6 @@ func permissionCardBody(toolName string, rawInput json.RawMessage, promptMessage
 }
 
 func permissionDecisionFromAnswer(ans waitsAnswer, cardTS, waitsID string) permissionDecision {
-	if ans.withdrawn {
-		return permissionDecision{Action: "fallthrough", CardTS: cardTS, Waits: waitsID}
-	}
 	if !ans.other && ans.tap.Label == permissionAllowLabel {
 		return permissionDecision{Action: "allow", CardTS: cardTS, Waits: waitsID}
 	}

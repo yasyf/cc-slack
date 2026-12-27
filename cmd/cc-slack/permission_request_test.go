@@ -206,7 +206,7 @@ func TestPermissionRequestOtherAnswerReturnsOperatorReason(t *testing.T) {
 	}
 }
 
-func TestPermissionRequestCardAnswerOpResolvesWaiter(t *testing.T) {
+func TestPermissionRequestCardAnswerOpRefused(t *testing.T) {
 	l := startDaemon(t)
 	loggedIn(t, l)
 	id, err := loadIdentity(l.ctx, l.srv.DB())
@@ -222,19 +222,42 @@ func TestPermissionRequestCardAnswerOpResolvesWaiter(t *testing.T) {
 	})
 
 	card := waitForPostedPermissionCard(t, l)
-	buttons := parsePermissionButtons(t, card.blocks)
-	waitsID := findButtonByLabel(t, buttons, permissionAllowLabel).Tap.ID
+	allowBtn := findButtonByLabel(t, parsePermissionButtons(t, card.blocks), permissionAllowLabel)
+	waitsID := allowBtn.Tap.ID
+	cardURL := id.permalink(id.DMChannelID, card.ts, cmp.Or(card.threadTS, card.ts))
 
-	l.do(opCardAnswer, map[string]any{
-		"waits": waitsID,
-		"url":   id.permalink(id.DMChannelID, card.ts, cmp.Or(card.threadTS, card.ts)),
-		"label": permissionAllowLabel,
-		"via":   "https://dashboard.local/perm-1",
+	for _, body := range []map[string]any{
+		{"waits": waitsID, "url": cardURL, "label": permissionAllowLabel, "via": "https://dashboard.local/perm-1"},
+		{"url": cardURL, "label": permissionAllowLabel, "via": "https://dashboard.local/perm-1"},
+		{"url": cardURL, "label": "Timed out", "withdrawn": true, "via": cardURL},
+		{"url": cardURL, "label": "Approved elsewhere", "other": true, "settled": true, "via": "https://dashboard.local/perm-1"},
+	} {
+		l.refused(opCardAnswer, body, "resolves only from a Slack tap")
+	}
+
+	select {
+	case reply := <-done:
+		t.Fatalf("permission-request resolved without a Slack tap: %+v", reply)
+	default:
+	}
+	if edits := editsOf(l.slack.edited(), card.ts); len(edits) != 0 {
+		t.Fatalf("card edits = %v, want none after refused card-answer", edits)
+	}
+
+	l.tap(id, cardActionPush{
+		User:      testUser,
+		Channel:   id.DMChannelID,
+		MessageTS: card.ts,
+		ThreadTS:  cmp.Or(card.threadTS, card.ts),
+		ActionID:  allowBtn.ActionID,
+		Value:     allowBtn.Value,
+		ActionTS:  fmt.Sprintf("%d.000400", time.Now().Unix()),
+		Seq:       "001800000100000-perm0004",
 	})
 
 	dec := decodePermissionDecision(t, <-done)
 	if dec.Action != "allow" {
-		t.Fatalf("decision = %+v, want allow", dec)
+		t.Fatalf("decision = %+v, want allow after real Slack tap", dec)
 	}
 }
 

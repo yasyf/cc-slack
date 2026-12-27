@@ -1610,7 +1610,7 @@ func (l *liveCards) numberedPick(channel, thread, text string) (string, cardPick
 	}
 	var open *liveMessage
 	for _, m := range t.messages() {
-		if m == nil || m.TS == "" || m.Tapped != "" || m.Card.Group != "" || len(m.Card.Options) == 0 {
+		if m == nil || m.TS == "" || m.Tapped != "" || m.Card.Group != "" || len(m.Card.Options) == 0 || isPiPermissionAsk(m.Card.Waits) {
 			continue
 		}
 		if _, done := t.Answers[m.Card.Waits]; m.Card.Waits != "" && done {
