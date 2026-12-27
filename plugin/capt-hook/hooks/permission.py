@@ -12,6 +12,7 @@ import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
+from copy import copy
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -26,13 +27,15 @@ from captain_hook.cmd import Cmd
 from captain_hook.conditions import UserSaid
 from captain_hook.context import VERDICT_TIMEOUT_SECONDS, record_decide_failure
 from captain_hook.events import BaseHookEvent, ToolHookEvent
+from captain_hook.harness.pi_transcript import load_pi_transcript
 from captain_hook.prompt import dedent_text
 from captain_hook.tickets import Context, CustomTicketCondition, Deny, Evidence, Holds, Proposal, Reach, Rule, Ticket, Tickets, UserAnswered, holds, store
-from captain_hook.tickets.conditions import found
-from captain_hook.tickets.context import CARD_SERVER, ccn_answer, instruction_words, ruling_evidence, said_evidence, written_at
+from captain_hook.tickets.conditions import approving, found, matches_any
+from captain_hook.tickets.context import CARD_SERVER, Answer, card_answer, ccn_answer, instruction_words, ruling_evidence, said_evidence, written_at
 from captain_hook.tickets.decide import JEV_UNSETTLED, Verdict, cited, decision_stage, quick_verdict, unsure
 from captain_hook.tickets.declare import UNCHECKED
 from captain_hook.tickets.transcript_evidence import EvidenceSession, sessions
+from captain_hook.transcripts import ROOT_TAIL_EVENTS, root_transcript
 from captain_hook.types import And, Or, TCondition
 from captain_hook.util import reqenv
 from captain_hook.util.shell import safe_parse_command_line
@@ -128,8 +131,12 @@ DM_ORDER = "dm-order"
 ASKED_HERE = "the user's own message in the thread this write goes to, read back from Slack"
 DM_LINK = re.compile(r"https://[\w.-]+\.slack\.com/archives/(D[A-Z0-9]{8,})/p(\d{10})(\d{6})(?:\?thread_ts=(\d{10}\.\d{6}))?")
 SLACK_MESSAGE = "slack.message"
+SLACK_ACTION = "slack.action"
 CHANNEL_SERVER = "plugin:cc-slack:channel"
-ORDER_LINE = re.compile(rf'<channel source="(?:{re.escape(CHANNEL_SERVER)}|{re.escape(CARD_SERVER)})"[^>]*\btype="slack\.message"[^>]*>\s*(?P<payload>\{{.*\}})\s*</channel>', re.S)
+AGENT_CORE_SERVER = "cc-slack"
+SESSION_ID_UNSAFE = re.compile(r"[^A-Za-z0-9._-]")
+ORDER_LINE = re.compile(rf'<channel source="(?:{re.escape(CHANNEL_SERVER)}|{re.escape(CARD_SERVER)}|{re.escape(AGENT_CORE_SERVER)})"[^>]*\btype="slack\.message"[^>]*>\s*(?P<payload>\{{.*\}})\s*</channel>', re.S)
+CARD_TAP_LINE = re.compile(rf'<channel source="{re.escape(AGENT_CORE_SERVER)}"[^>]*\btype="slack\.action"[^>]*>\s*(?P<payload>\{{.*\}})\s*</channel>', re.S)
 BOARD_CARD = "board-card:"
 BOARD_SESSION = "board-session:"
 APPROVED = "Yes"
@@ -626,7 +633,7 @@ def written_here(ctx: Context) -> list[Ticket]:
 
 @dataclass(frozen=True, slots=True)
 class Unspent(CustomTicketCondition):
-    within: UserSaid | UserAnswered
+    within: CustomTicketCondition
 
     def evidence(self, ctx: Context) -> list[Evidence] | None:
         spent = {item.id for ticket in store.tickets(KIND, ctx.trees) for item in ticket.evidence}
@@ -809,9 +816,10 @@ class BoardTapped(CustomTicketCondition):
 
 def owner_ledger(evt: BaseHookEvent) -> str:
     drives = Path(reqenv.getenv("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / DRIVES
+    sid = session_id_of(evt)
     for path in sorted(drives.glob("*.json")):
         entry = json.loads(path.read_text())
-        if evt.session_id in entry.get("sessions", ()):
+        if sid in entry.get("sessions", ()):
             return (path.parent / entry["state_dir"] / LEDGER).read_text()
     return ""
 
@@ -885,11 +893,11 @@ class GrantCited(CustomTicketCondition):
         return [ruling_evidence(answer) for answer in answers if OWNER in answer.get("tags", ()) and not answer.get("superseded_by")] or None
 
 
-def channel_texts(source: EvidenceSession) -> list[str]:
+def channel_texts(source: EvidenceSession, contains: str = SLACK_MESSAGE) -> list[str]:
     if source.indexed:
         return [
             record["text"]
-            for record in source.session.query({"kind": "meta_messages", "contains": SLACK_MESSAGE})
+            for record in source.session.query({"kind": "meta_messages", "contains": contains})
             if (record["kind"] == "user" and record["is_meta"] and record["source_tool_use_id"] is None and record["source_tool_assistant_uuid"] is None) or (record["kind"] == "queued" and record["origin"] == "channel")
         ]
     return [
@@ -899,6 +907,36 @@ def channel_texts(source: EvidenceSession) -> list[str]:
         if (isinstance(event, UserEvent) and event.meta.is_meta and event.source_tool_use_id is None and event.source_tool_assistant_uuid is None)
         or (isinstance(event, AttachmentEvent) and isinstance(event.detail, QueuedCommand) and event.detail.origin == "channel")
     ]
+
+
+def channel_card_answers(ctx: Context) -> list[Answer]:
+    with sessions(ctx.sources) as read:
+        texts = [text for source in read if source.prompts_are_user for text in channel_texts(source, SLACK_ACTION)]
+    found: list[Answer] = []
+    for text in texts:
+        if (match := CARD_TAP_LINE.fullmatch(text.strip())) is None:
+            continue
+        payload = json.loads(match["payload"])
+        if isinstance(payload, dict) and (answer := card_answer(payload, None)) is not None:
+            found.append(answer)
+    return found
+
+
+@dataclass(frozen=True, slots=True)
+class ChannelCardAnswered(CustomTicketCondition):
+    patterns: tuple[Any, ...] = ()
+    approved: bool = True
+
+    def __init__(self, *patterns: Any, approved: bool = True) -> None:
+        object.__setattr__(self, "patterns", patterns)
+        object.__setattr__(self, "approved", approved)
+
+    def evidence(self, ctx: Context) -> list[Evidence] | None:
+        return [
+            item
+            for item in channel_card_answers(ctx)
+            if matches_any(self.patterns, item.detail, ctx) and (not self.approved or approving(item))
+        ] or None
 
 
 def order(channel: str, ts: str, text: str, detail: str) -> Evidence:
@@ -968,11 +1006,11 @@ SLACK = Tickets(
         Rule("standing-grant", And(TopLevel(), UnjudgedGrant())),
         Rule("thread-grant", ThreadGrant()),
         Rule("user-linked", Unspent(UserSaid(Linked()))),
-        Rule("asked-user", Or(Unspent(UserAnswered(Named(), Holds("text"), approved=True)), And(NotRevoked(), BoardTapped()))),
+        Rule("asked-user", Or(Unspent(UserAnswered(Named(), Holds("text"), approved=True)), Unspent(ChannelCardAnswered(Named(), Holds("text"), approved=True)), And(NotRevoked(), BoardTapped()))),
         Rule("own-post", OwnPost()),
         Rule(SOLVED_LINE, And(NotRevoked(), SolvedLine())),
         Rule(CLAIM_LINE, And(NotRevoked(), ClaimLine())),
-        Rule("decide", Judged(over=(UserSaid(), UserAnswered(approved=False), OwnerOrdered(), GrantCited(), DmOrdered(), EarlierWords(), StandingGrant(), RecordedWords()))),
+        Rule("decide", Judged(over=(UserSaid(), UserAnswered(approved=False), ChannelCardAnswered(approved=False), OwnerOrdered(), GrantCited(), DmOrdered(), EarlierWords(), StandingGrant(), RecordedWords()))),
     ),
     deny="Ask the user.",
     window=WINDOW,
@@ -1041,8 +1079,106 @@ def refused(write: Write, ctx: Context) -> str:
     return REFUSED.format(board=json.dumps(board_card(card), ensure_ascii=False, indent=2), ask=json.dumps(card, ensure_ascii=False, indent=2))
 
 
+def session_registry_dir() -> Path:
+    env = reqenv.env_map()
+    if explicit := env.get("AGENT_CORE_SESSIONS_DIR"):
+        return Path(explicit)
+    return Path(env.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "agent-core" / "sessions"
+
+
+def sanitize_session_id(session_id: str) -> str:
+    sanitized = SESSION_ID_UNSAFE.sub("_", session_id)
+    return "_" if sanitized in ("", ".", "..") else sanitized
+
+
+def session_registry_entry(session_id: str) -> dict[str, Any] | None:
+    if not session_id:
+        return None
+    path = session_registry_dir() / f"{sanitize_session_id(session_id)}.json"
+    try:
+        entry = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return entry if isinstance(entry, dict) and entry.get("v") == 1 and entry.get("id") else None
+
+
+def pi_session_header(path: Path) -> dict[str, Any] | None:
+    try:
+        with path.open(encoding="utf-8") as handle:
+            first = handle.readline()
+        header = json.loads(first)
+    except (OSError, ValueError):
+        return None
+    return header if isinstance(header, dict) and header.get("type") == "session" and header.get("version") == 3 else None
+
+
+def resolve_root_transcript(evt: BaseHookEvent) -> tuple[Path | None, str | None]:
+    raw = evt._raw or {}
+    current_raw = raw.get("transcript_path")
+    if not current_raw and (entry := session_registry_entry(session_id_of(evt))):
+        current_raw = entry.get("session_file")
+    current = Path(str(current_raw)) if current_raw else None
+
+    parent_raw = raw.get("parent_transcript_path") or reqenv.getenv("PI_PARENT_SESSION_FILE")
+    parent_id = str(raw.get("parent_session_id") or reqenv.getenv("PI_PARENT_SESSION_ID") or "")
+    if not parent_raw and parent_id and (entry := session_registry_entry(parent_id)):
+        parent_raw = entry.get("session_file")
+    if not parent_raw and current and current.is_file() and (header := pi_session_header(current)):
+        if isinstance(parent := header.get("parentSession"), str) and parent:
+            parent_raw = parent
+    if not parent_raw:
+        return None, parent_id or None
+
+    candidate = Path(str(parent_raw))
+    seen: set[Path] = set()
+    root_id = parent_id or None
+    while candidate.is_file():
+        resolved = candidate.resolve()
+        if resolved in seen:
+            break
+        seen.add(resolved)
+        header = pi_session_header(candidate)
+        if header is None:
+            break
+        if isinstance(sid := header.get("id"), str) and sid:
+            root_id = sid
+        if not (isinstance(parent := header.get("parentSession"), str) and parent):
+            break
+        next_path = Path(parent)
+        if not next_path.is_file():
+            break
+        candidate = next_path
+    if not candidate.is_file():
+        return None, root_id
+    if current is not None and current.exists() and candidate.resolve() == current.resolve():
+        return None, root_id
+    return candidate, root_id
+
+
+def with_root_transcript(evt: ToolHookEvent) -> tuple[ToolHookEvent, str | None]:
+    if evt.ctx.root_transcript is not None:
+        return evt, None
+    root_path, root_id = resolve_root_transcript(evt)
+    if root_path is None:
+        return evt, root_id
+    loaded = (
+        load_pi_transcript(root_path, tail=ROOT_TAIL_EVENTS)
+        if reqenv.provider() == "pi" or pi_session_header(root_path) is not None
+        else root_transcript(root_path, ROOT_TAIL_EVENTS)
+    )
+    updated_ctx = copy(evt.ctx)
+    updated_ctx.root_path = root_path
+    updated_ctx.root_transcript = loaded
+    updated_evt = copy(evt)
+    updated_evt.ctx = updated_ctx
+    return updated_evt, root_id
+
+
 def context_of(evt: ToolHookEvent, write: Write, conv: Conversation, *, reads: PermissionReads | None = None) -> Context:
-    ctx = SLACK.context(evt, Proposal(conv.place, write.payload, f"{write.verb} in {conv.where}"))
+    resolved_evt, root_id = with_root_transcript(evt)
+    ctx = SLACK.context(resolved_evt, Proposal(conv.place, write.payload, f"{write.verb} in {conv.where}"))
+    if root_id and root_id not in ctx.trees:
+        ctx = replace(ctx, trees=tuple(dict.fromkeys((*ctx.trees, root_id))))
     ctx.facts[Conversation] = conv
     if reads is not None:
         ctx.facts[PermissionReads] = reads
@@ -1336,10 +1472,10 @@ def owner_answered(question: str, options: list[str] | dict[str, str], label: st
     return [T.assistant(call), T.user(result, toolUseResult={"questions": questions, "answers": {question: label}, "annotations": annotations})]
 
 
-def card_tapped(question: str, label: str, options: tuple[str, ...] = ("Yes", "No"), action_ts: str = "1791950000.000900") -> list[dict[str, Any]]:
+def card_tapped(question: str, label: str, options: tuple[str, ...] = ("Yes", "No"), action_ts: str = "1791950000.000900", *, source: str = "plugin:cc-slack:cc-slack") -> list[dict[str, Any]]:
     payload = json.loads((FIXTURES / "slack_action.json").read_text()) | {"action_ts": action_ts, "label": label, "question": question, "options": list(options)}
-    tap = f'<channel source="plugin:cc-slack:cc-slack" subject_id="s1" type="slack.action">\n{json.dumps(payload, separators=(",", ":"))}\n</channel>'
-    return [T.assistant("asked on the card"), T.user(tap, isMeta=True, origin={"kind": "channel", "server": "plugin:cc-slack:cc-slack"})]
+    tap = f'<channel source="{source}" subject_id="s1" type="slack.action">\n{json.dumps(payload, separators=(",", ":"))}\n</channel>'
+    return [T.assistant("asked on the card"), T.user(tap, isMeta=True, origin={"kind": "channel", "server": source})]
 
 
 def touched(tool: str, **fields: Any) -> list[dict[str, Any]]:
@@ -1901,6 +2037,10 @@ on(
             case(transcript=owner_answered(f'Post this in {PETS}? "another reply"', ["Yes", "No"], "Yes", id="other")) >> DENY,
             case(transcript=owner_answered(DANA_ASKED, ["Yes", "No"], "No", id="dana"), commands=NOT_DM | thread_read(DANA_OPENED, DANA_FOLLOWED_UP)) >> DENY,
             case(transcript=card_tapped(DANA_CARD, "Yes")) >> ALLOW,
+            case(transcript=card_tapped(DANA_CARD, "Yes", source="cc-slack")) >> ALLOW,
+            case(transcript=card_tapped(DANA_CARD, "No", source="cc-slack")) >> DENY,
+            case(transcript=[T.user("status?")], root_transcript=card_tapped(DANA_CARD, "Yes", source="cc-slack"), agent_id="a-lane") >> Rewrite(ticket_agent="a-lane"),
+            case(transcript=card_tapped(DANA_CARD, "Yes", source="cc-slack"), root_transcript=[T.user("status?")], agent_id="a-lane") >> DENY,
             case(transcript=card_tapped(DANA_CARD, "No")) >> DENY,
             case(transcript=card_tapped(DANA_CARD, "No", options=("No", "Yes"))) >> DENY,
             case(transcript=card_tapped(f"Post this in {PETS}?", "Yes")) >> DENY,

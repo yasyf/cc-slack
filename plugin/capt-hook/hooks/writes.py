@@ -100,7 +100,7 @@ def parsed(path: Path, modified: int) -> Permissions:
 
 
 def permissions() -> Permissions:
-    project = resolve_project_dir() or reqenv.getenv("CURSOR_PROJECT_DIR")
+    project = resolve_project_dir() or reqenv.getenv("CURSOR_PROJECT_DIR") or reqenv.getenv("PI_PROJECT_DIR")
     if not project:
         return Permissions()
     for rel in CONFIGS:
@@ -129,7 +129,7 @@ def is_drive_say(name: str | None) -> bool:
 
 def session_id_of(evt: Any) -> str:
     raw = getattr(evt, "_raw", None) or {}
-    return str(raw.get("session_id") or raw.get("conversation_id") or "")
+    return str(raw.get("session_id") or raw.get("conversation_id") or reqenv.getenv("PI_SESSION_ID") or "")
 
 
 def task_words(task: dict[str, str] | str) -> list[str]:

@@ -204,6 +204,28 @@ func TestAMessageAfterTheSessionsCompactBoundaryGetsNoAckAndEndsTheMark(t *testi
 	}
 }
 
+func TestAMessageAfterAPiCompactionRecordGetsNoAckAndEndsTheMark(t *testing.T) {
+	f, thread := compactingDM(t)
+	transcript := compactWithTranscript(t, f)
+	logToTranscript(t, transcript, `{"type":"compaction","id":"c1","tokensBefore":180000}`)
+
+	ownerReplies(f, thread, compactingReply, "ship it")
+	if next := f.tick(); next.IsZero() {
+		t.Fatal("no ack held for a message that arrived while the session was marked compacting")
+	}
+	f.now = f.now.Add(ackWait)
+	f.tick()
+	f.now = f.now.Add(ackWait)
+	f.tick()
+
+	if got := compactionAcks(f); len(got) != 0 {
+		t.Fatalf("acks = %+v, want none once the pi transcript records the compaction", got)
+	}
+	if f.poller.endCompacting(f.ctx, testSubject) {
+		t.Fatal("the session is still marked compacting after its pi compaction record")
+	}
+}
+
 func TestTheTranscriptTailIsTheLastMainAssistantUsageAndTheLastAutoCompaction(t *testing.T) {
 	agentProgress := `{"type":"progress","data":{"message":{"type":"assistant","message":{"model":"claude-sonnet-5-5","usage":{"input_tokens":5,"cache_creation_input_tokens":0,"cache_read_input_tokens":250000}}}}}`
 	sidechain := `{"type":"assistant","isSidechain":true,"message":{"model":"claude-sonnet-5-5","usage":{"input_tokens":5,"cache_creation_input_tokens":0,"cache_read_input_tokens":250000}}}`
@@ -222,6 +244,14 @@ func TestTheTranscriptTailIsTheLastMainAssistantUsageAndTheLastAutoCompaction(t 
 			transcriptTail{model: "claude-fable-5-2", context: 200000}},
 		{"never compacted", []string{bigResult, assistantUsage("claude-opus-5-5", 120000), bigResult},
 			transcriptTail{model: "claude-opus-5-5", context: 120000}},
+		{"pi transcript after compaction", []string{
+			`{"type":"session","version":3,"id":"pi-1","timestamp":"2026-12-27T00:00:00Z","cwd":"/tmp"}`,
+			`{"type":"compaction","id":"c1","tokensBefore":240000}`,
+			`{"type":"message","id":"m1","message":{"role":"assistant","model":"claude-opus-5-5","usage":{"input":1000,"cacheRead":99000,"cacheWrite":5000}}}`,
+		}, transcriptTail{model: "claude-opus-5-5", context: 105000, point: 240000}},
+		{"pi transcript totalTokens fallback", []string{
+			`{"type":"message","id":"m2","message":{"role":"assistant","model":"gemini-4-neon","usage":{"totalTokens":88000}}}`,
+		}, transcriptTail{model: "gemini-4-neon", context: 88000}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got, err := readTranscriptTail(writeTranscript(t, c.lines...))

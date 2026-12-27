@@ -38,6 +38,8 @@ func TestDefaultAgentLabel(t *testing.T) {
 		{"auto detects cursor code remote", "", map[string]string{"CURSOR_CODE_REMOTE": "1"}, "cursor"},
 		{"auto detects cursor agent socket", "", map[string]string{"CURSOR_AGENT_SOCKET": "/run/cursor/api.sock"}, "cursor"},
 		{"auto detects cursor conversation id", "", map[string]string{"CURSOR_CONVERSATION_ID": "conv-1"}, "cursor"},
+		{"auto detects pi session id", "", map[string]string{"PI_SESSION_ID": "pi-1"}, "pi"},
+		{"auto detects pi provider", "", map[string]string{"CAPT_HOOK_PROVIDER": "pi"}, "pi"},
 		{"explicit flag wins over env", "codex", map[string]string{"CC_SLACK_AGENT_LABEL": "cursor"}, "codex"},
 	}
 	for _, tc := range cases {
@@ -759,5 +761,13 @@ func TestCursorPluginConfigsHaveNoForcedOverrides(t *testing.T) {
 				t.Fatalf("%s must not hardcode %s:\n%s", rel, forbidden, text)
 			}
 		}
+	}
+}
+
+func TestResolvePiSession(t *testing.T) {
+	ws := t.TempDir()
+	got, bcID := resolveCursorSession(context.Background(), "", ws, envMap(map[string]string{"PI_SESSION_ID": "pi-sess-42"}), false)
+	if got != "pi-sess-42" || bcID != "" {
+		t.Fatalf("resolveCursorSession(PI_SESSION_ID) = (%q, %q), want (pi-sess-42, '')", got, bcID)
 	}
 }

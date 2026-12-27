@@ -19,11 +19,14 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/yasyf/cc-interact/delivery"
 )
 
 const (
 	agentLabelEnv            = "CC_SLACK_AGENT_LABEL"
 	cursorAgentLabel         = "cursor"
+	piAgentLabel             = "pi"
 	cursorSessionEnv         = "CC_SLACK_SESSION_ID"
 	cursorAgentSocketEnv     = "CURSOR_AGENT_SOCKET"
 	defaultCursorAgentSocket = "/run/cursor/api.sock"
@@ -78,12 +81,19 @@ func isCursorClientName(name string) bool {
 		strings.HasPrefix(lower, cursorAgentLabel+"_")
 }
 
+func inPi(getenv func(string) string) bool {
+	return strings.TrimSpace(getenv(delivery.PiSessionEnv)) != "" || strings.TrimSpace(getenv("CAPT_HOOK_PROVIDER")) == piAgentLabel
+}
+
 func defaultAgentLabel(getenv func(string) string) string {
 	if label := strings.TrimSpace(getenv(agentLabelEnv)); label != "" {
 		return label
 	}
 	if inCursor(getenv) {
 		return cursorAgentLabel
+	}
+	if inPi(getenv) {
+		return piAgentLabel
 	}
 	return ""
 }
@@ -243,7 +253,7 @@ func resolveCursorSession(ctx context.Context, explicit, cwd string, getenv func
 	if explicit != "" {
 		return explicit, bcID
 	}
-	for _, key := range []string{"CLAUDE_CODE_SESSION_ID", cursorSessionEnv, "CURSOR_CONVERSATION_ID", "CURSOR_SESSION_ID"} {
+	for _, key := range []string{"CLAUDE_CODE_SESSION_ID", delivery.PiSessionEnv, cursorSessionEnv, "CURSOR_CONVERSATION_ID", "CURSOR_SESSION_ID"} {
 		if s := strings.TrimSpace(getenv(key)); s != "" {
 			return s, bcID
 		}

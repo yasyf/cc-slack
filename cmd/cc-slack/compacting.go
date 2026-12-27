@@ -23,6 +23,7 @@ import (
 	"github.com/yasyf/cc-interact/agent"
 	"github.com/yasyf/cc-interact/cmd"
 	"github.com/yasyf/cc-interact/daemon"
+	"github.com/yasyf/cc-interact/delivery"
 	"github.com/yasyf/cc-interact/event"
 )
 
@@ -38,8 +39,14 @@ const transcriptTailChunk = 64 << 10
 
 var (
 	compactBoundary = []byte(`"subtype":"compact_boundary"`)
+	piCompaction    = []byte(`"type":"compaction"`)
 	assistantRecord = []byte(`"type":"assistant"`)
+	piAssistantRole = []byte(`"role":"assistant"`)
 )
+
+func isCompactionRecord(buf []byte) bool {
+	return bytes.Contains(buf, compactBoundary) || bytes.Contains(buf, piCompaction)
+}
 
 type preCompactBody struct {
 	Transcript string `json:"transcript"`
@@ -127,7 +134,7 @@ func (p *poller) stillCompacting(ctx context.Context, subjectID string) bool {
 		p.log.Printf("read the transcript of compacting subject %s: %v", subjectID, err)
 		return true
 	}
-	if !bytes.Contains(written, compactBoundary) {
+	if !isCompactionRecord(written) {
 		return true
 	}
 	p.settleCompacting(ctx, subjectID, mark)
@@ -211,7 +218,7 @@ func (p *poller) ackUnseen(ctx context.Context, db *sql.DB, api slackAPI, id ide
 			p.log.Printf("no ack for %s: read the transcript of session subject %s: %v", h.m.Timestamp, subject, err)
 			return
 		}
-		if bytes.Contains(written, compactBoundary) {
+		if isCompactionRecord(written) {
 			p.settleCompacting(ctx, subject, mark)
 			p.log.Printf("no ack for %s: session subject %s finished compacting", h.m.Timestamp, subject)
 			return
@@ -301,11 +308,24 @@ func preCompactCmd(d cmd.Deps) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			body := preCompactBody{Transcript: in.TranscriptPath, Trigger: in.Trigger}
-			if tail, err := readTranscriptTail(in.TranscriptPath); err == nil {
-				body.Context, body.Point = tail.context, compactionPoint(tail, os.Getenv)
+			dir := cwdOr(in.dir())
+			session, _ := resolveCursorSession(ctx, in.session(), dir, os.Getenv, false)
+			transcript := in.TranscriptPath
+			if transcript == "" && session != "" {
+				if entry, found, err := delivery.LookupSession("", session); err == nil && found && entry.SessionFile != nil {
+					transcript = *entry.SessionFile
+				}
 			}
-			_, err = invoke(ctx, d, in.session(), cwdOr(in.dir()), opPreCompact, mustJSON(body))
+			body := preCompactBody{Transcript: transcript, Trigger: in.Trigger}
+			if transcript != "" {
+				if tail, err := readTranscriptTail(transcript); err == nil {
+					body.Context, body.Point = tail.context, compactionPoint(tail, os.Getenv)
+				}
+			}
+			if body.Context == 0 && in.TokensBefore > 0 {
+				body.Context = in.TokensBefore
+			}
+			_, err = invoke(ctx, d, session, dir, opPreCompact, mustJSON(body))
 			return err
 		},
 	}
@@ -365,26 +385,68 @@ func (t *transcriptTail) read(line []byte) bool {
 		}
 		return true
 	}
-	if t.model != "" || !bytes.Contains(line, assistantRecord) {
+	if bytes.Contains(line, piCompaction) {
+		var r struct {
+			Type         string `json:"type"`
+			TokensBefore int64  `json:"tokensBefore"`
+		}
+		if json.Unmarshal(line, &r) != nil || r.Type != "compaction" {
+			return false
+		}
+		if r.TokensBefore > 0 {
+			t.point = r.TokensBefore
+		}
+		return true
+	}
+	if t.model != "" {
 		return false
 	}
-	var r struct {
-		Type        string `json:"type"`
-		IsSidechain bool   `json:"isSidechain"`
-		Message     struct {
-			Model string `json:"model"`
-			Usage struct {
-				Input         int64 `json:"input_tokens"`
-				CacheCreation int64 `json:"cache_creation_input_tokens"`
-				CacheRead     int64 `json:"cache_read_input_tokens"`
-			} `json:"usage"`
-		} `json:"message"`
-	}
-	if json.Unmarshal(line, &r) != nil || r.Type != "assistant" || r.IsSidechain {
+	if bytes.Contains(line, assistantRecord) {
+		var r struct {
+			Type        string `json:"type"`
+			IsSidechain bool   `json:"isSidechain"`
+			Message     struct {
+				Model string `json:"model"`
+				Usage struct {
+					Input         int64 `json:"input_tokens"`
+					CacheCreation int64 `json:"cache_creation_input_tokens"`
+					CacheRead     int64 `json:"cache_read_input_tokens"`
+				} `json:"usage"`
+			} `json:"message"`
+		}
+		if json.Unmarshal(line, &r) != nil || r.Type != "assistant" || r.IsSidechain {
+			return false
+		}
+		if u := r.Message.Usage; u.Input+u.CacheCreation+u.CacheRead > 0 {
+			t.model, t.context = r.Message.Model, u.Input+u.CacheCreation+u.CacheRead
+		}
 		return false
 	}
-	if u := r.Message.Usage; u.Input+u.CacheCreation+u.CacheRead > 0 {
-		t.model, t.context = r.Message.Model, u.Input+u.CacheCreation+u.CacheRead
+	if bytes.Contains(line, piAssistantRole) {
+		var r struct {
+			Type    string `json:"type"`
+			Message struct {
+				Role  string `json:"role"`
+				Model string `json:"model"`
+				Usage struct {
+					Input       int64 `json:"input"`
+					CacheRead   int64 `json:"cacheRead"`
+					CacheWrite  int64 `json:"cacheWrite"`
+					TotalTokens int64 `json:"totalTokens"`
+				} `json:"usage"`
+			} `json:"message"`
+		}
+		if json.Unmarshal(line, &r) != nil || r.Type != "message" || r.Message.Role != "assistant" {
+			return false
+		}
+		u := r.Message.Usage
+		tokens := u.Input + u.CacheRead + u.CacheWrite
+		if tokens == 0 {
+			tokens = u.TotalTokens
+		}
+		if tokens > 0 {
+			t.model, t.context = r.Message.Model, tokens
+		}
 	}
 	return false
 }
