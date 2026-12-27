@@ -112,16 +112,16 @@ def recorded_artifact() -> str | None:
     return target if os.access(target, os.X_OK) else None
 
 
-def call_bin(evt: BaseHookEvent, sub: str, *, timeout: int = 10) -> str | None:
+def call_bin(evt: BaseHookEvent, sub: str, *, timeout: int = 10, payload: dict[str, object] | None = None) -> str | None:
     if daemon_is_down() or not BIN.exists():
         return None
-    payload = json.dumps(evt._raw)
+    raw = json.dumps(evt._raw if payload is None else payload)
     try:
         if artifact := recorded_artifact():
             try:
                 return evt.ctx.call_cli(
                     [artifact, sub],
-                    input=payload,
+                    input=raw,
                     timeout=timeout,
                     env={"BINRUN_PLUGIN_ROOT": str(PLUGIN_ROOT)},
                 )
@@ -129,7 +129,7 @@ def call_bin(evt: BaseHookEvent, sub: str, *, timeout: int = 10) -> str | None:
                 pass
             except subprocess.SubprocessError:
                 return None
-        return evt.ctx.call_cli([str(BIN), sub], input=payload, timeout=timeout, throw=False)
+        return evt.ctx.call_cli([str(BIN), sub], input=raw, timeout=timeout, throw=False)
     except UnicodeDecodeError:
         return None
 

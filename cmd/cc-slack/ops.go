@@ -387,6 +387,7 @@ func (a *app) register(s *daemon.Server) {
 	register(opAnswers, a.handleAnswers)
 	register(opRooms, a.handleRooms)
 	register(opPermissionReads, a.handlePermissionReads)
+	register(opPermissionRequest, a.handlePermissionRequest)
 }
 
 func ok(v any) daemon.Reply {

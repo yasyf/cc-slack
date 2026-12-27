@@ -1203,6 +1203,14 @@ func (p *poller) takeWaits(ctx context.Context, id identity, w waitsAnswer) (car
 	if w.settled {
 		return p.settleWaits(ctx, id, w)
 	}
+	if ch, ok := p.takePermissionWaiter(w.tap.ID); ok {
+		answered := w.answeredLine(p.now())
+		p.drawAnswered(ctx, id, w, answered)
+		p.cards.answerDelivered(w.card.channel, w.card.thread, w.tap.ID)
+		p.answerSuperseded(ctx, id, w)
+		ch <- w
+		return cardAnswerResult{Answered: true, Label: w.tap.Label, Other: w.other, At: w.at}, nil
+	}
 	answered := w.answeredLine(p.now())
 	rec := p.recordWaits(ctx, id, w, answered)
 	if rec == tapUndone || rec == tapAsking {
@@ -1245,6 +1253,9 @@ func (p *poller) withdrawWaits(ctx context.Context, id identity, w waitsAnswer) 
 		return cardAnswerResult{}, err
 	}
 	p.react(ctx, id, w.card, cardWithdrawnReaction)
+	if ch, ok := p.takePermissionWaiter(w.tap.ID); ok {
+		ch <- w
+	}
 	return cardAnswerResult{Answered: true, Label: w.tap.Label, Other: true, At: w.at}, nil
 }
 
@@ -1281,6 +1292,9 @@ func (p *poller) settleWaits(ctx context.Context, id identity, w waitsAnswer) (c
 	}
 	p.react(ctx, id, w.card, cardAnsweredReaction)
 	p.answerSuperseded(ctx, id, w)
+	if ch, ok := p.takePermissionWaiter(w.tap.ID); ok {
+		ch <- w
+	}
 	return cardAnswerResult{Answered: true, Label: w.tap.Label, Other: true, At: w.at}, nil
 }
 
@@ -1407,7 +1421,7 @@ func askedAgain(title, card string) string {
 }
 
 func (p *poller) undoable(id identity, card cardRef, k askTap) bool {
-	if _, drawn := p.cards.cardAt(card.channel, card.ts); permissionAsk(k.ID) || !drawn {
+	if _, drawn := p.cards.cardAt(card.channel, card.ts); permissionAsk(k.ID) || isPiPermissionAsk(k.ID) || !drawn {
 		return false
 	}
 	if len(id.Config.PRLinks.CardCommand) == 0 || k.Other {

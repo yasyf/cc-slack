@@ -47,6 +47,7 @@ class PackTest(unittest.TestCase):
         cls.agent_plane = sys.modules[f"{cls.package}.agent_plane"]
         cls.session = sys.modules[f"{cls.package}.session"]
         cls.permission = sys.modules[f"{cls.package}.permission"]
+        cls.permission_request = sys.modules[f"{cls.package}.permission_request"]
         cls.proof = sys.modules[f"{cls.package}.slack_comms_need_proof"]
         cls.read_guard = sys.modules[f"{cls.package}.read_before_reply"]
         cls.writes = sys.modules[f"{cls.package}.writes"]
@@ -116,8 +117,8 @@ class PackTest(unittest.TestCase):
 
     def test_discover_pack_loads_every_module_and_hook(self) -> None:
         self.assertEqual(app._state.load_errors, [])
-        self.assertEqual(len(app._state.hooks), 16)
-        for module in ("agent_plane", "common", "drives", "slack_comms_need_proof", "session", "permission", "plain_words", "read_before_reply", "writes"):
+        self.assertEqual(len(app._state.hooks), 17)
+        for module in ("agent_plane", "common", "drives", "slack_comms_need_proof", "session", "permission", "permission_request", "plain_words", "read_before_reply", "writes"):
             self.assertIn(f"{self.package}.{module}", sys.modules)
 
         expected = {
@@ -129,6 +130,7 @@ class PackTest(unittest.TestCase):
             "session_start": (Event.SessionStart, False, True),
             "pre_compact": (Event.PreCompact, False, True),
             "channel_check": (Event.Stop, False, True),
+            "pi_permission_request": (Event.PermissionRequest, False, True),
             "slack_writes_need_permission": (Event.PreToolUse, False, True),
             "slack_posts_use_plain_words": (Event.PreToolUse, False, True),
             "comms_never_asks_for_evidence": (Event.PreToolUse, False, True),
@@ -825,6 +827,45 @@ class PackTest(unittest.TestCase):
         tap_payload = json.dumps({"action_ts": "1791950000.000900", "label": "Yes", "question": self.permission.DANA_CARD, "options": ["Yes", "No"]})
         tap_line = f'<channel source="cc-slack" type="slack.action">\n{tap_payload}\n</channel>'
         self.assertIsNotNone(self.permission.CARD_TAP_LINE.fullmatch(tap_line))
+
+    def test_pi_permission_request_routes_decisions_and_skips_non_pi(self) -> None:
+        evt = mock_event(Event.PermissionRequest, tool="Bash", command="rm -rf build")
+        record = self.stub(stdout=json.dumps({"action": "allow"}) + "\n")
+
+        for provider in ("claude", "cursor"):
+            with mock.patch.dict(os.environ, {"CAPT_HOOK_PROVIDER": provider}):
+                self.assertIsNone(self.permission_request.pi_permission_request(evt))
+                self.assertFalse(record.exists())
+
+        with mock.patch.dict(os.environ, {"CAPT_HOOK_PROVIDER": "pi"}):
+            res = self.permission_request.pi_permission_request(evt)
+            self.assertIsNotNone(res)
+            self.assertEqual(res.action, Action.allow)
+            called = json.loads(record.read_text())
+            self.assertEqual(called["argv"], ["permission-request"])
+            self.assertEqual(json.loads(called["stdin"])["tool_name"], "Bash")
+
+            self.stub(stdout=json.dumps({"action": "block", "reason": "Denied by operator in Slack: use rg"}) + "\n")
+            res = self.permission_request.pi_permission_request(evt)
+            self.assertIsNotNone(res)
+            self.assertEqual(res.action, Action.block)
+            self.assertEqual(res.message, "Denied by operator in Slack: use rg")
+
+            self.stub(stdout=json.dumps({"action": "block"}) + "\n")
+            res = self.permission_request.pi_permission_request(evt)
+            self.assertIsNotNone(res)
+            self.assertEqual(res.action, Action.block)
+            self.assertEqual(res.message, "Denied by operator in Slack")
+
+            self.stub(stdout=json.dumps({"action": "rewrite", "updated_input": {"command": "ls"}}) + "\n")
+            res = self.permission_request.pi_permission_request(evt)
+            self.assertIsNotNone(res)
+            self.assertEqual(res.action, Action.rewrite)
+            self.assertEqual(res.updated_input, {"command": "ls"})
+
+            for fallback_out in (json.dumps({"action": "fallthrough"}) + "\n", "", "not-json"):
+                self.stub(stdout=fallback_out)
+                self.assertIsNone(self.permission_request.pi_permission_request(evt))
 
 
 if __name__ == "__main__":
