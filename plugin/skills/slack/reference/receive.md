@@ -75,6 +75,19 @@ under the agent that took over its work.
 On `slack.watch_error`, report the watch and error, then follow the named
 fallback. End a finished watch with `slack_unwatch(watch_id)`.
 
+### Channel tag event rules
+
+slack.message is a new message on this session's watch, and slack.message.acked
+says cc-slack acked one for you: post no ack for it. One with thread_owner is
+that session's to act on unless thread_owner.ended is set. slack.action is your
+operator's tap on this session's card: act on it as the slack skill's
+reference/cards.md says. Each event arrives once: a tag here, else a directive.
+Post status with slack_dm_status, passing a dm message's thread_ts when it
+differs from its ts. slack.watch_error names the fallback. On
+slack.owner_stopped resume the subagent with SendMessage, or slack_unwatch its
+watches and watch again for its successor. On agent.relay SendMessage the named
+agent a wake that names you, with no directive content; repeats are safe.
+
 To follow alerts, incidents or releases in a busy channel, run `cc-slack subscribe --channel <id> --kind <kinds>` instead of `slack_watch`. Each event then arrives as one `slack.feed` line. A flapping Datadog monitor reads as one open and one close, and a release as one line per state.
 
 ## Wait for a reply or triage a burst

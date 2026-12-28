@@ -250,10 +250,13 @@ func TestMCPStdioBridgesToDaemonWithoutHeadersHelper(t *testing.T) {
 		t.Fatalf("got %d replies, want 4: %s", len(replies), out.String())
 	}
 
-	// Verify initialize instructions mention cursor-subscriptions, not channel-ack.
+	// Verify initialize instructions mention cursor-subscriptions, not channel-ack, and stay within the byte ceiling.
 	instr, _ := replies[1]["instructions"].(string)
 	if !strings.Contains(instr, "cursor-subscriptions") || strings.Contains(instr, "channel-ack") {
 		t.Fatalf("instructions = %q, want Cursor guidance without CC channel-ack", instr)
+	}
+	if len(instr) > instructionsCeiling {
+		t.Fatalf("mcp-stdio instructions are %d bytes, over their %d-byte ceiling", len(instr), instructionsCeiling)
 	}
 
 	// Verify slack_send posted as "yasyf (cursor)" and did NOT append CC Monitor receive steps.

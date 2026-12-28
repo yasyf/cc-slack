@@ -21,7 +21,7 @@ import (
 
 const (
 	toolListCeiling     = 14550
-	instructionsCeiling = 1550
+	instructionsCeiling = 600
 )
 
 func TestInstructionsLeaveTheReceiveStepsToAPendingResult(t *testing.T) {
@@ -75,7 +75,7 @@ func TestAResultTeachesTheReceiveStepsOnlyWhenTheChannelIsNotActive(t *testing.T
 }
 
 func TestStandingContextStaysUnderItsCeiling(t *testing.T) {
-	tools, _, instructions, err := channelTools(cmd.Deps{}, testSession, "/scope")
+	tools, _, instructions, err := channelTools(cmd.Deps{}, "01234567-89ab-cdef-0123-456789abcdef", "/scope")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,12 +87,15 @@ func TestStandingContextStaysUnderItsCeiling(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("tool list %d bytes, instructions %d bytes", len(list), len(instructions))
+	toolServerInstructions := toolServerConfig().Instructions
+	t.Logf("tool list %d bytes, channel instructions %d bytes, toolserver instructions %d bytes", len(list), len(instructions), len(toolServerInstructions))
 	if len(list) > toolListCeiling {
 		t.Errorf("tool list is %d bytes, over its %d-byte ceiling; move guidance to the slack skill", len(list), toolListCeiling)
 	}
-	if len(instructions) > instructionsCeiling {
-		t.Errorf("instructions are %d bytes, over their %d-byte ceiling; move guidance to a tool result or the slack skill", len(instructions), instructionsCeiling)
+	for name, got := range map[string]string{"channel": instructions, "toolserver": toolServerInstructions} {
+		if len(got) > instructionsCeiling {
+			t.Errorf("%s instructions are %d bytes, over their %d-byte ceiling; move guidance to a tool result or the slack skill", name, len(got), instructionsCeiling)
+		}
 	}
 }
 
