@@ -75,6 +75,8 @@ under the agent that took over its work.
 On `slack.watch_error`, report the watch and error, then follow the named
 fallback. End a finished watch with `slack_unwatch(watch_id)`.
 
+To follow alerts, incidents or releases in a busy channel, run `cc-slack subscribe --channel <id> --kind <kinds>` instead of `slack_watch`. Each event then arrives as one `slack.feed` line. A flapping Datadog monitor reads as one open and one close, and a release as one line per state.
+
 ## Wait for a reply or triage a burst
 
 The top-level session uses Monitor or tags and never calls `await`. Keep
@@ -108,4 +110,5 @@ Cursor does not use Claude Code Channels (`<channel>` tags) or `channel-ack`.
 
 - **Cursor Cloud Agents:** Prefer the native `cursor-subscriptions` MCP tools (`subscribe_slack_thread` and `subscribe_slack_channel`) to receive thread replies and channel activity without polling. For DM status and steering cards (`slack_dm_status`), the daemon reads the agent's `bcId` from `CURSOR_AGENT_SOCKET` (`/run/cursor/api.sock`) and delivers button taps and DM replies directly to the running agent via `POST /v1/agents/{bcId}/runs` with `delivery: "steer"` (authenticated with `CURSOR_API_KEY` or `[cursor] api_key_env`).
 - **Cursor IDE and `cursor-agent`:** Run `"${CURSOR_PLUGIN_ROOT}/plugin/bin/cc-slack" watch` to stream NDJSON events (`slack.message`, `slack.watch_error`, `slack.action`) for the active Cursor session (resolved from `--session`, `CC_SLACK_SESSION_ID` / `CURSOR_CONVERSATION_ID`, the `sessionStart` hook lease, or workspace binding), or poll explicitly with `slack_thread(since_ts=...)`.
-
+- **Cursor Cloud Agents:** Use `cursor-subscriptions` (`subscribe_slack_thread` / `subscribe_slack_channel`) for watched Slack threads and channels instead of polling or arming a Claude Monitor, and use Cursor's native user-authenticated Slack MCP for private channel/DM reads and search (split-plane auth: `cc-slack` handles `<name> (cursor)` posting and DM steering cards via `CC_SLACK_BOT_TOKEN` + `git config user.email`, with zero rotating `user-token.json` in Cloud VMs). DM steering cards (`slack_dm_status`) and DM replies deliver into the Cloud Agent run automatically via Cursor's `delivery: "steer"` callback (`POST /v1/agents/{bcId}/runs`) when `CURSOR_AGENT_SOCKET`, `CC_SLACK_SOCKET_URL` (`--post-only=false`), and `CURSOR_API_KEY` are configured.
+- **Cursor IDE and `cursor-agent`:** Stream watched events with `cc-slack watch` (resolving the session from env, hook lease, or workspace binding) or read threads with `slack_thread`.

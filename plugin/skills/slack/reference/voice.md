@@ -1,5 +1,7 @@
 # Write a post
 
+Write for a reader with no context. Mention people as `<@U...>`, resolved with `slack_users`. Link every PR, build, issue, and doc as `<url|label>`. State times in local time without a zone label; a query, log line or time in backticks goes out as printed. Never use internal shorthand like lane names, codenames, raw shas, or ids, and call code, files, products and alerts by their proper names, such as `fsync()` or `read_before_reply.py`.
+
 Prepare every `send`, `reply`, `dm-status`, and MCP fallback send in this
 order.
 

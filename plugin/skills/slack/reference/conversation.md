@@ -2,6 +2,8 @@
 
 ## React before you reply
 
+When you pick up a message to act on, call `slack_pickup(channel_id, ts)` to swap the daemon's `eyes` for `construction` and show Slack's working line. When the work ends, or you decide not to act, call `slack_pickup` with `done: true`, which puts on `white_check_mark`. Once real work starts, call `slack_stream` with `recipient` set to the requester; its first call posts in the thread and needs a ticket like a reply.
+
 A message shows where it stands by one reaction: `eyes` once the daemon has
 read it, `construction` once a session has it and is working, and
 `white_check_mark` once the work it asked for is done. A message you pick up
