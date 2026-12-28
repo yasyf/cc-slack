@@ -625,7 +625,7 @@ func TestAWriteUnderCursorAgentOrGrokIsRefusedWithNoTicketWherePermissionsAreOn(
 		{"grok cli, permissions off", "grok", false, false, false},
 		{"grok cli, detached drive verb", "grok", true, true, false},
 	}
-	sleep, err := exec.LookPath("sleep")
+	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -635,11 +635,9 @@ func TestAWriteUnderCursorAgentOrGrokIsRefusedWithNoTicketWherePermissionsAreOn(
 			if err != nil {
 				t.Fatal(err)
 			}
-			bin := filepath.Join(t.TempDir(), tt.cli)
-			if err := os.Symlink(sleep, bin); err != nil {
-				t.Fatal(err)
-			}
-			cli := exec.Command(bin, "60")
+			cli := exec.Command(self, "-test.run=^TestAgentCLIStandIn$")
+			cli.Args[0] = filepath.Join(t.TempDir(), tt.cli)
+			cli.Env = append(os.Environ(), "CC_SLACK_AGENT_CLI_STAND_IN=1")
 			if err := cli.Start(); err != nil {
 				t.Fatal(err)
 			}
@@ -703,6 +701,13 @@ func TestAWriteUnderCursorAgentOrGrokIsRefusedWithNoTicketWherePermissionsAreOn(
 			}
 		})
 	}
+}
+
+func TestAgentCLIStandIn(t *testing.T) {
+	if os.Getenv("CC_SLACK_AGENT_CLI_STAND_IN") == "" {
+		t.Skip("runs only as the agent CLI process TestAWriteUnderCursorAgentOrGrok starts")
+	}
+	time.Sleep(time.Minute)
 }
 
 func TestIsAgentCLINamesCursorAgentAndGrok(t *testing.T) {
