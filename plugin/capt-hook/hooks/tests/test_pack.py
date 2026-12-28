@@ -867,6 +867,35 @@ class PackTest(unittest.TestCase):
                 self.stub(stdout=fallback_out)
                 self.assertIsNone(self.permission_request.pi_permission_request(evt))
 
+    def test_malformed_daemon_writes_without_channel_id_block_before_lookup(self) -> None:
+        parts = {
+            "dm_peer": {"error": "dm-peer needs channel_id (or a Slack url)"},
+            "grants": {"ok": {"answers": []}},
+            "answers": {"ok": {"answers": []}},
+            "ranked_answers": {"ok": {"answers": []}},
+            "rooms": {"ok": {"announced_in": []}},
+        }
+        for tool, extra in (("slack_send", {}), ("slack_reply", {"thread_ts": THREAD["thread_ts"]})):
+            with self.subTest(tool):
+                evt = mock_tool_event(TOOLS + tool, tool_input={"channel": "D0DANA0001", "text": "hello"} | extra)
+                evt._raw |= {"session_id": "fixture", "tool_use_id": "toolu_fixture"}
+                with (
+                    mock.patch.object(self.permission, "cc_slack", return_value=parts) as read,
+                    mock.patch.object(self.permission, "drive_session", return_value=False),
+                    mock.patch.object(self.permission, "unchecked", wraps=self.permission.unchecked) as unchecked_call,
+                    mock.patch.object(self.permission, "named_ticket", wraps=self.permission.named_ticket) as named,
+                    mock.patch.object(self.permission, "kept_ticket") as kept,
+                ):
+                    result = self.permission.slack_writes_need_permission(evt)
+                self.assertEqual(result.action, Action.block)
+                self.assertEqual(result.message, self.permission.UNADDRESSED)
+                self.assertIsNone(result.system_message)
+                self.assertLessEqual(len(result.message.encode("utf-8")), 120)
+                read.assert_not_called()
+                unchecked_call.assert_not_called()
+                named.assert_not_called()
+                kept.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

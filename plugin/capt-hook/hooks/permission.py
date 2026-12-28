@@ -149,6 +149,7 @@ UNREAD = (
     "A Slack write is checked on its literal values, one write per command. Run one `cc-slack` call per Bash command"
     " with literal `--text`, `--file`, and `--blocks` values and no `--ticket` flags."
 )
+UNADDRESSED = "This Slack write names no conversation. Pass `channel_id` (not `channel`) or `url`."
 DRAFTED = (
     "This command writes the `--{flag}` file it sends, and the check reads that file before the command runs, so it would judge"
     " what the file held before. Write the file in its own Bash call first, then send it in the next."
@@ -1281,6 +1282,8 @@ def slack_writes_need_permission(evt: PreToolUseEvent) -> HookResult | None:
         return plan_checked(evt, write)
     if write.fields.get("text_file") in written_files(evt):
         return evt.block(DRAFTED.format(flag="text-file"))
+    if write.daemon and write.verb != "create" and not write.channel.strip():
+        return evt.block(UNADDRESSED)
     resolved = [Conversation(write.channel, write.thread)]
     try:
         return bounded(lambda: (drive_write if drive_session(evt) else judged)(evt, write, resolved))
