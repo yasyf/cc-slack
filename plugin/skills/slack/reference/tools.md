@@ -20,13 +20,12 @@ Call these verbs directly on the CLI (`cc-slack send`, `reply`, `thread`, `histo
 |---|---|
 | Post an approved message | `slack_send(channel_id, text, thread_ts?, files?, blocks?, broadcast?, no_watch?)` |
 | Reply with approved text | `slack_reply(channel_id, thread_ts, text, files?, blocks?, broadcast?, no_watch?)` |
-| Revoke a captain-hook ticket | `slack_revoke(ticket_id)` |
 | Add a reaction | `slack_react(channel_id, ts, name)` |
 | Remove the bot's reaction | `slack_unreact(channel_id, ts, name)` |
 | Replace the text of the bot's own post, and with `files` its files; a card is redrawn through `slack_dm_status` with its card, since an edit with no `blocks` would leave it plain text and is refused | `slack_edit(channel_id, ts, text, thread_ts?, files?, blocks?)` |
 | Delete the bot's own post | `slack_delete(channel_id, ts, thread_ts?)` |
 | Delete or rewrite a reviewed batch of the bot's own posts in the user's DM, archiving each first | CLI only: `cc-slack apply --plan <file> [--dry-run]`, below |
-| Close a waiting card, or a reply card's options, the user answered somewhere else, such as in a thread reply you relay | `slack_card_answer(url, label, via, waits?, other?, settled?)`; the permalink `url` finds the card, whichever session posted it. A reply card's options wait on nothing, so any answer settles it in place and no session is told. `label` is one of its options, or with `other` the user's own words, and `via` is the permalink of where they answered, which the card links. The card collapses to its title and the answer, the asking session gets the answer's `slack.action` as from a tap, the board card resolves, and every post the card supersedes shows the outcome. When the asking session has ended, the card still shows the answer and no session is told. `settled` closes a question that what happened answered, such as the pull request landing, with no `slack.action`. A card answered before, by a tap, its Other field or another surface, keeps that answer: the call returns `answered: false`, `already_answered: true` and that answer as `label`, and the card already shows it, so it needs no second close. Needs no ticket |
+| Close a waiting card, or a reply card's options, the user answered somewhere else, such as in a thread reply you relay | `slack_card_answer(url, label, via, waits?, other?, settled?)`; the permalink `url` finds the card, whichever session posted it. A reply card's options wait on nothing, so any answer settles it in place and no session is told. `label` is one of its options, or with `other` the user's own words, and `via` is the permalink of where they answered, which the card links. The card collapses to its title and the answer, the asking session gets the answer's `slack.action` as from a tap, the board card resolves, and every post the card supersedes shows the outcome. When the asking session has ended, the card still shows the answer and no session is told. `settled` closes a question that what happened answered, such as the pull request landing, with no `slack.action`. A card answered before, by a tap, its Other field or another surface, keeps that answer: the call returns `answered: false`, `already_answered: true` and that answer as `label`, and the card already shows it, so it needs no second close. |
 | Read a thread, with each shared message's original author, channel, text, files and `from_user`, `from_claude` and `from_bot` under `shares`, each image's local `path`, and each button's label under `buttons`; a read Slack rate-limits waits for Slack to answer, and fails, saying how many seconds until it does, only when the limit outlasts the call | `slack_thread(channel_id?, thread_ts, since_ts?, limit?, url?, raw?)`; omit `channel_id` for a thread in your DM; it returns a line per message with its text whole, and `raw` with a message's permalink as `url` returns JSON with that message as Slack sends it, with its blocks and metadata, under `raw` |
 | Read a channel's latest top-level messages, newest first, with reply counts and each button's label under `buttons` | `slack_history(channel_id, limit?, url?, raw?)`; a line per message with its time, `ts`, sender and first line of text, as `slack_thread` prints one; `raw` as for `slack_thread` |
 | Download a file attachment, such as a screenshot, to a local path you can Read (CLI `cc-slack file <permalink or id> [--out <path>]`) | `slack_file(file_id or url, out?)`; without `out` it writes to the daemon's files directory |
@@ -48,7 +47,7 @@ Call these verbs directly on the CLI (`cc-slack send`, `reply`, `thread`, `histo
 `cc-slack apply --plan <file>` cleans up the user's DM in one command. The
 plan is a JSON list of entries with `ts`, `thread_ts`, `permalink`, `verdict`
 (`delete`, `rewrite`, or `keep`), and `new_text` for a rewrite, all in the
-user's DM with the bot. The permission hook passes it with no ticket when
+user's DM with the bot. The permission hook passes it when
 the plan parses and names only those verdicts in one DM. The daemon refuses
 any entry that is not the bot's own post in that DM and logs it, and the
 run goes on. Before each change it appends the message, as Slack returns
@@ -64,10 +63,7 @@ thread and returns its `watch_id`, so replies to your own post reach this
 session like any watched message. A reply from the user arrives as
 operator steering, the same as a prompt. Pass `no_watch: true`, or `--no-watch` to the CLI, only for a
 one-shot post or when an owner subagent watches the thread itself.
-The result reports `posted` and `watched` separately. A repeat of a write
-already posted under its once ticket, the same text to the same channel and
-thread, returns that receipt with `replayed` set and posts nothing; the same
-text to another thread posts.
+The result reports `posted` and `watched` separately.
 
 When the config sets `[doc_cards]`, a link under its `link` prefix in
 `text` gets a Work Object card. `slack_send`, `slack_reply`, and
@@ -180,8 +176,8 @@ outside it.
 
 If a private channel excludes the bot, an approved write invites the bot
 with the user's own Slack token, the one the consent card grants, and
-retries; no ask. The invite carries out only the write its
-ticket covers; reactions never invite.
+retries; no ask. The invite carries out only the approved
+write; reactions never invite.
 
 When that invite fails, the refusal is one line naming the cause, such as
 the consent card to tap, and cc-slack sends nothing. Report that cause

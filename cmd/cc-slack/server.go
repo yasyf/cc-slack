@@ -40,8 +40,6 @@ type app struct {
 	socket    *socketClient
 	transport *transport
 	cardWork  sync.WaitGroup
-	captHook  commandRunner
-	claudeCwd func(ctx context.Context, pid int) (string, error)
 	avatar    avatarPublisher
 	now       func() time.Time
 
@@ -119,8 +117,6 @@ func newApp(newAPI func(token string) slackAPI, alive func(pid int) bool, cache 
 		answers:   newAnswerCache(),
 		owed:      owed,
 		replay:    replay,
-		captHook:  waitingForReinstall(captHookReinstallWait, captHookReinstallPoll, execCommand),
-		claudeCwd: claudeCwd,
 		avatar:    avatars.publish,
 		now:       time.Now,
 		poller:    p,

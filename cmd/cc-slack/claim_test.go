@@ -36,14 +36,14 @@ func TestPostsClaimTheirThreadForTheSession(t *testing.T) {
 	loggedIn(t, l)
 
 	var sent postResult
-	if err := json.Unmarshal(l.post(opSend, map[string]string{"channel_id": testChannel, "text": "PR is up"}).Body, &sent); err != nil {
+	if err := json.Unmarshal(l.do(opSend, map[string]string{"channel_id": testChannel, "text": "PR is up"}).Body, &sent); err != nil {
 		t.Fatal(err)
 	}
 	if sent.ThreadTS != sent.TS {
 		t.Fatalf("send thread_ts = %q, want its own ts %q", sent.ThreadTS, sent.TS)
 	}
 	var replied postResult
-	if err := json.Unmarshal(l.post(opReply, map[string]string{"url": sent.Permalink, "text": "CI is green"}).Body, &replied); err != nil {
+	if err := json.Unmarshal(l.do(opReply, map[string]string{"url": sent.Permalink, "text": "CI is green"}).Body, &replied); err != nil {
 		t.Fatal(err)
 	}
 	if replied.ThreadTS != sent.TS {
@@ -68,7 +68,7 @@ func TestFailedClaimLeavesThePostSucceeded(t *testing.T) {
 	loggedIn(t, l)
 
 	var sent postResult
-	if err := json.Unmarshal(l.post(opSend, map[string]string{"channel_id": testChannel, "text": "PR is up"}).Body, &sent); err != nil {
+	if err := json.Unmarshal(l.do(opSend, map[string]string{"channel_id": testChannel, "text": "PR is up"}).Body, &sent); err != nil {
 		t.Fatal(err)
 	}
 	if !sent.Posted || len(l.slack.sent()) != 1 {

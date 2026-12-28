@@ -154,7 +154,7 @@ func TestReplyAttachesImagesAsTheUser(t *testing.T) {
 	png, gif := writeFile(t, "a.png", pngBytes), writeFile(t, "b.gif", gifBytes)
 
 	var res postResult
-	if err := json.Unmarshal(l.post(opReply, map[string]any{
+	if err := json.Unmarshal(l.do(opReply, map[string]any{
 		"channel_id": testChannel, "thread_ts": testThread, "text": "the map", "files": []string{png, gif},
 	}).Body, &res); err != nil {
 		t.Fatal(err)
@@ -250,7 +250,7 @@ func TestReplyAttachesAnyFileAsTheUser(t *testing.T) {
 	notes, png := writeFile(t, "notes.md", "# reference\n"), writeFile(t, "a.png", pngBytes)
 
 	var res postResult
-	if err := json.Unmarshal(l.post(opReply, map[string]any{
+	if err := json.Unmarshal(l.do(opReply, map[string]any{
 		"channel_id": testChannel, "thread_ts": testThread, "text": "the reference", "files": []string{notes, png},
 	}).Body, &res); err != nil {
 		t.Fatal(err)
@@ -267,11 +267,11 @@ func TestReplyAttachesAnyFileAsTheUser(t *testing.T) {
 func TestBroadcastRefusesFilesThatAreNotImages(t *testing.T) {
 	l := startDaemon(t)
 	loggedIn(t, l)
-	raw, _ := json.Marshal(l.hooked(opReply, map[string]any{
+	raw, _ := json.Marshal(map[string]any{
 		"channel_id": testChannel, "thread_ts": testThread, "text": "landed", "broadcast": true, "files": []string{writeFile(t, "notes.txt", "log")},
-	}))
+	})
 	if _, err := invoke(l.ctx, l.deps, testSession, "/any", opReply, raw); err == nil || !strings.Contains(err.Error(), "nothing was sent") {
-		t.Fatalf("broadcast reply with a text file: %v, want a refusal that hands the ticket back", err)
+		t.Fatalf("broadcast reply with a text file: %v, want a refusal saying nothing was sent", err)
 	}
 	if n := l.slack.callCount("files.getUploadURLExternal"); n != 0 {
 		t.Fatalf("getUploadURLExternal calls = %d after a refused broadcast", n)
@@ -282,12 +282,12 @@ func TestShareFilesReportsAnUnknownTSAsMaybeSent(t *testing.T) {
 	l := startDaemon(t)
 	loggedIn(t, l)
 	l.slack.fail("files.info", slack.SlackErrorResponse{Err: "ratelimited"})
-	raw, _ := json.Marshal(l.hooked(opReply, map[string]any{
+	raw, _ := json.Marshal(map[string]any{
 		"channel_id": testChannel, "thread_ts": testThread, "text": "the log", "files": []string{writeFile(t, "run.log", "boom")},
-	}))
+	})
 	_, err := invoke(l.ctx, l.deps, testSession, "/any", opReply, raw)
 	if err == nil || !strings.Contains(err.Error(), "may be up") || strings.Contains(err.Error(), "nothing was sent") || l.slack.callCount("files.completeUploadExternal") != 1 {
-		t.Fatalf("reply after a failed files.info: %v, want one share and no hand-back", err)
+		t.Fatalf("reply after a failed files.info: %v, want one share and no claim that nothing was sent", err)
 	}
 }
 
@@ -322,7 +322,7 @@ func TestPostsRefuseUnreadableAttachments(t *testing.T) {
 		{huge},
 		{filepath.Join(t.TempDir(), "missing.png")},
 	} {
-		raw, _ := json.Marshal(l.hooked(opSend, map[string]any{"channel_id": testChannel, "text": "hi", "files": files}))
+		raw, _ := json.Marshal(map[string]any{"channel_id": testChannel, "text": "hi", "files": files})
 		if _, err := invoke(l.ctx, l.deps, testSession, "/any", opSend, raw); err == nil || !strings.Contains(err.Error(), "attachment") {
 			t.Fatalf("send with %v: %v", files, err)
 		}

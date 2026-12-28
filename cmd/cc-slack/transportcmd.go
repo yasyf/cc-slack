@@ -18,7 +18,7 @@ func transportCmd() *cobra.Command {
 		Use:   "transport",
 		Short: "Write to Slack as a program that is not a Claude session, through the daemon's transport socket",
 		Long: `Each verb sends one request to the daemon's transport socket and prints its
-JSON answer. It passes through no session, ticket, hook, voice or card
+JSON answer. It passes through no session, hook, voice or card
 placement. --dry-run writes nothing and prints the target, the sender and the
 final text and blocks.`,
 	}

@@ -82,15 +82,6 @@ func currentStep(tasks []task) []string {
 	return nil
 }
 
-func streamWords(plan string, tasks []task) string {
-	words := make([]string, 0, 2*len(tasks)+1)
-	words = append(words, plan)
-	for _, t := range tasks {
-		words = append(words, t.Title, t.Details)
-	}
-	return strings.TrimSpace(strings.Join(words, "\n"))
-}
-
 func fitWorkingLine(s string) string {
 	s = strings.Join(strings.Fields(s), " ")
 	r := []rune(s)
@@ -209,26 +200,11 @@ func (a *app) handlePickup(hc daemon.HandlerCtx) daemon.Reply {
 
 func (a *app) startStream(hc daemon.HandlerCtx, api slackAPI, id identity, channelID string, b opBody, chunks []slack.MsgOption) daemon.Reply {
 	options := append(chunks, slack.MsgOptionTS(b.ThreadTS), slack.MsgOptionTaskDisplayMode(slack.TaskDisplayMode(timelineMode)), slack.MsgOptionUsername(id.username()), slack.MsgOptionIconURL(id.AvatarURL))
-	var ticket hookTicket
 	if channelID != id.DMChannelID {
 		if b.Recipient == "" {
 			return fail("stream needs recipient outside your DM with the app: the user id of the person the work is for, which Slack requires in a channel")
 		}
 		options = append(options, slack.MsgOptionRecipientTeamID(id.TeamID), slack.MsgOptionRecipientUserID(b.Recipient))
-		w := write{action: approvePost, named: b.ChannelID, channelID: channelID, threadTS: b.ThreadTS, text: streamWords(b.Plan, b.Tasks)}
-		spent, replay, err := a.authorize(hc, api, id, b.ticketSpend, w)
-		if err != nil {
-			return fail(err.Error())
-		}
-		if replay != nil {
-			res := replay.result(true)
-			res.ThreadTS = b.ThreadTS
-			return ok(streamResult{postResult: res})
-		}
-		if err := a.claimReceipt(hc.Ctx, hc.DB, spent, w); err != nil {
-			return fail(err.Error())
-		}
-		ticket = spent
 	}
 	var ts string
 	err := a.writeAndRetry(hc.Ctx, api, id, channelID, func() (err error) {
@@ -236,16 +212,11 @@ func (a *app) startStream(hc daemon.HandlerCtx, api slackAPI, id identity, chann
 		return err
 	})
 	if err != nil {
-		return fail(a.slackFailed(hc, id, b.ticketSpend, ticket, actionWrite, err))
+		return fail(slackFailed(actionWrite, err))
 	}
 	a.wrote(hc.Ctx, channelID, b.ThreadTS)
-	if ticket.once() {
-		if err := a.saveReceipt(hc.Ctx, hc.DB, receipt{TicketID: ticket.ID, ChannelID: channelID, TS: ts}); err != nil {
-			return fail(fmt.Sprintf("started stream %s but could not record its receipt, so do not start it again: %v", ts, err))
-		}
-	}
 	return ok(streamResult{
-		postResult: postResult{ChannelID: channelID, TS: ts, ThreadTS: b.ThreadTS, TicketID: ticket.ID, Posted: true},
+		postResult: postResult{ChannelID: channelID, TS: ts, ThreadTS: b.ThreadTS, Posted: true},
 		LineError:  setWorkingLine(hc.Ctx, api, id, channelID, b.ThreadTS, workingStatus, currentStep(b.Tasks)),
 	})
 }
@@ -328,7 +299,6 @@ func streamCmd(d cmd.Deps) *cobra.Command {
 		taskFlags []string
 		stop      bool
 		agentName string
-		spend     ticketSpend
 	)
 	c := &cobra.Command{
 		Use:   "stream",
@@ -349,7 +319,6 @@ func streamCmd(d cmd.Deps) *cobra.Command {
 			body["tasks"] = tasks
 			body["stop"] = stop
 			body["agent"] = resolveAgent(agentName, os.Getenv)
-			spend.fill(body)
 			return runOp(c, d, f.sessionFlags, opStream, body)
 		},
 	}
@@ -360,6 +329,5 @@ func streamCmd(d cmd.Deps) *cobra.Command {
 	c.Flags().StringArrayVar(&taskFlags, "task", nil, "a task as id|status|title or id|status|title|details, with status pending, in_progress, complete, or error (repeatable)")
 	c.Flags().BoolVar(&stop, "stop", false, "end the stream")
 	bindAgent(c, &agentName)
-	bindTicket(c, &spend)
 	return c
 }

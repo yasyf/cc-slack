@@ -499,7 +499,7 @@ func TestATextEditOfACardIsRefusedForARedraw(t *testing.T) {
 	edits := len(l.slack.edited())
 
 	for _, channel := range []string{c.id.DMChannelID, testUser} {
-		l.refused(opEdit, l.hooked(opEdit, map[string]any{"channel_id": channel, "ts": c.ts, "text": "Merge #41 before the freeze?"}), "this message draws the card "+c.url()+", and an edit with no blocks replaces its layout and buttons with plain text: redraw it with dm-status")
+		l.refused(opEdit, map[string]any{"channel_id": channel, "ts": c.ts, "text": "Merge #41 before the freeze?"}, "this message draws the card "+c.url()+", and an edit with no blocks replaces its layout and buttons with plain text: redraw it with dm-status")
 	}
 
 	if len(l.slack.edited()) != edits {
@@ -824,7 +824,7 @@ func redrawCard(t *testing.T, l *liveDaemon, c postedCard) {
 func handEdit(t *testing.T, l *liveDaemon, c postedCard, blocks ...map[string]any) {
 	t.Helper()
 	title := map[string]any{"type": "header", "text": map[string]any{"type": "plain_text", "text": "Port, old tree to new: dev #41: Merge it now?"}}
-	l.post(opEdit, map[string]any{"channel_id": testUser, "ts": c.ts, "text": "Port, old tree to new: dev #41: Merge it now?", "blocks": append([]map[string]any{title}, blocks...)})
+	l.do(opEdit, map[string]any{"channel_id": testUser, "ts": c.ts, "text": "Port, old tree to new: dev #41: Merge it now?", "blocks": append([]map[string]any{title}, blocks...)})
 }
 
 func TestAHandEditedCardPostKeepsItsWordsWhenItsCardRedraws(t *testing.T) {
@@ -1940,7 +1940,7 @@ func TestBoardAnswerWithCardCommandSkipsBoardSession(t *testing.T) {
 			Email: "alex@example.com", Image512: "https://avatars/alex.png", DisplayName: "alex",
 		}})
 		l.do(opLogin, map[string]any{
-			"token": "xoxb-test", "email": "alex@example.com", "socket_url": "ws://127.0.0.1:1/live", "repo_root": "/repo", "capt_hook_path": testCaptHook,
+			"token": "xoxb-test", "email": "alex@example.com", "socket_url": "ws://127.0.0.1:1/live", "repo_root": "/repo",
 			"avatar_key_id": "r2-key", "avatar_secret": "r2-secret",
 			"config": map[string]any{"pr_links": map[string]any{"card_command": []string{script}}},
 		})

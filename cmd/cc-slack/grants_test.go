@@ -255,7 +255,7 @@ func TestDaemonPrefillsPermissionCachesAtStartAndServesAnswersOp(t *testing.T) {
 			Email: "alex@example.com", Image512: "https://avatars/alex.png", DisplayName: "alex",
 		}})
 		l.do(opLogin, map[string]string{
-			"token": "xoxb-test", "email": "alex@example.com", "repo_root": repo, "capt_hook_path": testCaptHook,
+			"token": "xoxb-test", "email": "alex@example.com", "repo_root": repo,
 			"avatar_key_id": "r2-key", "avatar_secret": "r2-secret",
 		})
 	})

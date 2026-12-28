@@ -28,16 +28,15 @@ import (
 const sentinelType = "test.sentinel"
 
 type liveDaemon struct {
-	t       *testing.T
-	ctx     context.Context
-	srv     *daemon.Server
-	app     *app
-	slack   *fakeSlack
-	tickets *fakeCaptHook
-	user    *fakeUserToken
-	deps    cmd.Deps
-	port    int
-	subID   string
+	t     *testing.T
+	ctx   context.Context
+	srv   *daemon.Server
+	app   *app
+	slack *fakeSlack
+	user  *fakeUserToken
+	deps  cmd.Deps
+	port  int
+	subID string
 }
 
 func shortHome(t *testing.T) {
@@ -57,23 +56,6 @@ func shortHome(t *testing.T) {
 	t.Setenv(delivery.AgentCoreSessionsDirEnv, filepath.Join(resolved, "sessions"))
 }
 
-func projectWith(t *testing.T, enabled bool) func(context.Context, int) (string, error) {
-	t.Helper()
-	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, ".claude"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, repoConfig), fmt.Appendf(nil, "[permissions]\nenabled = %t\n", enabled), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return func(_ context.Context, pid int) (string, error) {
-		if pid != testPID {
-			return "", fmt.Errorf("claude %d is not the test session", pid)
-		}
-		return dir, nil
-	}
-}
-
 func startDaemon(t *testing.T, setup ...func(*app)) *liveDaemon {
 	t.Helper()
 	shortHome(t)
@@ -88,9 +70,6 @@ func launchDaemon(t *testing.T, setup ...func(*app)) *liveDaemon {
 		a.cardWork.Wait()
 		_ = a.cards.close()
 	})
-	tickets := newFakeCaptHook()
-	a.captHook = tickets.run
-	a.claudeCwd = projectWith(t, true)
 	a.avatar = agentAvatar
 	a.shortcuts.avatar = agentAvatar
 	a.poller.decide = (&fakeJev{pYes: answersLikeJev}).decide
@@ -115,7 +94,7 @@ func launchDaemon(t *testing.T, setup ...func(*app)) *liveDaemon {
 	d := deps()
 	d.EnsureCurrent = func(context.Context) error { return nil }
 	d.ClaudePID = func() int { return testPID }
-	l := &liveDaemon{t: t, ctx: context.Background(), srv: srv, app: a, slack: fs, tickets: tickets, user: user, deps: d}
+	l := &liveDaemon{t: t, ctx: context.Background(), srv: srv, app: a, slack: fs, user: user, deps: d}
 	l.waitReady()
 	reply := l.do(opSessionStart, nil)
 	l.subID, l.port = reply.SubjectID, reply.HTTPPort
@@ -659,5 +638,13 @@ func TestHisDMWithAScreenshotReachesTheSessionWithWhereTheScreenshotIsSaved(t *t
 	}
 	if !strings.Contains(d.line, "It attaches "+chartFile().Path+": whoever acts on it opens each first.") {
 		t.Fatalf("line = %q, want it to name where the screenshot is saved", d.line)
+	}
+}
+
+func (l *liveDaemon) refused(op daemon.Op, body any, want string) {
+	l.t.Helper()
+	raw, _ := json.Marshal(body)
+	if _, err := invoke(l.ctx, l.deps, testSession, "/any", op, raw); err == nil || !strings.Contains(err.Error(), want) {
+		l.t.Fatalf("%s %v: got %v, want an error naming %q", op, body, err, want)
 	}
 }

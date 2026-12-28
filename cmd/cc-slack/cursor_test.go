@@ -204,7 +204,7 @@ api_base = "https://cursor.internal"
 }
 
 func TestMCPStdioBridgesToDaemonWithoutHeadersHelper(t *testing.T) {
-	l := startDaemon(t, func(a *app) { a.claudeCwd = projectWith(t, false) })
+	l := startDaemon(t)
 	loginAs(t, l, "alex")
 
 	ws := t.TempDir()
@@ -597,15 +597,13 @@ func TestLoginPrefersEnvTokenOverSSMAndSupportsPostOnlyModes(t *testing.T) {
 	}
 }
 
-func TestLoginWithoutCaptHookRespectsPermissionsEnabled(t *testing.T) {
+func TestLoginNeedsNoCaptHookEvenWithPermissionsEnabled(t *testing.T) {
 	shortHome(t)
 	emptyBin := t.TempDir()
 	t.Setenv("PATH", emptyBin)
 	t.Setenv(botEnv, "xoxb-cloud-nocapthook")
 	t.Setenv(socketURLEnv, "")
-
-	disabledCfg := writeConfig(t, t.TempDir(), "[permissions]\nenabled = false\n")
-	t.Setenv(configEnv, disabledCfg)
+	t.Setenv(configEnv, writeConfig(t, t.TempDir(), "[permissions]\nenabled = true\n"))
 
 	var live *liveDaemon
 	out, err := runCommand(t, loginCmd, func(context.Context) error {
@@ -618,20 +616,14 @@ func TestLoginWithoutCaptHookRespectsPermissionsEnabled(t *testing.T) {
 		return nil
 	}, "--email", "alex@example.com", "--post-only=true")
 	if err != nil {
-		t.Fatalf("login without capt-hook when permissions disabled: %v", err)
+		t.Fatalf("login without capt-hook when permissions are enabled: %v", err)
 	}
 	var who whoami
 	if err := json.Unmarshal([]byte(out), &who); err != nil {
 		t.Fatalf("decode whoami %q: %v", out, err)
 	}
-	if who.UserID != testUser || who.CaptHookPath != "" {
-		t.Fatalf("whoami = %+v, want user %s and empty capt_hook_path", who, testUser)
-	}
-
-	enabledCfg := writeConfig(t, t.TempDir(), "[permissions]\nenabled = true\n")
-	t.Setenv(configEnv, enabledCfg)
-	if _, err := runCommand(t, loginCmd, func(context.Context) error { return nil }, "--email", "alex@example.com", "--post-only=true"); err == nil || !strings.Contains(err.Error(), captHookBinary) {
-		t.Fatalf("login without capt-hook when permissions enabled = %v, want error naming %s", err, captHookBinary)
+	if who.UserID != testUser || strings.Contains(out, "capt_hook") {
+		t.Fatalf("whoami = %s, want user %s and no capt-hook path", out, testUser)
 	}
 }
 
@@ -705,7 +697,7 @@ func TestIsCursorClientName(t *testing.T) {
 }
 
 func TestMCPStdioAutoDetectsCursorFromClientInfo(t *testing.T) {
-	l := startDaemon(t, func(a *app) { a.claudeCwd = projectWith(t, false) })
+	l := startDaemon(t)
 	loginAs(t, l, "alex")
 
 	runCall := func(t *testing.T, clientInfo, explicitAgent string, env map[string]string, text string) string {

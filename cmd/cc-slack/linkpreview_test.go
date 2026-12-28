@@ -199,7 +199,7 @@ func TestPRPreviewsAreOffWithNoCommand(t *testing.T) {
 func TestOnlyAPostToTheDMReadsTheRows(t *testing.T) {
 	rows := fakePRRows(t, readyRow(41))
 	l := previewingDaemon(t, rows.argv, "acme/app#41")
-	l.post(opSend, map[string]string{"channel_id": testChannel, "text": "See " + testPR})
+	l.do(opSend, map[string]string{"channel_id": testChannel, "text": "See " + testPR})
 	if post := lastPost(l); post.attachments != "" {
 		t.Fatalf("a post outside the DM drew %s", post.attachments)
 	}
@@ -357,7 +357,7 @@ func TestBuildPreviewsShareTheLimitWithPRs(t *testing.T) {
 		Email: "alex@example.com", Image512: "https://avatars/alex.png", DisplayName: "alex",
 	}})
 	l.do(opLogin, map[string]any{
-		"token": "xoxb-test", "email": "alex@example.com", "socket_url": "ws://127.0.0.1:1/live", "repo_root": "/repo", "capt_hook_path": testCaptHook,
+		"token": "xoxb-test", "email": "alex@example.com", "socket_url": "ws://127.0.0.1:1/live", "repo_root": "/repo",
 		"avatar_key_id": "r2-key", "avatar_secret": "r2-secret",
 		"config": map[string]any{"github": map[string]string{"token": "ghp-test"}, "buildkite": map[string]string{"token": "bk-test"}, "pr_links": map[string]any{"repos": []string{"acme/app"}, "preview_command": fakePRRows(t, rows...).argv}},
 	})

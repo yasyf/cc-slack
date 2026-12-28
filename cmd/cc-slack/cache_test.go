@@ -549,7 +549,7 @@ func TestThreadOpSeesTheBotsOwnReply(t *testing.T) {
 		return res
 	}
 	readThread()
-	l.post(opReply, map[string]any{"url": permalink, "text": "on it", "no_watch": true})
+	l.do(opReply, map[string]any{"url": permalink, "text": "on it", "no_watch": true})
 	if res := readThread(); len(res.Messages) != 2 || res.Messages[1].Text != "on it" {
 		t.Fatalf("thread after the bot's reply = %+v, want the reply without waiting out the cache", res.Messages)
 	}
@@ -597,7 +597,7 @@ func TestThreadOpWaitsOutARateLimitRatherThanAnswerAnOlderCopy(t *testing.T) {
 		t.Fatalf("first read = %d messages, want the 9 the cache then held", len(cached.Messages))
 	}
 	l.slack.add(testChannel, inThread(his, "his newest message"))
-	l.post(opReply, map[string]any{"url": permalink, "text": "on it", "no_watch": true})
+	l.do(opReply, map[string]any{"url": permalink, "text": "on it", "no_watch": true})
 	l.slack.fail(repliesOf(testChannel, thread), &slack.RateLimitedError{RetryAfter: 10 * time.Second})
 
 	var read threadResult

@@ -27,7 +27,7 @@ To follow alerts, incidents or releases in a busy channel, run `cc-slack subscri
 
 ## Wait for a reply or triage a burst
 
-Never call `await` from a top-level session; keep working or end the turn and let the inbound event wake it. When a background waiter must park on a thread, run a dedicated watcher agent owning the watch (polling `await(agent_id)` in 60-second windows, or with an explicit `timeout_seconds` up to a day) and return the first inbound batch. For a burst, triage each thread once (`reply`, `act`, or `none` with a reason); classification is not permission to send, so every write still needs a ticket.
+Never call `await` from a top-level session; keep working or end the turn and let the inbound event wake it. When a background waiter must park on a thread, run a dedicated watcher agent owning the watch (polling `await(agent_id)` in 60-second windows, or with an explicit `timeout_seconds` up to a day) and return the first inbound batch. For a burst, triage each thread once (`reply`, `act`, or `none` with a reason); classification is not permission to send, so every write still needs the user's permission.
 
 ## Receiving messages in Cursor
 

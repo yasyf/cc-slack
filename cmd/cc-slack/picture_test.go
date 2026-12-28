@@ -96,7 +96,7 @@ func loggedInWithPictures(t *testing.T, l *liveDaemon, endpoint string) {
 		Email: "alex@example.com", Image512: "https://avatars/alex.png", DisplayName: "alex",
 	}})
 	l.do(opLogin, map[string]any{
-		"token": "xoxb-test", "email": "alex@example.com", "socket_url": "ws://127.0.0.1:1/live", "repo_root": "/repo", "capt_hook_path": testCaptHook,
+		"token": "xoxb-test", "email": "alex@example.com", "socket_url": "ws://127.0.0.1:1/live", "repo_root": "/repo",
 		"avatar_key_id": "r2-key", "avatar_secret": "r2-secret",
 		"config": map[string]any{"pictures": map[string]string{"endpoint": endpoint, "bucket": testBucket, "key_id": "pictures-key", "secret": "pictures-secret"}},
 	})

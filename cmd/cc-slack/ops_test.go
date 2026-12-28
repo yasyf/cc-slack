@@ -82,7 +82,7 @@ func loginAs(t *testing.T, l *liveDaemon, displayName string) whoami {
 	}})
 	var who whoami
 	if err := json.Unmarshal(l.do(opLogin, map[string]string{
-		"token": "xoxb-test", "email": "alex@example.com", "socket_url": "ws://127.0.0.1:1/live", "repo_root": "/repo", "capt_hook_path": testCaptHook,
+		"token": "xoxb-test", "email": "alex@example.com", "socket_url": "ws://127.0.0.1:1/live", "repo_root": "/repo",
 		"avatar_key_id": "r2-key", "avatar_secret": "r2-secret",
 	}).Body, &who); err != nil {
 		t.Fatal(err)
@@ -120,7 +120,7 @@ func TestAPostUnfurlsOnlyTheSlackMessagesItLinks(t *testing.T) {
 			l := startDaemon(t)
 			loggedIn(t, l)
 			card := postWaiting(t, l, mergeCard())
-			l.post(opSend, map[string]string{"channel_id": testChannel, "text": tc.text(card)})
+			l.do(opSend, map[string]string{"channel_id": testChannel, "text": tc.text(card)})
 			if posts := slices.DeleteFunc(l.slack.sentTo(testChannel), func(p fakePost) bool { return p.threadTS != "" }); len(posts) != 1 || posts[0].unfurlLinks != tc.want {
 				t.Fatalf("posts = %+v, want one post with unfurl_links=%s", posts, tc.want)
 			}
@@ -132,10 +132,10 @@ func TestAPostInAThreadWritesALinkToTheMessageItIsUnderAsItsWords(t *testing.T) 
 	l := startDaemon(t)
 	loggedIn(t, l)
 	var parent, other postResult
-	if err := json.Unmarshal(l.post(opSend, map[string]any{"channel_id": testChannel, "text": "Which store keeps the tally?"}).Body, &parent); err != nil {
+	if err := json.Unmarshal(l.do(opSend, map[string]any{"channel_id": testChannel, "text": "Which store keeps the tally?"}).Body, &parent); err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal(l.post(opSend, map[string]any{"channel_id": testChannel, "text": "Which cache holds the runs?"}).Body, &other); err != nil {
+	if err := json.Unmarshal(l.do(opSend, map[string]any{"channel_id": testChannel, "text": "Which cache holds the runs?"}).Body, &other); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
@@ -146,7 +146,7 @@ func TestAPostInAThreadWritesALinkToTheMessageItIsUnderAsItsWords(t *testing.T) 
 		{"another message's link", "Asked beside <" + other.Permalink + "|the cache question>", "", "true"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			l.post(opReply, map[string]any{"channel_id": testChannel, "thread_ts": parent.TS, "text": tc.text})
+			l.do(opReply, map[string]any{"channel_id": testChannel, "thread_ts": parent.TS, "text": tc.text})
 			got := lastPost(l)
 			if tc.want != "" && got.text != tc.want || tc.want == "" && !strings.Contains(got.text, other.Permalink) || got.unfurlLinks != tc.unfurl {
 				t.Fatalf("posted %q with unfurl_links=%q, want %q with unfurl_links=%s", got.text, got.unfurlLinks, cmp.Or(tc.want, "the other message's link"), tc.unfurl)
@@ -161,11 +161,11 @@ func TestACardLinkedFromAnotherChannelIsCopiedOncePerThread(t *testing.T) {
 	card := postWaiting(t, l, mergeCard())
 	link := "<" + card.url() + "|the merge card>"
 	var first postResult
-	if err := json.Unmarshal(l.post(opSend, map[string]string{"channel_id": testChannel, "text": "first: " + link}).Body, &first); err != nil {
+	if err := json.Unmarshal(l.do(opSend, map[string]string{"channel_id": testChannel, "text": "first: " + link}).Body, &first); err != nil {
 		t.Fatal(err)
 	}
-	l.post(opReply, map[string]string{"channel_id": testChannel, "thread_ts": first.TS, "text": "again: " + link})
-	l.post(opSend, map[string]string{"channel_id": testChannel, "text": "elsewhere: " + link})
+	l.do(opReply, map[string]string{"channel_id": testChannel, "thread_ts": first.TS, "text": "again: " + link})
+	l.do(opSend, map[string]string{"channel_id": testChannel, "text": "elsewhere: " + link})
 	posts := l.slack.sentTo(testChannel)
 	if len(posts) != 5 {
 		t.Fatalf("posts = %+v, want three lines and a copy of the card in each of their two threads", posts)
@@ -186,7 +186,7 @@ func TestAMessageLinkingOpenCardsMarksEachLinkBeforeItsSectionsAreCut(t *testing
 
 	l.do(opDMStatus, map[string]any{"text": text})
 	status := lastPost(l)
-	l.post(opEdit, map[string]any{"channel_id": testDM, "ts": status.ts, "text": text})
+	l.do(opEdit, map[string]any{"channel_id": testDM, "ts": status.ts, "text": text})
 	edits := l.slack.edited()
 	card := postWaiting(t, l, statusCard{Status: "needs_you", Title: "Land the stack?", Body: text, Options: []string{"Land", "Hold"}, Recommended: "Land", Waits: "land:stack"})
 	drawn := slices.IndexFunc(l.slack.sentTo(testDM), func(p fakePost) bool { return p.ts == card.ts })
@@ -304,7 +304,7 @@ func TestAnAlertLinkInADMCardUnfurls(t *testing.T) {
 func TestAnAlertLinkInAChannelDoesNotUnfurl(t *testing.T) {
 	l := startDaemon(t)
 	loggedIn(t, l)
-	l.post(opSend, map[string]string{"channel_id": testChannel, "text": "The run timeline fails https://acme.sentry.io/issues/4821/"})
+	l.do(opSend, map[string]string{"channel_id": testChannel, "text": "The run timeline fails https://acme.sentry.io/issues/4821/"})
 	if posts := l.slack.sent(); len(posts) != 1 || posts[0].unfurlLinks != "false" {
 		t.Fatalf("posts = %+v, want one post with unfurl_links=false", posts)
 	}
@@ -320,7 +320,7 @@ func TestSlackKeepsAFileNameOnACardOrAPostAsWrittenAndABareURLStaysALink(t *test
 		Options: []string{"Session pass", "New CronJob"}, Recommended: "Session pass",
 		Hints: map[string]string{"New CronJob": "Builds the subcommand in `storage-journal`'s `main.rs`."},
 	}})
-	l.post(opSend, map[string]string{"channel_id": testChannel, "text": "Fixed in `indexing.rs`, see https://example.com/runs/1."})
+	l.do(opSend, map[string]string{"channel_id": testChannel, "text": "Fixed in `indexing.rs`, see https://example.com/runs/1."})
 	cards, posts := l.slack.sentTo(testDM), l.slack.sentTo(testChannel)
 	if len(cards) != 1 || len(posts) != 1 {
 		t.Fatalf("cards = %+v, posts = %+v, want one of each", cards, posts)
@@ -412,7 +412,7 @@ func TestDocsLinksCarryTheCardsTheServiceDraws(t *testing.T) {
 	l := startDaemon(t)
 	l.slack.setUser(&slack.User{ID: testUser, Name: "am", Profile: slack.UserProfile{Email: "alex@example.com", DisplayName: "alex"}})
 	l.do(opLogin, map[string]any{
-		"token": "xoxb-test", "email": "alex@example.com", "socket_url": "ws://127.0.0.1:1/live", "repo_root": "/repo", "capt_hook_path": testCaptHook,
+		"token": "xoxb-test", "email": "alex@example.com", "socket_url": "ws://127.0.0.1:1/live", "repo_root": "/repo",
 		"config": map[string]any{"doc_cards": map[string]string{"link": "https://docs.example.com/", "url": testDocCardsURL}},
 	})
 	design := "https://docs.example.com/design-docs/oncall-bot/"
@@ -424,10 +424,10 @@ func TestDocsLinksCarryTheCardsTheServiceDraws(t *testing.T) {
 	}
 	l.slack.cards = []slack.WorkObjectEntity{card}
 	text := "read <" + design + "|this design-doc link>"
-	l.post(opSend, map[string]string{"channel_id": testChannel, "text": text})
-	l.post(opSend, map[string]string{"channel_id": testChannel, "text": "no docs here: <https://example.com|x>"})
+	l.do(opSend, map[string]string{"channel_id": testChannel, "text": text})
+	l.do(opSend, map[string]string{"channel_id": testChannel, "text": "no docs here: <https://example.com|x>"})
 	l.slack.fail("doc-cards", errors.New("doc-cards answered 502 Bad Gateway"))
-	l.post(opSend, map[string]string{"channel_id": testChannel, "text": text})
+	l.do(opSend, map[string]string{"channel_id": testChannel, "text": text})
 	posts := l.slack.sent()
 	if len(posts) != 3 {
 		t.Fatalf("posts = %+v, want three", posts)
@@ -455,7 +455,7 @@ func TestDocsLinksCarryNoCardsWithoutTheService(t *testing.T) {
 	l := startDaemon(t)
 	loggedIn(t, l)
 	l.slack.cards = []slack.WorkObjectEntity{{URL: "https://docs.example.com/x/"}}
-	l.post(opSend, map[string]string{"channel_id": testChannel, "text": "read <https://docs.example.com/x/|this>"})
+	l.do(opSend, map[string]string{"channel_id": testChannel, "text": "read <https://docs.example.com/x/|this>"})
 	if len(l.slack.asked) != 0 {
 		t.Fatalf("asked %q, want no doc-cards call without [doc_cards]", l.slack.asked)
 	}
@@ -503,7 +503,7 @@ func TestSendReplyReactAndThread(t *testing.T) {
 	loggedIn(t, l)
 
 	var sent postResult
-	if err := json.Unmarshal(l.post(opSend, map[string]string{"channel_id": testChannel, "text": "PR is up"}).Body, &sent); err != nil {
+	if err := json.Unmarshal(l.do(opSend, map[string]string{"channel_id": testChannel, "text": "PR is up"}).Body, &sent); err != nil {
 		t.Fatal(err)
 	}
 	link := "https://acme.slack.com/archives/C1/p" + strings.ReplaceAll(sent.TS, ".", "")
@@ -511,7 +511,7 @@ func TestSendReplyReactAndThread(t *testing.T) {
 		t.Fatalf("permalink = %q, want %q", sent.Permalink, link)
 	}
 	var replied postResult
-	if err := json.Unmarshal(l.post(opReply, map[string]string{"url": sent.Permalink, "text": "CI is green", "agent": "claude"}).Body, &replied); err != nil {
+	if err := json.Unmarshal(l.do(opReply, map[string]string{"url": sent.Permalink, "text": "CI is green", "agent": "claude"}).Body, &replied); err != nil {
 		t.Fatal(err)
 	}
 	if got := l.slack.sent()[0]; got.username != "alex (agent)" {
@@ -520,7 +520,7 @@ func TestSendReplyReactAndThread(t *testing.T) {
 	if got := l.slack.sent()[1]; got.threadTS != sent.TS || got.username != "alex (claude)" {
 		t.Fatalf("reply = %+v, want it in the sent message's thread as alex (claude)", got)
 	}
-	l.refused(opReply, l.hooked(opReply, map[string]string{"url": sent.Permalink, "text": "hi", "agent": "Claude Code"}), "lowercase agent name")
+	l.refused(opReply, map[string]string{"url": sent.Permalink, "text": "hi", "agent": "Claude Code"}, "lowercase agent name")
 	if n := len(l.slack.sent()); n != 2 {
 		t.Fatalf("sent %d messages, want the refused agent name to send nothing", n)
 	}
@@ -720,7 +720,7 @@ func TestARepostOfAReadMessageCarriesOnlyItsOwnWords(t *testing.T) {
 		t.Fatalf("read = %+v, want its own words as text and Slack's preview of the card it links under shares", read)
 	}
 	l.refused(opReply, map[string]string{"channel_id": testUser, "thread_ts": lock.thread, "text": messageText(page)}, cardLinkNamed)
-	l.post(opReply, map[string]string{"channel_id": testUser, "thread_ts": lock.thread, "text": read.Text})
+	l.do(opReply, map[string]string{"channel_id": testUser, "thread_ts": lock.thread, "text": read.Text})
 }
 
 func TestACardLinkedIntoAThreadReadsItsBodyOnceAndItsShowMeTable(t *testing.T) {
@@ -1068,7 +1068,7 @@ func TestAReplyUnderANoWatchPostInTheOperatorsDMGetsEyesAndReachesTheSession(t *
 	loggedIn(t, l)
 
 	var sent postResult
-	if err := json.Unmarshal(l.post(opSend, map[string]any{"channel_id": testUser, "text": "the test lane works", "no_watch": true}).Body, &sent); err != nil {
+	if err := json.Unmarshal(l.do(opSend, map[string]any{"channel_id": testUser, "text": "the test lane works", "no_watch": true}).Body, &sent); err != nil {
 		t.Fatal(err)
 	}
 	ts := fmt.Sprintf("%d.000001", slackTime(sent.TS).Unix()+1)
@@ -1088,10 +1088,10 @@ func TestPostsWatchTheirThreadUnlessToldNotTo(t *testing.T) {
 	loggedIn(t, l)
 
 	var sent, replied, quiet postResult
-	if err := json.Unmarshal(l.post(opSend, map[string]string{"channel_id": testChannel, "text": "from now on we deploy on merge"}).Body, &sent); err != nil {
+	if err := json.Unmarshal(l.do(opSend, map[string]string{"channel_id": testChannel, "text": "from now on we deploy on merge"}).Body, &sent); err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal(l.post(opReply, map[string]string{"url": sent.Permalink, "text": "first one is out"}).Body, &replied); err != nil {
+	if err := json.Unmarshal(l.do(opReply, map[string]string{"url": sent.Permalink, "text": "first one is out"}).Body, &replied); err != nil {
 		t.Fatal(err)
 	}
 	if sent.WatchID == 0 || replied.WatchID != sent.WatchID {
@@ -1107,7 +1107,7 @@ func TestPostsWatchTheirThreadUnlessToldNotTo(t *testing.T) {
 		t.Fatalf("watch = owner %q kind %q %s/%s cursor %s, want a top-level thread watch from the post", owner, kind, channelID, threadTS, cursor)
 	}
 
-	if err := json.Unmarshal(l.post(opSend, map[string]any{"channel_id": testChannel, "text": "fyi", "no_watch": true}).Body, &quiet); err != nil {
+	if err := json.Unmarshal(l.do(opSend, map[string]any{"channel_id": testChannel, "text": "fyi", "no_watch": true}).Body, &quiet); err != nil {
 		t.Fatal(err)
 	}
 	var watches int
@@ -1120,7 +1120,7 @@ func TestPostsWatchTheirThreadUnlessToldNotTo(t *testing.T) {
 
 	stranger := l.deps
 	stranger.ClaudePID = func() int { return testPID + 1 }
-	raw, _ := json.Marshal(l.hooked(opSend, map[string]string{"channel_id": testChannel, "text": "hi"}))
+	raw, _ := json.Marshal(map[string]string{"channel_id": testChannel, "text": "hi"})
 	reply, err := invoke(l.ctx, stranger, "other-session", "/any", opSend, raw)
 	if err != nil {
 		t.Fatalf("watched send from a window that never ran session-start: %v", err)
@@ -1333,11 +1333,11 @@ func TestReplyBroadcastsToTheChannelOnlyWhenAsked(t *testing.T) {
 	loggedIn(t, l)
 
 	var sent postResult
-	if err := json.Unmarshal(l.post(opSend, map[string]string{"channel_id": testChannel, "text": "PR is up"}).Body, &sent); err != nil {
+	if err := json.Unmarshal(l.do(opSend, map[string]string{"channel_id": testChannel, "text": "PR is up"}).Body, &sent); err != nil {
 		t.Fatal(err)
 	}
-	l.post(opReply, map[string]any{"channel_id": testChannel, "thread_ts": sent.TS, "text": "quiet"})
-	l.post(opReply, map[string]any{"channel_id": testChannel, "thread_ts": sent.TS, "text": "landed", "broadcast": true})
+	l.do(opReply, map[string]any{"channel_id": testChannel, "thread_ts": sent.TS, "text": "quiet"})
+	l.do(opReply, map[string]any{"channel_id": testChannel, "thread_ts": sent.TS, "text": "landed", "broadcast": true})
 	if posts := l.slack.sent(); posts[1].broadcast || !posts[2].broadcast || posts[2].threadTS != sent.TS {
 		t.Fatalf("posts = %+v, want only the second reply broadcast", posts)
 	}
@@ -1354,7 +1354,7 @@ func TestPostAndReactJoinAPublicChannelAndRetryOnce(t *testing.T) {
 
 	l.slack.fail("chat.postMessage", slack.SlackErrorResponse{Err: "not_in_channel"})
 	var sent postResult
-	if err := json.Unmarshal(l.post(opSend, map[string]string{"channel_id": testChannel, "text": "PR is up"}).Body, &sent); err != nil {
+	if err := json.Unmarshal(l.do(opSend, map[string]string{"channel_id": testChannel, "text": "PR is up"}).Body, &sent); err != nil {
 		t.Fatal(err)
 	}
 	l.slack.fail("reactions.add", slack.SlackErrorResponse{Err: "not_in_channel"})
@@ -1372,7 +1372,7 @@ func TestPinPinsAMessageOnceAndAnswersOkWhenItIsAlreadyPinned(t *testing.T) {
 	loggedIn(t, l)
 
 	var sent postResult
-	if err := json.Unmarshal(l.post(opSend, map[string]string{"channel_id": testChannel, "text": "Waiting on you"}).Body, &sent); err != nil {
+	if err := json.Unmarshal(l.do(opSend, map[string]string{"channel_id": testChannel, "text": "Waiting on you"}).Body, &sent); err != nil {
 		t.Fatal(err)
 	}
 	l.do(opPin, map[string]string{"url": sent.Permalink})
@@ -1390,7 +1390,7 @@ func TestPostToAHiddenPrivateChannelRefusesWithoutAnAsk(t *testing.T) {
 
 	l.slack.fail("chat.postMessage", slack.SlackErrorResponse{Err: "channel_not_found"})
 	l.slack.fail("conversations.join", slack.SlackErrorResponse{Err: "channel_not_found"})
-	body := l.hooked(opSend, map[string]string{"channel_id": testChannel, "text": "PR is up"})
+	body := map[string]string{"channel_id": testChannel, "text": "PR is up"}
 	raw, _ := json.Marshal(body)
 	_, err := invoke(l.ctx, l.deps, testSession, "/any", opSend, raw)
 	if err == nil || !strings.Contains(err.Error(), "<#"+testChannel+"> is private") || !strings.Contains(err.Error(), errNoClientID.Error()) ||
@@ -1413,7 +1413,7 @@ func TestPostToAHiddenPrivateChannelRefusesWithoutAnAsk(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !res.Posted || len(l.slack.sentTo(testChannel)) != 1 {
-		t.Fatalf("send after the invite = %+v, want it posted under the handed-back ticket", res)
+		t.Fatalf("send after the invite = %+v, want it posted on the retry", res)
 	}
 }
 
@@ -1425,7 +1425,7 @@ func TestPostToAPrivateChannelInvitesTheBotAsTheUser(t *testing.T) {
 	l.slack.fail("chat.postMessage", slack.SlackErrorResponse{Err: "channel_not_found"})
 	l.slack.fail("conversations.join", slack.SlackErrorResponse{Err: "method_not_supported_for_channel_type"})
 	var res postResult
-	if err := json.Unmarshal(l.post(opSend, map[string]string{"channel_id": testChannel, "text": "PR is up"}).Body, &res); err != nil {
+	if err := json.Unmarshal(l.do(opSend, map[string]string{"channel_id": testChannel, "text": "PR is up"}).Body, &res); err != nil {
 		t.Fatal(err)
 	}
 	if !res.Posted || len(l.slack.sentTo(testChannel)) != 1 {
@@ -1445,7 +1445,7 @@ func TestPostSlackRefusesTheBotIsSentAgainAsTheUser(t *testing.T) {
 	user := l.user.as(testUser)
 
 	l.slack.fail("chat.postMessage", slack.SlackErrorResponse{Err: "restricted_action"})
-	body := l.hooked(opSend, map[string]string{"channel_id": testChannel, "text": "deploy is out"})
+	body := map[string]string{"channel_id": testChannel, "text": "deploy is out"}
 	var res postResult
 	if err := json.Unmarshal(l.do(opSend, body).Body, &res); err != nil {
 		t.Fatal(err)
@@ -1453,9 +1453,6 @@ func TestPostSlackRefusesTheBotIsSentAgainAsTheUser(t *testing.T) {
 	posts := user.sentTo(testChannel)
 	if !res.Posted || !res.AsUser || len(posts) != 1 || posts[0].text != "_(Alex's Agent)_ deploy is out" || len(l.slack.sentTo(testChannel)) != 0 {
 		t.Fatalf("send = %+v, posts as the user %+v, want one marked post as the user and none as the bot", res, posts)
-	}
-	if spends := l.tickets.committed(field(body, "ticket_id")); len(spends) != 1 {
-		t.Fatalf("committed spends = %+v, want the post as the user to spend the ticket", spends)
 	}
 }
 
@@ -1478,10 +1475,10 @@ func TestUserTokenWithoutWriteScopesAsksForConsentAgain(t *testing.T) {
 
 	l.slack.fail("chat.postMessage", slack.SlackErrorResponse{Err: "restricted_action"})
 	user.fail("chat.postMessage", slack.SlackErrorResponse{Err: "missing_scope"})
-	body := l.hooked(opSend, map[string]string{"channel_id": testChannel, "text": "deploy is out"})
+	body := map[string]string{"channel_id": testChannel, "text": "deploy is out"}
 	raw, _ := json.Marshal(body)
-	if _, err := invoke(l.ctx, l.deps, testSession, "/any", opSend, raw); err == nil || !strings.Contains(err.Error(), "tap Allow on the card") || !strings.Contains(err.Error(), "still covers it") {
-		t.Fatalf("send with a read-only user token = %v, want a consent card and the ticket handed back", err)
+	if _, err := invoke(l.ctx, l.deps, testSession, "/any", opSend, raw); err == nil || !strings.Contains(err.Error(), "tap Allow on the card") || !strings.Contains(err.Error(), "nothing was sent") {
+		t.Fatalf("send with a read-only user token = %v, want a consent card and nothing sent", err)
 	}
 	if scopes := consentLink(t, l.slack).Query().Get("user_scope"); !strings.Contains(scopes, "chat:write") || !strings.Contains(scopes, "reactions:write") {
 		t.Fatalf("consent scopes %q, want chat:write and reactions:write", scopes)
@@ -1498,7 +1495,7 @@ func TestSelfInviteNeedsTheLoggedInUsersCredential(t *testing.T) {
 
 	l.slack.fail("chat.postMessage", slack.SlackErrorResponse{Err: "channel_not_found"})
 	l.slack.fail("conversations.join", slack.SlackErrorResponse{Err: "channel_not_found"})
-	l.refused(opSend, l.hooked(opSend, map[string]string{"channel_id": testChannel, "text": "PR is up"}),
+	l.refused(opSend, map[string]string{"channel_id": testChannel, "text": "PR is up"},
 		"inviting it as the user failed (the Slack user token is UOTHER in T1, not "+testUser+" in T1)")
 	if n := user.callCount("conversations.invite"); n != 0 {
 		t.Fatalf("conversations.invite calls = %d, want none with another user's credential", n)
@@ -1520,15 +1517,11 @@ func TestPostToAPersonsDMTheBotCannotJoinNamesTheirGroupDM(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			l := startDaemon(t)
 			loggedIn(t, l)
-			fields := asBody(map[string]string{"channel_id": "D0THEIRDM", "thread_ts": "1800000000.000100", "text": "Fixed: the deploy runs again."})
-			place := placeOf(opReply, fields)
 			if tc.credential {
 				l.user.as(testUser).setDM("D0THEIRDM", "U0REPORTER")
-				place = map[string]string{"channel": "U0REPORTER", "thread": ""}
 			}
 			l.slack.fail("chat.postMessage", slack.SlackErrorResponse{Err: "channel_not_found"})
-			body := l.spending(l.tickets.mint(fakeTicket{tree: testTree, place: place, reach: reachOnce, rule: "asked-owner", fingerprint: fingerprintOf(fields)}), fields)
-			raw, _ := json.Marshal(body)
+			raw, _ := json.Marshal(map[string]string{"channel_id": "D0THEIRDM", "thread_ts": "1800000000.000100", "text": "Fixed: the deploy runs again."})
 			_, err := invoke(l.ctx, l.deps, testSession, "/any", opReply, raw)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("reply in D0THEIRDM = %v, want the group DM route %q", err, tc.want)
@@ -1546,7 +1539,7 @@ func TestExpiringUserTokenIsRenewedBeforeTheInvite(t *testing.T) {
 	l.user.answer = oauthAccess{OK: true, oauthToken: oauthToken{AccessToken: "xoxe.xoxp-renewed", RefreshToken: "xoxe-2", ExpiresIn: 43200}}
 
 	l.slack.fail("conversations.join", slack.SlackErrorResponse{Err: "method_not_supported_for_channel_type"})
-	decodeChange(t, l.post(opChannelJoin, map[string]any{"channel_id": testChannel}))
+	decodeChange(t, l.do(opChannelJoin, map[string]any{"channel_id": testChannel}))
 	if _, _, invites, _ := renewed.channelChanges(); !slices.Equal(invites[testChannel], []string{"UBOT"}) || stale.callCount("conversations.invite") != 0 {
 		t.Fatalf("invites with the renewed token %v, want the bot invited to %s with it alone", invites, testChannel)
 	}
@@ -1565,12 +1558,12 @@ func TestRevokedUserTokenAsksForConsentOnce(t *testing.T) {
 	l.user.as(testUser).fail("auth.test", slack.SlackErrorResponse{Err: "token_revoked"})
 
 	l.slack.fail("conversations.join", slack.SlackErrorResponse{Err: "method_not_supported_for_channel_type"})
-	l.refused(opChannelJoin, l.hooked(opChannelJoin, map[string]any{"channel_id": testChannel}), "tap Allow on the card")
+	l.refused(opChannelJoin, map[string]any{"channel_id": testChannel}, "tap Allow on the card")
 	if _, ok := l.user.stored(); ok {
 		t.Fatal("the revoked token is still stored")
 	}
 	l.slack.fail("conversations.join", slack.SlackErrorResponse{Err: "method_not_supported_for_channel_type"})
-	l.refused(opChannelJoin, l.hooked(opChannelJoin, map[string]any{"channel_id": testChannel}), "tap Allow on the card")
+	l.refused(opChannelJoin, map[string]any{"channel_id": testChannel}, "tap Allow on the card")
 	if cards := l.slack.sentTo("D" + testUser); len(cards) != 1 {
 		t.Fatalf("DM posts = %+v, want one consent card for both refusals", cards)
 	}
@@ -1680,7 +1673,7 @@ func TestUserTokenFailureOtherThanRevocationKeepsTheStoredToken(t *testing.T) {
 	l.user.as(testUser).fail("auth.test", slack.SlackErrorResponse{Err: "account_inactive"})
 
 	l.slack.fail("conversations.join", slack.SlackErrorResponse{Err: "method_not_supported_for_channel_type"})
-	l.refused(opChannelJoin, l.hooked(opChannelJoin, map[string]any{"channel_id": testChannel}),
+	l.refused(opChannelJoin, map[string]any{"channel_id": testChannel},
 		"the Slack user token failed auth.test: account_inactive")
 	if _, ok := l.user.stored(); !ok {
 		t.Fatal("the stored token was dropped")
@@ -1698,7 +1691,7 @@ func loggedInWithOAuth(t *testing.T, l *liveDaemon) {
 		Email: "alex@example.com", Image512: "https://avatars/alex.png", DisplayName: "alex",
 	}})
 	l.do(opLogin, map[string]any{
-		"token": "xoxb-test", "email": "alex@example.com", "socket_url": "ws://127.0.0.1:1/live", "repo_root": "/repo", "capt_hook_path": testCaptHook,
+		"token": "xoxb-test", "email": "alex@example.com", "socket_url": "ws://127.0.0.1:1/live", "repo_root": "/repo",
 		"avatar_key_id": "r2-key", "avatar_secret": "r2-secret",
 		"config": map[string]any{"oauth": map[string]string{"client_id": testClientID}},
 	})
@@ -1767,7 +1760,7 @@ func TestEditReplacesTheTextOfABotPost(t *testing.T) {
 	loggedIn(t, l)
 
 	text := "Fixed in <https://github.com/acme/app/pull/28352|#28352>"
-	l.post(opEdit, map[string]string{"channel_id": testChannel, "ts": "1800000000.000100", "text": text})
+	l.do(opEdit, map[string]string{"channel_id": testChannel, "ts": "1800000000.000100", "text": text})
 	edits := l.slack.edited()
 	if len(edits) != 1 || edits[0].channelID != testChannel || edits[0].ts != "1800000000.000100" || edits[0].text != text {
 		t.Fatalf("edits = %+v, want one chat.update of %s/1800000000.000100 with the new text", edits, testChannel)
@@ -1779,7 +1772,7 @@ func TestEditWithFilesUploadsThemToNoChannelAndPutsThemOnTheMessage(t *testing.T
 	loggedIn(t, l)
 
 	video := writeFile(t, "demo.mp4", "the new take")
-	l.post(opEdit, map[string]any{"channel_id": testChannel, "ts": "1800000000.000100", "text": "The new demo", "files": []string{video}})
+	l.do(opEdit, map[string]any{"channel_id": testChannel, "ts": "1800000000.000100", "text": "The new demo", "files": []string{video}})
 	done := l.slack.completed()
 	if len(done) != 1 || len(done[0]) != 1 || len(l.slack.sent()) != 0 {
 		t.Fatalf("completed %+v and posted %+v, want one upload completed in no channel and nothing posted", done, l.slack.sent())
@@ -1799,7 +1792,7 @@ func TestSendAndEditOfTextPastTheTextLimitStayOneMessage(t *testing.T) {
 		fmt.Fprintf(&lines, "• *What's risky %d:* a batch line with a <https://github.com/acme/app/pull/42829|PR link>\n", i+1)
 	}
 	text := lines.String()
-	l.post(opSend, map[string]any{"channel_id": testChannel, "text": text})
+	l.do(opSend, map[string]any{"channel_id": testChannel, "text": text})
 	posts := l.slack.sent()
 	if len(posts) != 1 || len([]rune(posts[0].text)) > maxTextChars {
 		t.Fatalf("posts = %d, text = %d runes, want one post whose text Slack will not split", len(posts), len([]rune(posts[0].text)))
@@ -1812,7 +1805,7 @@ func TestSendAndEditOfTextPastTheTextLimitStayOneMessage(t *testing.T) {
 		t.Fatalf("read back %d runes, want the whole %d-rune text", len([]rune(got)), len([]rune(text)))
 	}
 
-	l.post(opEdit, map[string]any{"channel_id": testChannel, "ts": posts[0].ts, "text": text + "edited\n"})
+	l.do(opEdit, map[string]any{"channel_id": testChannel, "ts": posts[0].ts, "text": text + "edited\n"})
 	if edits := l.slack.edited(); len(edits) != 1 || len([]rune(edits[0].text)) > maxTextChars || edits[0].blocks == "[]" {
 		t.Fatalf("edits = %+v, want one chat.update under the text limit carrying the text as blocks", edits)
 	}
@@ -1843,19 +1836,19 @@ func TestALinkWhoseURLCarriesAnAmpersandReachesSlackInBlocks(t *testing.T) {
 		{"*cc-slack needs your one-time consent to act in Slack as you*\nOpen this link on the Mac that runs cc-slack: <" + consentLinkPosted + "|Allow cc-slack>", consentLinkPosted},
 		{"Answered in " + replyLinkPosted, replyLinkPosted},
 	} {
-		l.post(opSend, map[string]string{"channel_id": testChannel, "text": tc.text})
+		l.do(opSend, map[string]string{"channel_id": testChannel, "text": tc.text})
 		post := l.slack.sentTo(testChannel)[i]
 		if !sectionsHold(t, post.blocks, tc.link) {
 			t.Fatalf("post of %q carries blocks %s, want a section holding %s with its & as written", tc.text, post.blocks, tc.link)
 		}
-		l.post(opEdit, map[string]string{"channel_id": testChannel, "ts": post.ts, "text": tc.text + " again"})
+		l.do(opEdit, map[string]string{"channel_id": testChannel, "ts": post.ts, "text": tc.text + " again"})
 		if edit := l.slack.edited()[i]; !sectionsHold(t, edit.blocks, tc.link) {
 			t.Fatalf("edit to %q carries blocks %s, want a section holding %s with its & as written", tc.text, edit.blocks, tc.link)
 		}
 	}
 
 	text := "The runbook is <https://example.com/runbook?step=2|here>"
-	l.post(opSend, map[string]string{"channel_id": testChannel, "text": text})
+	l.do(opSend, map[string]string{"channel_id": testChannel, "text": text})
 	if posts := l.slack.sentTo(testChannel); posts[2].text != text || posts[2].blocks != "" {
 		t.Fatalf("post = %+v, want a text whose link carries no & to go out as text alone", posts[2])
 	}
@@ -1866,8 +1859,8 @@ func TestAFileSharesWordsWithAnAmpersandLinkInBlocks(t *testing.T) {
 	loggedIn(t, l)
 	notes := writeFile(t, "notes.txt", "edge reference 18.2f3a")
 
-	l.post(opReply, map[string]any{"channel_id": testChannel, "thread_ts": testThread, "text": "Answered in " + replyLinkPosted, "files": []string{notes}})
-	l.post(opReply, map[string]any{"channel_id": testChannel, "thread_ts": testThread, "text": "the <https://example.com/runbook?step=2|runbook>", "files": []string{notes}})
+	l.do(opReply, map[string]any{"channel_id": testChannel, "thread_ts": testThread, "text": "Answered in " + replyLinkPosted, "files": []string{notes}})
+	l.do(opReply, map[string]any{"channel_id": testChannel, "thread_ts": testThread, "text": "the <https://example.com/runbook?step=2|runbook>", "files": []string{notes}})
 	shares := l.slack.sent()
 	if len(shares) != 2 || shares[0].text != "" || !sectionsHold(t, shares[0].blocks, replyLinkPosted) {
 		t.Fatalf("shares = %+v, want the first to carry its words as blocks holding %s with its & as written and no initial_comment", shares, replyLinkPosted)
@@ -1883,7 +1876,7 @@ func TestALinkWithAnAmpersandSentAgainAsTheUserReachesSlackInBlocks(t *testing.T
 	user := l.user.as(testUser)
 
 	l.slack.fail("chat.postMessage", slack.SlackErrorResponse{Err: "restricted_action"})
-	l.post(opSend, map[string]string{"channel_id": testChannel, "text": "Answered in " + replyLinkPosted})
+	l.do(opSend, map[string]string{"channel_id": testChannel, "text": "Answered in " + replyLinkPosted})
 	if posts := user.sentTo(testChannel); len(posts) != 1 || !sectionsHold(t, posts[0].blocks, replyLinkPosted) {
 		t.Fatalf("posts as the user = %+v, want one whose blocks hold %s with its & as written", posts, replyLinkPosted)
 	}
@@ -1894,7 +1887,7 @@ func TestEditOfAMessageTheBotDidNotPostNamesNoMCPTool(t *testing.T) {
 	loggedIn(t, l)
 
 	l.slack.fail("chat.update", slack.SlackErrorResponse{Err: "cant_update_message"})
-	raw, _ := json.Marshal(l.hooked(opEdit, map[string]string{"channel_id": testChannel, "ts": "1800000000.000100", "text": "fixed"}))
+	raw, _ := json.Marshal(map[string]string{"channel_id": testChannel, "ts": "1800000000.000100", "text": "fixed"})
 	_, err := invoke(l.ctx, l.deps, testSession, "/any", opEdit, raw)
 	if err == nil || !strings.Contains(err.Error(), "cant_update_message") || strings.Contains(err.Error(), "mcp__slack__") {
 		t.Fatalf("edit of a foreign message: %v", err)
@@ -1905,7 +1898,7 @@ func TestDeleteRemovesABotPost(t *testing.T) {
 	l := startDaemon(t)
 	loggedIn(t, l)
 
-	l.post(opDelete, map[string]string{"channel_id": testChannel, "ts": "1800000000.000100"})
+	l.do(opDelete, map[string]string{"channel_id": testChannel, "ts": "1800000000.000100"})
 	deletes := l.slack.deleted()
 	if len(deletes) != 1 || deletes[0].channelID != testChannel || deletes[0].ts != "1800000000.000100" {
 		t.Fatalf("deletes = %+v, want one chat.delete of %s/1800000000.000100", deletes, testChannel)
@@ -1917,7 +1910,7 @@ func TestDeleteOfAMessageTheBotDidNotPostNamesNoMCPTool(t *testing.T) {
 	loggedIn(t, l)
 
 	l.slack.fail("chat.delete", slack.SlackErrorResponse{Err: "cant_delete_message"})
-	raw, _ := json.Marshal(l.hooked(opDelete, map[string]string{"channel_id": testChannel, "ts": "1800000000.000100"}))
+	raw, _ := json.Marshal(map[string]string{"channel_id": testChannel, "ts": "1800000000.000100"})
 	_, err := invoke(l.ctx, l.deps, testSession, "/any", opDelete, raw)
 	if err == nil || !strings.Contains(err.Error(), "cant_delete_message") || strings.Contains(err.Error(), "mcp__slack__") {
 		t.Fatalf("delete of a foreign message: %v", err)
@@ -2069,13 +2062,13 @@ func TestOwnerTargetResolvesToTheBotIM(t *testing.T) {
 	im := "D" + testUser
 
 	var sent postResult
-	if err := json.Unmarshal(l.post(opSend, map[string]string{"channel_id": testUser, "text": "PR is up"}).Body, &sent); err != nil {
+	if err := json.Unmarshal(l.do(opSend, map[string]string{"channel_id": testUser, "text": "PR is up"}).Body, &sent); err != nil {
 		t.Fatal(err)
 	}
 	if sent.ChannelID != im || l.slack.sent()[0].channelID != im {
 		t.Fatalf("send to %s = %+v posted to %q, want the bot IM %s", testUser, sent, l.slack.sent()[0].channelID, im)
 	}
-	l.post(opReply, map[string]string{"channel_id": testUser, "thread_ts": sent.TS, "text": "CI is green"})
+	l.do(opReply, map[string]string{"channel_id": testUser, "thread_ts": sent.TS, "text": "CI is green"})
 	if got := l.slack.sent()[1]; got.channelID != im || got.threadTS != sent.TS {
 		t.Fatalf("reply = %+v, want it in the IM thread", got)
 	}
@@ -2101,13 +2094,13 @@ func TestPersonTargetsResolveToAGroupDMWithTheOwner(t *testing.T) {
 	mpim := "GUOTHER" + testUser
 
 	var sent postResult
-	if err := json.Unmarshal(l.post(opSend, map[string]string{"channel_id": "UOTHER", "text": "PR is up"}).Body, &sent); err != nil {
+	if err := json.Unmarshal(l.do(opSend, map[string]string{"channel_id": "UOTHER", "text": "PR is up"}).Body, &sent); err != nil {
 		t.Fatal(err)
 	}
 	if sent.ChannelID != mpim || l.slack.sent()[0].channelID != mpim {
 		t.Fatalf("send to UOTHER = %+v posted to %q, want the group DM %s", sent, l.slack.sent()[0].channelID, mpim)
 	}
-	l.post(opReply, map[string]string{"channel_id": "UOTHER", "thread_ts": sent.TS, "text": "CI is green"})
+	l.do(opReply, map[string]string{"channel_id": "UOTHER", "thread_ts": sent.TS, "text": "CI is green"})
 	if got := l.slack.sent()[1]; got.channelID != mpim || got.threadTS != sent.TS {
 		t.Fatalf("reply = %+v, want it in the group DM thread", got)
 	}
@@ -2152,7 +2145,7 @@ func TestDMPeerNamesThePersonADMReaches(t *testing.T) {
 	loggedIn(t, l)
 	l.slack.setUser(&slack.User{ID: "UOTHER", Profile: slack.UserProfile{DisplayName: "teammate"}})
 	mpim := "GUOTHER" + testUser
-	l.post(opSend, map[string]string{"channel_id": "UOTHER", "text": "PR is up"})
+	l.do(opSend, map[string]string{"channel_id": "UOTHER", "text": "PR is up"})
 
 	owner := []string{"Alex Morgan", "alex", "am"}
 	ownDM := "D" + testUser
@@ -2204,21 +2197,16 @@ func TestDMPeerNamesThePersonADMReaches(t *testing.T) {
 	}
 }
 
-func TestADMWriteSpendsAgainstThePersonItReaches(t *testing.T) {
+func TestAReplyInAGroupDMLandsInItsThread(t *testing.T) {
 	l := startDaemon(t)
 	loggedIn(t, l)
 	mpim := "GUOTHER" + testUser
 	var sent postResult
-	if err := json.Unmarshal(l.post(opSend, map[string]string{"channel_id": "UOTHER", "text": "PR is up"}).Body, &sent); err != nil {
+	if err := json.Unmarshal(l.do(opSend, map[string]string{"channel_id": "UOTHER", "text": "PR is up"}).Body, &sent); err != nil {
 		t.Fatal(err)
 	}
 
-	body := map[string]any{"channel_id": mpim, "thread_ts": sent.TS, "text": "CI is green"}
-	ticket := l.tickets.mint(fakeTicket{tree: testTree, place: map[string]string{"channel": "UOTHER", "thread": ""}, reach: reachPlace, rule: "asked-owner"})
-	l.do(opReply, l.spending(ticket, body))
-	if got := l.tickets.lastCall(); !slices.Equal(got[4:8], []string{"--place", "channel=UOTHER", "--place", "thread="}) {
-		t.Fatalf("capt-hook argv = %q, want the spend scoped to UOTHER with no thread", got)
-	}
+	l.do(opReply, map[string]any{"channel_id": mpim, "thread_ts": sent.TS, "text": "CI is green"})
 	if got := l.slack.sent()[1]; got.channelID != mpim || got.threadTS != sent.TS {
 		t.Fatalf("reply = %+v, want it in the group DM thread", got)
 	}
@@ -2453,7 +2441,7 @@ func TestSubscriptionsReportTheChannelRouteAndProbeIt(t *testing.T) {
 		t.Fatalf("owner follow reported channel %q, want none", got)
 	}
 	var quiet postResult
-	if err := json.Unmarshal(l.post(opSend, map[string]any{"channel_id": testChannel, "text": "fyi", "no_watch": true}).Body, &quiet); err != nil {
+	if err := json.Unmarshal(l.do(opSend, map[string]any{"channel_id": testChannel, "text": "fyi", "no_watch": true}).Body, &quiet); err != nil {
 		t.Fatal(err)
 	}
 	if quiet.Channel != "" {
@@ -2469,7 +2457,7 @@ func TestPostsAndEditsCarryBlocksWithTheirText(t *testing.T) {
 		{"type": "header", "text": map[string]any{"type": "plain_text", "text": "Deploy done"}},
 		{"type": "section", "block_id": "status", "text": map[string]any{"type": "mrkdwn", "text": "api is on the new build"}},
 	}
-	l.post(opSend, map[string]any{"channel_id": testChannel, "text": "Deploy done", "blocks": card})
+	l.do(opSend, map[string]any{"channel_id": testChannel, "text": "Deploy done", "blocks": card})
 	want, err := json.Marshal(card)
 	if err != nil {
 		t.Fatal(err)
@@ -2478,13 +2466,13 @@ func TestPostsAndEditsCarryBlocksWithTheirText(t *testing.T) {
 		t.Fatalf("posts = %+v, want the text and the blocks verbatim", posts)
 	}
 
-	l.post(opEdit, map[string]any{"channel_id": testChannel, "ts": "1800000000.000100", "text": "Deploy done", "blocks": card})
+	l.do(opEdit, map[string]any{"channel_id": testChannel, "ts": "1800000000.000100", "text": "Deploy done", "blocks": card})
 	if edits := l.slack.edited(); len(edits) != 1 || edits[0].blocks != string(want) {
 		t.Fatalf("edits = %+v, want the blocks verbatim", edits)
 	}
 
-	l.refused(opSend, l.hooked(opSend, map[string]any{"channel_id": testChannel, "files": []string{"/tmp/x.png"}, "blocks": card}), "blocks need text")
-	l.refused(opSend, l.hooked(opSend, map[string]any{"channel_id": testChannel, "text": "x", "blocks": []map[string]any{{"text": "untyped"}}}), "not a Block Kit block")
+	l.refused(opSend, map[string]any{"channel_id": testChannel, "files": []string{"/tmp/x.png"}, "blocks": card}, "blocks need text")
+	l.refused(opSend, map[string]any{"channel_id": testChannel, "text": "x", "blocks": []map[string]any{{"text": "untyped"}}}, "not a Block Kit block")
 }
 
 type slowSecondPage struct {

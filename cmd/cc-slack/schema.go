@@ -12,6 +12,8 @@ import (
 	"github.com/yasyf/cc-interact/store"
 )
 
+// identity.capt_hook_path and receipts are no longer read or written, but any change to this DDL
+// archives state.db at the next open, which drops every watch and asks for a login.
 var storeSchema = store.Schema{DDL: `
 CREATE TABLE identity (
   id            INTEGER PRIMARY KEY CHECK (id = 1),

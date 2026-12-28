@@ -313,7 +313,7 @@ func TestASendWhoseAnswerWasLostIsResentAndPostsOnce(t *testing.T) {
 		a.newAPI = func(token string) slackAPI { return postsOnTheWire{fake(token), wire.api()} }
 	})
 	loggedIn(t, l)
-	body := l.hooked(opSend, map[string]any{"channel_id": testChannel, "text": "deploy is out"})
+	body := map[string]any{"channel_id": testChannel, "text": "deploy is out"}
 	body["request_key"] = newRequestKey(time.Now())
 
 	wire.dropNextAnswer()
@@ -324,21 +324,8 @@ func TestASendWhoseAnswerWasLostIsResentAndPostsOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	held := wire.messages()
-	if len(held) != 1 || !res.Posted || res.Replayed || res.TS != held[0].TS || !res.Watched {
+	if len(held) != 1 || !res.Posted || res.TS != held[0].TS || !res.Watched || wire.postCount() != 1 {
 		t.Fatalf("resend = %+v with Slack holding %+v, want the one post the lost answer left, watched", res, held)
-	}
-	stored, found, err := loadReceipt(l.ctx, l.srv.DB(), field(body, "ticket_id"))
-	if err != nil || !found || stored.TS != held[0].TS {
-		t.Fatalf("receipt = %+v (%t, %v), want it to name the post", stored, found, err)
-	}
-	delete(body, "request_key")
-	delete(body, "request_resend")
-	var later postResult
-	if err := json.Unmarshal(l.do(opSend, retried(body)).Body, &later); err != nil {
-		t.Fatal(err)
-	}
-	if !later.Replayed || later.TS != held[0].TS || wire.postCount() != 1 {
-		t.Fatalf("a later call under the same ticket = %+v, want the receipt replayed and no second post", later)
 	}
 }
 
@@ -407,7 +394,7 @@ func TestTwoCallsUnderOneCallersKeyAtOncePostOnceAndBothAnswerThatPost(t *testin
 	})
 	loggedIn(t, l)
 	key := newRequestKey(time.Now())
-	body := l.hooked(opSend, map[string]any{"channel_id": testChannel, "text": "deploy is out"})
+	body := map[string]any{"channel_id": testChannel, "text": "deploy is out"}
 	body["request_key"] = key
 	raw, err := json.Marshal(body)
 	if err != nil {
@@ -462,7 +449,7 @@ func TestEveryPostOfAKeyedWriteNamesAStepNoOtherPostOfItNames(t *testing.T) {
 	}{
 		{opDMStatus, map[string]any{"text": text}, false},
 		{opDMStatus, map[string]any{"text": waitsOn41}, true},
-		{opSend, l.hooked(opSend, map[string]any{"channel_id": testChannel, "text": "deploy is out"}), false},
+		{opSend, map[string]any{"channel_id": testChannel, "text": "deploy is out"}, false},
 	} {
 		from := len(l.slack.sent())
 		l.do(write.op, write.body)

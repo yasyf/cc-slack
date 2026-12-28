@@ -89,10 +89,8 @@ func (f *fakeSSM) requests() []string {
 func awsSSOShell(t *testing.T, awsScript string) (string, *fakeSSM) {
 	t.Helper()
 	bin := t.TempDir()
-	for name, script := range map[string]string{"aws": awsScript, captHookBinary: "#!/bin/sh\n"} {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o700); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(filepath.Join(bin, "aws"), []byte(awsScript), 0o700); err != nil {
+		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin)
 	awsDir := t.TempDir()
