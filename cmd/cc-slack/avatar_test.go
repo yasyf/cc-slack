@@ -113,7 +113,7 @@ func TestAFailedAvatarRebuildKeepsTheOldAvatarAndRetriesNextRead(t *testing.T) {
 		}
 		return agentAvatar(ctx, id)
 	}
-	f.slack.setUser(&slack.User{ID: testUser, Name: "ym", Profile: slack.UserProfile{DisplayName: "yasyf", Image512: "https://avatars/new.png"}})
+	f.slack.setUser(&slack.User{ID: testUser, Name: "am", Profile: slack.UserProfile{DisplayName: "alex", Image512: "https://avatars/new.png"}})
 	post := func(text string) fakePost {
 		t.Helper()
 		id, err := loadIdentity(f.ctx, f.db())
@@ -128,7 +128,7 @@ func TestAFailedAvatarRebuildKeepsTheOldAvatarAndRetriesNextRead(t *testing.T) {
 	}
 
 	f.now = f.now.Add(profileTTL)
-	if got := post("r2 down"); got.iconURL != "https://avatars/ym.png?agent-badge" {
+	if got := post("r2 down"); got.iconURL != "https://avatars/alex.png?agent-badge" {
 		t.Fatalf("post icon_url = %q while the rebuild fails, want the old agent avatar", got.iconURL)
 	}
 	failing = false
@@ -140,7 +140,7 @@ func TestAFailedAvatarRebuildKeepsTheOldAvatarAndRetriesNextRead(t *testing.T) {
 
 func TestAvatarStoreWithoutABucketPostsTheProfilePhoto(t *testing.T) {
 	t.Parallel()
-	id := identity{TeamID: "T1", UserID: "U1", Image512: "https://avatars/ym.png"}
+	id := identity{TeamID: "T1", UserID: "U1", Image512: "https://avatars/alex.png"}
 	got, err := newAvatarStore(nil).publish(context.Background(), id)
 	if err != nil || got != id.Image512 {
 		t.Fatalf("publish without [avatars] = %q (%v), want the Slack profile photo %q", got, err, id.Image512)
@@ -150,9 +150,9 @@ func TestAvatarStoreWithoutABucketPostsTheProfilePhoto(t *testing.T) {
 func TestLoginRefusesWithoutAnAgentAvatar(t *testing.T) {
 	l := startDaemon(t)
 	l.app.avatar = func(context.Context, identity) (string, error) { return "", errors.New("r2 is down") }
-	l.slack.setUser(&slack.User{ID: testUser, Name: "ym", Profile: slack.UserProfile{Email: "ym@example.com", Image512: "https://avatars/ym.png"}})
+	l.slack.setUser(&slack.User{ID: testUser, Name: "am", Profile: slack.UserProfile{Email: "alex@example.com", Image512: "https://avatars/alex.png"}})
 	l.refused(opLogin, map[string]string{
-		"token": "xoxb-test", "email": "ym@example.com", "socket_url": "ws://127.0.0.1:1/live", "repo_root": "/repo",
+		"token": "xoxb-test", "email": "alex@example.com", "socket_url": "ws://127.0.0.1:1/live", "repo_root": "/repo",
 		"capt_hook_path": testCaptHook, "avatar_key_id": "r2-key", "avatar_secret": "r2-secret",
 	}, "agent avatar: r2 is down")
 	l.refused(opWhoami, map[string]string{}, "no Slack identity")

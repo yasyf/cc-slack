@@ -15,7 +15,7 @@ func TestAnAvatarInAnOlderStyleIsRebuiltOnTheNextProfileRead(t *testing.T) {
 	if _, err := f.app.post(f.ctx, f.db(), id, testChannel, "", linkedPage{text: "hello"}, nil, false); err != nil {
 		t.Fatal(err)
 	}
-	if got := f.slack.sent()[0].iconURL; got != "https://avatars/ym.png?agent-badge" {
+	if got := f.slack.sent()[0].iconURL; got != "https://avatars/alex.png?agent-badge" {
 		t.Fatalf("icon = %q, want the old avatar rebuilt with the badge", got)
 	}
 }

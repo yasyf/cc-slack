@@ -17,19 +17,19 @@ const (
 
 func alertRoot(ts string) slack.Message {
 	return slack.Message{Msg: slack.Msg{
-		Timestamp: ts, ThreadTimestamp: ts, BotID: "BWADSWORTH", Username: "Wadsworth", Text: "Run queue backlog not draining", ReplyCount: 2,
+		Timestamp: ts, ThreadTimestamp: ts, BotID: "BALERTBOT", Username: "Alertbot", Text: "Run queue backlog not draining", ReplyCount: 2,
 	}}
 }
 
 func agentReply(id identity, threadTS, ts string) slack.Message {
 	return slack.Message{Msg: slack.Msg{
-		Timestamp: ts, ThreadTimestamp: threadTS, BotID: id.BotID, Username: "Yasyf (agent)", Text: "Investigating this alert",
+		Timestamp: ts, ThreadTimestamp: threadTS, BotID: id.BotID, Username: "Alex (agent)", Text: "Investigating this alert",
 	}}
 }
 
 func incidentOpened(threadTS, ts, room string) slack.Message {
 	return slack.Message{Msg: slack.Msg{
-		Timestamp: ts, ThreadTimestamp: threadTS, BotID: "BWADSWORTH", Username: "Wadsworth",
+		Timestamp: ts, ThreadTimestamp: threadTS, BotID: "BALERTBOT", Username: "Alertbot",
 		Text: fmt.Sprintf(":mega: *Incident opened: <#%s>*\nThe chart and updates are there", room),
 	}}
 }

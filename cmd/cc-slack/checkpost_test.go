@@ -54,7 +54,7 @@ func TestCheckPostFlagsABadPostAndPassesACleanOneWithTheScriptsExitStatus(t *tes
 		status   exitStatus
 		findings []string
 	}{
-		"bad":                 {"Hi Anubhav, I rolled restate to 06ca99cdcd.", 1, []string{"plain-name 'Hi Anubhav'", "commit-sha '06ca99cdcd'"}},
+		"bad":                 {"Hi Sam, I rolled restate to 06ca99cdcd.", 1, []string{"plain-name 'Hi Sam'", "commit-sha '06ca99cdcd'"}},
 		"clean":               {"The release is live, and every chat opens again.", 0, nil},
 		"waits with no card":  {"The Hima fix waits on your pick.", 1, []string{`waits-without-card "The Hima fix waits on your pick"`}},
 		"waits with its card": {"The Hima fix waits on your pick: <https://acme.slack.com/archives/D0C4HQWPLCC/p1794277125284779|the Hima card>", 0, nil},
@@ -172,9 +172,9 @@ func TestWallsCountSentencesOnlyInProseAsCCSlackDrawsIt(t *testing.T) {
 			[]string{`1:1 wall-of-text "The build is red. The cause": 4 sentences in one paragraph`}},
 		"a wall after a blank line and a table": {"\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\nOne. *Two.* Three. Four.",
 			[]string{`6:1 wall-of-text "One. *Two.* Three. Four.": 4 sentences in one paragraph`}},
-		"a dense ask": {"Hi Anubhav, Yasyf asked me to ask you for one thing on our litestream fork. Could you create a fine-grained personal access token with access to only the repository Forge-AI/litestream. Then save it as a repository secret named FORGE_REBASE_TOKEN. It lets the nightly job rebase our patches onto upstream. Please do not send the token to anyone, me included.",
-			[]string{`1:1 wall-of-text "Hi Anubhav, Yasyf asked me to": 5 sentences in one paragraph`}},
-		"three short lines Slack draws as three paragraphs": {"*Drive fix live: `drive job add` no longer refuses a builder over a design question you already answered.*\nBefore, a research job's design choice blocked every later builder, even after you answered it on cards and the work was built.\n<https://github.com/yasyf/cc-skills/pull/4836|The fix> is live in long-running 1.0.693; its reproduction passes. Nothing waits on you.\n", nil},
+		"a dense ask": {"Hi Sam, Alex asked me to ask you for one thing on our litestream fork. Could you create a fine-grained personal access token with access to only the repository acme/litestream. Then save it as a repository secret named ACME_REBASE_TOKEN. It lets the nightly job rebase our patches onto upstream. Please do not send the token to anyone, me included.",
+			[]string{`1:1 wall-of-text "Hi Sam, Alex asked me to": 5 sentences in one paragraph`}},
+		"three short lines Slack draws as three paragraphs": {"*Drive fix live: `drive job add` no longer refuses a builder over a design question you already answered.*\nBefore, a research job's design choice blocked every later builder, even after you answered it on cards and the work was built.\n<https://github.com/acme/tools/pull/4836|The fix> is live in runner 1.0.693; its reproduction passes. Nothing waits on you.\n", nil},
 		"a line of four sentences between short lines": {"It is merged.\nThe build is red. The cause is a flaky test. A retry is running. It ends at 5:25pm.\nIt needs nothing.",
 			[]string{`2:1 wall-of-text "The build is red. The cause": 4 sentences in one paragraph`}},
 	}

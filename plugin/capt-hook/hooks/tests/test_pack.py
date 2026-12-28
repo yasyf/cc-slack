@@ -515,7 +515,7 @@ class PackTest(unittest.TestCase):
         evt = slack_send({"channel_id": "C0CQ9RV3JKV", "text": "Update ready."})
         write = sys.modules[f"{self.package}.writes"].pending(evt)[0]
         ctx = self.permission.context_of(evt, write, self.permission.Conversation("C0CQ9RV3JKV", ""))
-        ctx.facts[self.permission.ChannelRead] = self.permission.ChannelRead({"id": "C0CQ9RV3JKV", "name": "sandsql-v2-planning"})
+        ctx.facts[self.permission.ChannelRead] = self.permission.ChannelRead({"id": "C0CQ9RV3JKV", "name": "storage-v2-planning"})
         rule = self.permission.Judged(over=())
 
         def judged(answer: LabelAnswer | Refused) -> Verdict:
@@ -542,7 +542,7 @@ class PackTest(unittest.TestCase):
         write = sys.modules[f"{self.package}.writes"].pending(evt)[0]
         conv = self.permission.Conversation("C0CQ9RV3JKV", "")
         ctx = self.permission.context_of(evt, write, conv)
-        ctx.facts[self.permission.ChannelRead] = self.permission.ChannelRead({"id": "C0CQ9RV3JKV", "name": "sandsql-v2-planning"})
+        ctx.facts[self.permission.ChannelRead] = self.permission.ChannelRead({"id": "C0CQ9RV3JKV", "name": "storage-v2-planning"})
         said_at = datetime(2026, 12, 9, 17, 15, tzinfo=UTC)
         items = [
             Evidence(id="words:a1", source="prompt", quote="post the update", said_at=said_at),
@@ -552,7 +552,7 @@ class PackTest(unittest.TestCase):
         self.assertEqual(set(state), {"rules", "write", "evidence"})
         self.assertEqual(
             state["write"],
-            {"destination": "#sandsql-v2-planning (C0CQ9RV3JKV)", "verb": "post", "channel": "C0CQ9RV3JKV", "text": "Update ready."},
+            {"destination": "#storage-v2-planning (C0CQ9RV3JKV)", "verb": "post", "channel": "C0CQ9RV3JKV", "text": "Update ready."},
         )
         self.assertEqual(
             state["evidence"],
@@ -570,7 +570,7 @@ class PackTest(unittest.TestCase):
         write = sys.modules[f"{self.package}.writes"].pending(evt)[0]
         conv = self.permission.Conversation("C0CQ9RV3JKV", "")
         ctx = self.permission.context_of(evt, write, conv)
-        ctx.facts[self.permission.ChannelRead] = self.permission.ChannelRead({"id": "C0CQ9RV3JKV", "name": "sandsql-v2-planning"})
+        ctx.facts[self.permission.ChannelRead] = self.permission.ChannelRead({"id": "C0CQ9RV3JKV", "name": "storage-v2-planning"})
         rule = self.permission.Judged(over=())
         for exc in (TimeoutError("no jev decision within 5s"), DecideError(503, "unavailable")):
             with self.subTest(type(exc).__name__):

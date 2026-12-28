@@ -14,13 +14,13 @@ import (
 func exampleCard() statusCard {
 	return statusCard{
 		Status: "needs_you",
-		Title:  "Post this to Anubhav in the #platform-oncall thread about Chime's refused runs?",
-		Body: "Why: Anubhav said at 4:15 PM he may start more backfill runs. <!-- cci 441268 root -->\n" +
-			"Where: the #platform-oncall thread Wadsworth started at 3:53pm\n\n" +
-			"Before you start more backfill runs: the retry fix has been live on plat since 4:14 PM.",
+		Title:  "Post this to Sam in the #platform-oncall thread about the refused runs?",
+		Body: "Why: Sam said at 4:15 PM they may start more backfill runs. <!-- cci 441268 root -->\n" +
+			"Where: the #platform-oncall thread Alertbot started at 3:53pm\n\n" +
+			"Before you start more backfill runs: the retry fix has been live on staging since 4:14 PM.",
 		Options:     []string{"Yes, post it", "No"},
 		Recommended: "Yes, post it",
-		Waits:       "ask-chime",
+		Waits:       "ask-backfill",
 	}
 }
 
@@ -49,7 +49,7 @@ func TestASettledCardDrawsOnlyItsTitleAndOutcome(t *testing.T) {
 	}
 
 	live := blocksJSON(t, card.replyBlocks(view()))
-	for _, part := range []string{"🙋", "Why: Anubhav", "Where: the #platform-oncall", "the retry fix", "*1. Yes, post it*", "*2. No*", cardWaitAction} {
+	for _, part := range []string{"🙋", "Why: Sam", "Where: the #platform-oncall", "the retry fix", "*1. Yes, post it*", "*2. No*", cardWaitAction} {
 		if !strings.Contains(live, part) {
 			t.Fatalf("a live card lost %q: %s", part, live)
 		}
@@ -76,7 +76,7 @@ func TestAnAnsweredWaitsCardDrawsCollapsedWithUndoUntilWindowCloses(t *testing.T
 	if !strings.Contains(got, "*"+card.Title+"* · ✓ *No* · answered ") || !strings.Contains(got, cardUndoAction+card.Waits) {
 		t.Fatalf("inside window = %s, want folded Q+A with Undo", got)
 	}
-	if strings.Contains(got, "Why: Anubhav") || strings.Contains(got, cardWaitAction) {
+	if strings.Contains(got, "Why: Sam") || strings.Contains(got, cardWaitAction) {
 		t.Fatalf("inside window = %s, want body and options dropped", got)
 	}
 
@@ -385,7 +385,7 @@ func TestAWithdrawalNamingAnotherPostSaysReplacedAndLinksIt(t *testing.T) {
 
 func TestAWithdrawalForAMergeOrReleaseLinksIt(t *testing.T) {
 	for name, via := range map[string]string{
-		"a release build": "https://buildkite.com/forge/release/builds/15682",
+		"a release build": "https://buildkite.com/acme/release/builds/15682",
 		"a merged PR":     "https://github.com/acme/app/pull/41",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -402,7 +402,7 @@ func TestAWithdrawalForAMergeOrReleaseLinksIt(t *testing.T) {
 }
 
 func TestAWithdrawalAgainLinksItsEventOnACardWithdrawnWithoutTheLink(t *testing.T) {
-	const reason, build = "Release build 15682 shipped it", "https://buildkite.com/forge/release/builds/15682"
+	const reason, build = "Release build 15682 shipped it", "https://buildkite.com/acme/release/builds/15682"
 	for name, forget := range map[string]bool{"in the live store": false, "forgotten by the live store": true} {
 		t.Run(name, func(t *testing.T) {
 			l := startDaemon(t)

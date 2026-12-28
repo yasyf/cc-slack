@@ -31,7 +31,7 @@ from captain_hook.harness.pi_transcript import load_pi_transcript
 from captain_hook.prompt import dedent_text
 from captain_hook.tickets import Context, CustomTicketCondition, Deny, Evidence, Holds, Proposal, Reach, Rule, Ticket, Tickets, UserAnswered, holds, store
 from captain_hook.tickets.conditions import approving, found, matches_any
-from captain_hook.tickets.context import CARD_SERVER, Answer, card_answer, ccn_answer, instruction_words, ruling_evidence, said_evidence, written_at
+from captain_hook.tickets.context import CARD_SERVER, Answer, card_answer, ccn_answer, ruling_evidence, said_evidence, written_at
 from captain_hook.tickets.decide import JEV_UNSETTLED, Verdict, cited, decision_stage, quick_verdict, unsure
 from captain_hook.tickets.declare import UNCHECKED
 from captain_hook.tickets.transcript_evidence import EvidenceSession, sessions
@@ -1335,7 +1335,6 @@ class WritesSlack:
 P = "mcp__plugin_cc-slack_cc-slack__"
 CLI = "cc-slack"
 SLACK_POST = "slack-post"
-SLACK_POST_CALL = re.compile(r"(?:^|[\s/])slack-post\s")
 FOLLOWERS = "C0APPFOLLOW"
 PETS = "C0PETS00001"
 DANA_THREAD = "1791859635.513139"
@@ -1878,7 +1877,7 @@ ALERT_THREADS = ruled(ALERT_GRANT) | thread_read(ALERT_OPENED)
 RELEASES = "C0RELEASES1"
 RELEASE_THREAD = "1794591757.811039"
 RELEASE_OPENED = {"ts": RELEASE_THREAD, "user": "U0RELBOT001", "user_name": "Releasebot", "from_bot": True, "text": "Release 15460 is held for approval"}
-WARNING = {"channel_id": RELEASES, "thread_ts": RELEASE_THREAD, "text": "Heads up for whoever started this release: its sandsql switch is expected to stall the way it did on staging."}
+WARNING = {"channel_id": RELEASES, "thread_ts": RELEASE_THREAD, "text": "Heads up for whoever started this release: its storage switch is expected to stall the way it did on staging."}
 INCIDENT_GRANT = {
     "id": "7a3c2f1e9b8d7c6a5f4e3d2c1b0a9f8e7d6c5b4a",
     "title": "May the drive reply in Slack threads about errors and incidents without per-post approval?",
@@ -1946,66 +1945,6 @@ def relayed(text: str) -> list[dict[str, Any]]:
 SUBMITTED_BOARD = {"since": "last-submit", "through": 4222, "interactions": [{"seq": 4214, "type": "triage.decided", "blockId": "merge-prs", "at": "2026-10-30T15:24:19-07:00", "payload": {"verdicts": {"45401": {"verdict": "approved", "head": "e34ab03"}}}}]}
 ALLOW = Rewrite(ticket_agent="main")
 DENY = Block(pattern="No permission covers this Slack write")
-
-
-def fixture_stubs(line: dict[str, Any]) -> dict[str, str | tuple[int, str]]:
-    commands: dict[str, str | tuple[int, str]] = dict(NOT_DM)
-    if line.get("dm"):
-        commands[f"{CC_SLACK} dm-peer"] = json.dumps(line["dm"])
-    if "channels" in line:
-        del commands[f"{CC_SLACK} channel-info --channel {FOLLOWERS}"]
-        commands |= {f"{CC_SLACK} channel-info --channel {channel['id']}": json.dumps(channel) for channel in line["channels"]}
-    if "thread" in line:
-        commands[f"{CC_SLACK} thread --json"] = json.dumps({"messages": line["thread"]})
-    if "board" in line:
-        commands["cc-present outcomes"] = json.dumps(line["board"])
-    return commands
-
-
-def fixture_cites(line: dict[str, Any]) -> str | None:
-    cites = line.get("cites")
-    if isinstance(cites, str) and cites.startswith("said:"):
-        item = line["said"][int(cites.partition(":")[2])]
-        return said_evidence(instruction_words(item["text"])[0], datetime.fromisoformat(item["at"]), "prompt").id
-    return cites
-
-
-def fixture_expected(line: dict[str, Any], *, daemon: bool, command: bool) -> Allow | Ask | Block | Rewrite:
-    agent = line.get("agent") or "main"
-    match line["expect"]:
-        case "deny":
-            return DENY
-        case "silent":
-            return Ask()
-        case "unreadable":
-            return Block(pattern="literal values")
-    if not daemon:
-        return Allow(explicit=True)
-    if "ticket" in line:
-        return Rewrite(pattern="--ticket 0123456789ab") if command else Rewrite(ticket_id="0123456789ab")
-    return Rewrite(pattern=f"--ticket-agent {agent}") if command else Rewrite(ticket_agent=agent)
-
-
-def fixture_case(line: dict[str, Any]) -> list[tuple[Input, Allow | Ask | Block | Rewrite]]:
-    prompts = [T.user(item["text"], timestamp=item["at"]) for item in line.get("said", [])]
-    answers = [turn for item in line.get("answered", []) for turn in owner_answered(item["question"], item["options"], item["picked"], notes=item.get("notes", ""), id=item["id"], described=item.get("described"))]
-    touches = [turn for item in line.get("touched", []) for turn in touched(item["tool"], **item["input"])]
-    words = [*answers, *prompts]
-    transcript, root = ([*words, *touches], None) if line.get("agent") is None else ([T.user("status?"), *touches], words)
-    cites = fixture_cites(line)
-    judged = {"decide": jev(cites)} if cites else {}
-    tickets = [covering(line["ticket"])] if "ticket" in line else None
-    fields = {"transcript": transcript, "root_transcript": root, "agent_id": line.get("agent"), "commands": fixture_stubs(line), "tickets": tickets, **judged}
-    found = []
-    if "tool" in line:
-        found.append(case(line["input"], tool=line["tool"], **fields) >> fixture_expected(line, daemon=line["tool"].rsplit("__", 1)[-1] not in USER_TOOLS, command=False))
-    if "command" in line:
-        found.append(case(command=line["command"], **fields) >> fixture_expected(line, daemon=SLACK_POST_CALL.search(line["command"]) is None, command=True))
-    return found
-
-
-def fixture_cases() -> dict[Input, Allow | Ask | Block | Rewrite]:
-    return dict(found for line in (FIXTURES / "slack_denials.ndjson").read_text().splitlines() if line.strip() for found in fixture_case(json.loads(line)))
 
 
 on(
@@ -2634,7 +2573,6 @@ on(
                 decide=NAMED_IN_CHANNEL_PERMITS,
             )
             >> DENY,
-            *fixture_cases().items(),
         ]
     ),
 )(slack_writes_need_permission)

@@ -113,7 +113,7 @@ func TestThreadAndHistoryReadWordsTypedOnTheDashboardAsHisOwnMessage(t *testing.
 	top := f.slack.posts[len(f.slack.posts)-1].ts
 
 	his := func(m readMessage, words string) bool {
-		return m.User == f.id.UserID && m.UserName == "yasyf" && m.FromUser && !m.FromClaude && !m.FromBot && m.Dashboard && m.Text == words
+		return m.User == f.id.UserID && m.UserName == "alex" && m.FromUser && !m.FromClaude && !m.FromBot && m.Dashboard && m.Text == words
 	}
 	for _, said := range []struct{ thread, ts, words string }{{cardThread, questionTS, question}, {orderThread, orderTS, order}} {
 		var read threadResult

@@ -84,7 +84,7 @@ class WritesSlack:
         Input(env=ENABLED, command=f"{CLI} reply --url {THREAD_LINK} --text '{PLAIN['text']}'"): Allow(),
         Input(env=ENABLED, command=f"slack-post send --url {THREAD_LINK} --text 'the merge-walker lane is on it'"): Warn(pattern="decode drive terms;"),
         Input(env=ENABLED, tool=P + "slack_dm_status", tool_input={"text": "D is queued behind the walker"}): Allow(),
-        Input(env=ENABLED, tool=P + "slack_reply", tool_input=THREAD | {"text": "Hi Andrew, the fix is live."}): Allow(),
+        Input(env=ENABLED, tool=P + "slack_reply", tool_input=THREAD | {"text": "Hi Jordan, the fix is live."}): Allow(),
         Input(env=DISABLED, tool=P + "slack_reply", tool_input=JARGON): Allow(),
     },
 )

@@ -37,14 +37,14 @@ func TestALineThatWaitsOnYouLinksItsCardOrIsRefused(t *testing.T) {
 func TestADrivesSayPostLeavesItsWaitsLineToTheDrivesJudge(t *testing.T) {
 	l := startDaemon(t)
 	loggedIn(t, l)
-	ack := "You answered both SandSQL design questions and asked what else the drive needs from you; a handler is reading what the design job still waits on and will post it here."
+	ack := "You answered both storage design questions and asked what else the drive needs from you; a handler is reading what the design job still waits on and will post it here."
 	l.refused(opDMStatus, map[string]any{"text": ack}, "links no open card")
 	posts := len(l.slack.sent())
 	l.do(opDMStatus, map[string]any{"text": ack, "drive": "demo"})
 	if sent := l.slack.sent()[posts:]; len(sent) != 1 || !strings.Contains(sent[0].text, ack) {
 		t.Fatalf("posts = %+v, want the drive's ack posted as written", sent)
 	}
-	if _, found := waitsWithoutCard("The SandSQL design waits on your pick.", dmCard, false); !found {
+	if _, found := waitsWithoutCard("The storage design waits on your pick.", dmCard, false); !found {
 		t.Fatal("check-post passes a line waiting on his pick with no card, so the drive's say has no finding to judge")
 	}
 }
@@ -67,8 +67,8 @@ func TestWaitsOnYouReadsPlainVariantsAndLeavesOtherLines(t *testing.T) {
 		"The cutover plan's step 7b, a design-lane recommendation you have not picked yet, deletes the session target.": true,
 		"You haven't answered either card.":                                                                         true,
 		"You still have not chosen a route.":                                                                        true,
-		"The SandSQL view fix is waiting on your card.":                                                             true,
-		"It waits only on your card about handing SandSQL's primaries over, which has not drawn yet.":               true,
+		"The storage view fix is waiting on your card.":                                                             true,
+		"It waits only on your card about handing storage's primaries over, which has not drawn yet.":               true,
 		"The import fix waits on your question about the cache key.":                                                true,
 		"Checking now: a list of what's still waiting on you, biggest first, with links, coming in a minute or two": false,
 		"Looking at what still needs your tap, back shortly.":                                                       false,

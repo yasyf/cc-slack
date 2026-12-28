@@ -141,11 +141,11 @@ func serveRefs(t *testing.T) (*fakeRefs, *httptest.Server) {
 
 func loggedInWithRefs(t *testing.T, l *liveDaemon) {
 	t.Helper()
-	l.slack.setUser(&slack.User{ID: testUser, Name: "ym", RealName: "Yasyf Mohamedali", Profile: slack.UserProfile{
-		Email: "ym@example.com", Image512: "https://avatars/ym.png", DisplayName: "yasyf",
+	l.slack.setUser(&slack.User{ID: testUser, Name: "am", RealName: "Alex Morgan", Profile: slack.UserProfile{
+		Email: "alex@example.com", Image512: "https://avatars/alex.png", DisplayName: "alex",
 	}})
 	l.do(opLogin, map[string]any{
-		"token": "xoxb-test", "email": "ym@example.com", "socket_url": "ws://127.0.0.1:1/live", "repo_root": "/repo", "capt_hook_path": testCaptHook,
+		"token": "xoxb-test", "email": "alex@example.com", "socket_url": "ws://127.0.0.1:1/live", "repo_root": "/repo", "capt_hook_path": testCaptHook,
 		"avatar_key_id": "r2-key", "avatar_secret": "r2-secret",
 		"config": map[string]any{"github": map[string]string{"token": "ghp-test"}, "buildkite": map[string]string{"token": "bk-test"}},
 	})
@@ -1160,7 +1160,7 @@ func TestCardReopenTakesBackADashboardAnswerWhileItsUndoShows(t *testing.T) {
 func TestUndoReopensAStrayPickForTenMinutes(t *testing.T) {
 	l := startDaemon(t)
 	loggedIn(t, l)
-	card := statusCard{Status: "needs_you", Title: "What should the runner keep for each statement?", Waits: "durable-agents:j242-657927-runner",
+	card := statusCard{Status: "needs_you", Title: "What should the runner keep for each statement?", Waits: "batch-runner:j242-657927-runner",
 		Options: []string{"One tally table, a typed row per statement and step", "Statement rows in the key-value table, step totals summed from them",
 			"Keep nothing extra and count calls each time"}, Recommended: "One tally table, a typed row per statement and step"}
 	l.do(opDMStatus, map[string]any{"card": card})

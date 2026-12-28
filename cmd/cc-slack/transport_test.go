@@ -279,7 +279,7 @@ const transportButtons = `{"type":"actions","block_id":"dec-7","elements":[{"typ
 func TestTransportDryRunReturnsTheFinalBlocksSenderAndTargetAndPostsNothing(t *testing.T) {
 	t.Parallel()
 	f := transportFixture(t, true)
-	req := transportRequest{Op: "reply", Channel: "C0LANE", ThreadTS: "1800000000.000100", Text: "Merge #41?", Blocks: []json.RawMessage{json.RawMessage(transportButtons)}, Sender: "claude · durable-agents", DryRun: true}
+	req := transportRequest{Op: "reply", Channel: "C0LANE", ThreadTS: "1800000000.000100", Text: "Merge #41?", Blocks: []json.RawMessage{json.RawMessage(transportButtons)}, Sender: "claude · batch-runner", DryRun: true}
 	var got transportReply
 	dialTransport(t, f, req).read(t, &got)
 	if !got.OK || !got.DryRun || got.Channel != "C0LANE" || got.ThreadTS != req.ThreadTS || got.Sender != req.Sender || got.Text != req.Text {
@@ -296,7 +296,7 @@ func TestTransportDryRunReturnsTheFinalBlocksSenderAndTargetAndPostsNothing(t *t
 func TestTransportSendPostsUnderItsSenderLabelOncePerKey(t *testing.T) {
 	t.Parallel()
 	f := transportFixture(t, true)
-	req := transportRequest{Op: "send", Channel: "C0LANE", Text: "Merge #41?", Blocks: []json.RawMessage{json.RawMessage(transportButtons)}, Sender: "claude · durable-agents", Key: "post-12"}
+	req := transportRequest{Op: "send", Channel: "C0LANE", Text: "Merge #41?", Blocks: []json.RawMessage{json.RawMessage(transportButtons)}, Sender: "claude · batch-runner", Key: "post-12"}
 	var first, again transportReply
 	dialTransport(t, f, req).read(t, &first)
 	dialTransport(t, f, req).read(t, &again)

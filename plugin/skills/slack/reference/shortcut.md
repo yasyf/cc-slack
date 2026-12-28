@@ -40,4 +40,4 @@ approval. Call `slack_unwatch(watch_id)` when done.
 |---|---|
 | Thread unreadable | Say why in `slack_dm_status`, linking the consent card when the refusal names one |
 | Watch fails because the bot is outside a private channel | Work from the one read. Ask the user to paste new replies or re-run later |
-| No identity | Run `"${CLAUDE_PLUGIN_ROOT}/bin/cc-slack" login` and check `whoami` |
+| No identity | Run `cc-slack login` and check `whoami` |

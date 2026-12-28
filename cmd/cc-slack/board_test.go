@@ -139,7 +139,7 @@ func TestBoardAnswerFiresTheOneCaptureAndLaterAnswersLose(t *testing.T) {
 		!strings.Contains(got, "on the cc-present board http://127.0.0.1:7000/p/asks--ab12, which answers Slack card ") {
 		t.Fatalf("directive = %q, want the board answer and its capture", got)
 	}
-	if !strings.Contains(payloads, `"capture":"yasyf answered \"Merge #41 now?\" with \"Hold\" at `) {
+	if !strings.Contains(payloads, `"capture":"alex answered \"Merge #41 now?\" with \"Hold\" at `) {
 		t.Fatalf("channel payloads %s lack the capture, which a proven channel's tag alone carries", payloads)
 	}
 	if edits := editsOf(l.slack.edited(), c.ts); len(edits) == 0 || !strings.Contains(edits[len(edits)-1], "✓ *Hold* · answered on ") ||
@@ -1178,7 +1178,7 @@ func TestADriveQuestionCardRedrawnFromAnotherSessionReplacesTheCardItsWaitsIDHol
 	loggedIn(t, l)
 	thread := postThread(t, l, "About the restate loop.")
 	card := mergeCard()
-	card.Drive, card.Waits = "durable-agents", "durable-agents:j1500-669535"
+	card.Drive, card.Waits = "batch-runner", "batch-runner:j1500-669535"
 	_, ask := handlerSession(t, l, 1)
 	first := ask(card, thread)
 	id, err := loadIdentity(l.ctx, l.srv.DB())
@@ -1208,9 +1208,9 @@ func TestTwoOpenCopiesUnderOneWaitsIDLeaveOneAskingCardAfterARedraw(t *testing.T
 	l := startDaemon(t)
 	loggedIn(t, l)
 	thread := postThread(t, l, "About the restate loop.")
-	const waits = "durable-agents:j1500-669535"
+	const waits = "batch-runner:j1500-669535"
 	card := mergeCard()
-	card.Drive, card.Waits = "durable-agents", waits
+	card.Drive, card.Waits = "batch-runner", waits
 	_, ask := handlerSession(t, l, 1)
 	first := ask(card, thread)
 	card.Title, card.Waits = "Merge #41 before the freeze?", waits+"0"
@@ -1293,7 +1293,7 @@ func TestADriveQuestionCardNamingAThreadOfTheDMPostsOnceInThatThread(t *testing.
 	loggedIn(t, l)
 	const thread = "1794365473.701939"
 	card := mergeCard()
-	card.Drive, card.Waits = "durable-agents", "durable-agents:j633-660964"
+	card.Drive, card.Waits = "batch-runner", "batch-runner:j633-660964"
 	posts := len(l.slack.sent())
 	var res map[string]string
 	if err := json.Unmarshal(l.do(opDMStatus, map[string]any{"card": card, "thread_ts": thread}).Body, &res); err != nil {
@@ -1315,7 +1315,7 @@ func TestADriveQuestionOrLineNamingAThreadOutsideTheDMIsRefusedAndSendsNothing(t
 	const elsewhere = "1794365473.701939"
 	l.slack.threadElsewhere(id.DMChannelID, elsewhere)
 	card := mergeCard()
-	card.Drive, card.Waits = "durable-agents", "durable-agents:j633-660964"
+	card.Drive, card.Waits = "batch-runner", "batch-runner:j633-660964"
 	posts := len(l.slack.sent())
 	l.refused(opDMStatus, map[string]any{"card": card, "thread_ts": elsewhere}, "no thread in your DM")
 	l.refused(opDMStatus, map[string]any{"text": "The question is up.", "thread_ts": elsewhere}, "no thread in your DM")
@@ -1936,11 +1936,11 @@ func TestBoardAnswerWithCardCommandSkipsBoardSession(t *testing.T) {
 		clock.at.Store(time.Unix(1_800_000_100, 0).UnixNano())
 		l := startDaemon(t, func(a *app) { a.now, a.poller.now, a.cards.now = clock.now, clock.now, clock.now })
 		t.Cleanup(l.settleTaps)
-		l.slack.setUser(&slack.User{ID: testUser, Name: "ym", RealName: "Yasyf Mohamedali", Profile: slack.UserProfile{
-			Email: "ym@example.com", Image512: "https://avatars/ym.png", DisplayName: "yasyf",
+		l.slack.setUser(&slack.User{ID: testUser, Name: "am", RealName: "Alex Morgan", Profile: slack.UserProfile{
+			Email: "alex@example.com", Image512: "https://avatars/alex.png", DisplayName: "alex",
 		}})
 		l.do(opLogin, map[string]any{
-			"token": "xoxb-test", "email": "ym@example.com", "socket_url": "ws://127.0.0.1:1/live", "repo_root": "/repo", "capt_hook_path": testCaptHook,
+			"token": "xoxb-test", "email": "alex@example.com", "socket_url": "ws://127.0.0.1:1/live", "repo_root": "/repo", "capt_hook_path": testCaptHook,
 			"avatar_key_id": "r2-key", "avatar_secret": "r2-secret",
 			"config": map[string]any{"pr_links": map[string]any{"card_command": []string{script}}},
 		})

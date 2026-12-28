@@ -251,11 +251,11 @@ func TestDaemonPrefillsPermissionCachesAtStartAndServesAnswersOp(t *testing.T) {
 		l := launchDaemon(t, func(a *app) {
 			a.answers.run = func(_ context.Context, _ string) ([]byte, error) { return []byte("[]"), nil }
 		})
-		l.slack.setUser(&slack.User{ID: testUser, Name: "ym", RealName: "Yasyf Mohamedali", Profile: slack.UserProfile{
-			Email: "ym@example.com", Image512: "https://avatars/ym.png", DisplayName: "yasyf",
+		l.slack.setUser(&slack.User{ID: testUser, Name: "am", RealName: "Alex Morgan", Profile: slack.UserProfile{
+			Email: "alex@example.com", Image512: "https://avatars/alex.png", DisplayName: "alex",
 		}})
 		l.do(opLogin, map[string]string{
-			"token": "xoxb-test", "email": "ym@example.com", "repo_root": repo, "capt_hook_path": testCaptHook,
+			"token": "xoxb-test", "email": "alex@example.com", "repo_root": repo, "capt_hook_path": testCaptHook,
 			"avatar_key_id": "r2-key", "avatar_secret": "r2-secret",
 		})
 	})
@@ -264,7 +264,7 @@ func TestDaemonPrefillsPermissionCachesAtStartAndServesAnswersOp(t *testing.T) {
 	rootTS := "1800000000.000100"
 	fs.add(roomAlertChan, alertRoot(rootTS))
 	fs.add(roomAlertChan, slack.Message{Msg: slack.Msg{
-		Timestamp: "1800000000.000200", ThreadTimestamp: rootTS, BotID: "BBOT", Username: "Yasyf (agent)", Text: "Investigating this alert",
+		Timestamp: "1800000000.000200", ThreadTimestamp: rootTS, BotID: "BBOT", Username: "Alex (agent)", Text: "Investigating this alert",
 	}})
 	fs.add(roomAlertChan, incidentOpened(rootTS, "1800000000.000300", roomTarget))
 

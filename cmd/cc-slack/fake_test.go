@@ -1071,8 +1071,8 @@ func newFixture(t *testing.T) *fixture {
 		now: time.Unix(1_800_000_100, 0), alive: map[int]bool{testPID: true},
 		orca: newFakeOrca(), responses: &fakeResponses{}, jev: &fakeJev{pYes: answersLikeJev},
 	}
-	f.slack.users[testUser] = &slack.User{ID: testUser, RealName: "Yasyf Mohamedali", Profile: slack.UserProfile{
-		FirstName: "Yasyf", Email: "ym@example.com", Image512: "https://avatars/ym.png", DisplayName: "yasyf",
+	f.slack.users[testUser] = &slack.User{ID: testUser, RealName: "Alex Morgan", Profile: slack.UserProfile{
+		FirstName: "Alex", Email: "alex@example.com", Image512: "https://avatars/alex.png", DisplayName: "alex",
 	}}
 	f.slack.users["UOTHER"] = &slack.User{ID: "UOTHER", Profile: slack.UserProfile{DisplayName: "teammate"}}
 	f.cache = openTestCache(t)
@@ -1109,7 +1109,7 @@ func newFixture(t *testing.T) *fixture {
 	if _, err := store.NewSubjectStore(st.DB()).Create(ctx, testSubject, "", testSession, scopeName, testPID, statusOpen); err != nil {
 		t.Fatal(err)
 	}
-	f.id, err = resolveIdentity(ctx, f.slack, "xoxb-test", "ym@example.com", time.Unix(f.slack.clock, 0))
+	f.id, err = resolveIdentity(ctx, f.slack, "xoxb-test", "alex@example.com", time.Unix(f.slack.clock, 0))
 	if err != nil {
 		t.Fatal(err)
 	}

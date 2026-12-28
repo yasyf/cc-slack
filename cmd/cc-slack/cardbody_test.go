@@ -525,14 +525,14 @@ func TestAPRCardThatNoLongerWaitsOnHisTapSaysSoAndOffersNoApprove(t *testing.T) 
 
 func TestAPRCardHeAnsweredKeepsEachPRsStagingLineAndNoWhereItStandsOrWaitsOn(t *testing.T) {
 	bottom, top := fullPR(7), fullPR(8)
-	bottom.Staging = "Tested on staging: plat-usw2-staging at f3a6f23, passed"
+	bottom.Staging = "Tested on staging: app-staging at f3a6f23, passed"
 	card := statusCard{Status: "needs_you", Title: "Fix: one cache key", Waits: "merge-7-8", Options: []string{"Approve", "Hold"}, PRs: []cardPR{bottom, top}}
 	v := view()
 	v.tapped = "✓ *Approve* · answered"
 	id, _ := parseRef(bottom.URL)
 	v.refs = map[string]refState{id.key(): {State: "open", Checks: "failed"}}
 	got := blocksJSON(t, card.replyBlocks(v))
-	if !strings.Contains(got, "Tested on staging: plat-usw2-staging at f3a6f23, passed") || strings.Contains(got, "Where it stands") || strings.Contains(got, "Waits on") {
+	if !strings.Contains(got, "Tested on staging: app-staging at f3a6f23, passed") || strings.Contains(got, "Where it stands") || strings.Contains(got, "Waits on") {
 		t.Fatalf("card %s, want its staging line under its PR and neither Where it stands nor Waits on", got)
 	}
 }
@@ -1218,7 +1218,7 @@ func TestAPRCardShowsWhatItReachesInFDECodeRightUnderItsSummary(t *testing.T) {
 const fencedTable = "*Show me*\n```\nThe 5 tables past the line (measured)\n" +
 	"table  team class                  table GB  its database GB  what it did in the last day            parts at 1.7 GB\n" +
 	"-----  --------------------------  --------  ---------------  -------------------------------------  ---------------\n" +
-	"1      Forge, shared cluster       9.25      21.01            +4.03 GB in 5.6 hours (inserts)         6\n" +
+	"1      Acme, shared cluster        9.25      21.01            +4.03 GB in 5.6 hours (inserts)         6\n" +
 	"2      second team, shared cluster 8.94      13.55            database 5.02 to 13.55 GB in a day      6\n" +
 	"3      staging test team           7.22      7.40             no change since Nov 7                   5\n" +
 	"\nby creation time: a new empty part every 2.4 hours\nby id hash:       every part takes the inserts\n```"
@@ -1257,7 +1257,7 @@ func TestAPRCardDrawsEachTableInItsShowMeAsATable(t *testing.T) {
 	if len(drawn) != 2 || len(drawn[0].Rows) != 4 || len(drawn[0].Rows[0]) != 6 || len(drawn[1].Rows) != 3 {
 		t.Fatalf("blocks %s, want the Show me's laid-out table and its pipe table each as a table", blocksJSON(t, blocks))
 	}
-	if cell, ok := drawn[0].Rows[1][1].(*slack.TableRawTextCell); !ok || cell.Text != "Forge, shared cluster" {
+	if cell, ok := drawn[0].Rows[1][1].(*slack.TableRawTextCell); !ok || cell.Text != "Acme, shared cluster" {
 		t.Fatalf("row 1 cell = %#v, want the team class as written", drawn[0].Rows[1][1])
 	}
 	shown := sectionText(blocks)

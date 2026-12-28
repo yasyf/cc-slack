@@ -657,7 +657,7 @@ func TestCardFoldRefusesNonCardMessages(t *testing.T) {
 		{
 			name: "ccu post signed claude lane", waits: "", wantErr: "not a cc-slack card",
 			msg: slack.Message{Msg: slack.Msg{
-				Timestamp: "1794000004.000100", User: id.BotUserID, BotID: id.BotID, Username: "yasyf (claude · durable-agents)", Text: "Merge #41?",
+				Timestamp: "1794000004.000100", User: id.BotUserID, BotID: id.BotID, Username: "alex (claude · batch-runner)", Text: "Merge #41?",
 				Metadata: postMeta,
 				Blocks: slack.Blocks{BlockSet: []slack.Block{
 					slack.NewActionBlock("dec-7", slack.NewButtonBlockElement("lane:answer:dec-7:1", "Merge", slack.NewTextBlockObject(slack.PlainTextType, "Merge", false, false))),

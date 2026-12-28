@@ -92,11 +92,11 @@ func serveBucket(t *testing.T) (*fakeBucket, *httptest.Server) {
 
 func loggedInWithPictures(t *testing.T, l *liveDaemon, endpoint string) {
 	t.Helper()
-	l.slack.setUser(&slack.User{ID: testUser, Name: "ym", RealName: "Yasyf Mohamedali", Profile: slack.UserProfile{
-		Email: "ym@example.com", Image512: "https://avatars/ym.png", DisplayName: "yasyf",
+	l.slack.setUser(&slack.User{ID: testUser, Name: "am", RealName: "Alex Morgan", Profile: slack.UserProfile{
+		Email: "alex@example.com", Image512: "https://avatars/alex.png", DisplayName: "alex",
 	}})
 	l.do(opLogin, map[string]any{
-		"token": "xoxb-test", "email": "ym@example.com", "socket_url": "ws://127.0.0.1:1/live", "repo_root": "/repo", "capt_hook_path": testCaptHook,
+		"token": "xoxb-test", "email": "alex@example.com", "socket_url": "ws://127.0.0.1:1/live", "repo_root": "/repo", "capt_hook_path": testCaptHook,
 		"avatar_key_id": "r2-key", "avatar_secret": "r2-secret",
 		"config": map[string]any{"pictures": map[string]string{"endpoint": endpoint, "bucket": testBucket, "key_id": "pictures-key", "secret": "pictures-secret"}},
 	})

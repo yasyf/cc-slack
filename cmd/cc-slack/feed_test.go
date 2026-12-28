@@ -146,7 +146,7 @@ func TestAReleaseReadsEachStateItsPostIsEditedTo(t *testing.T) {
 	f.tick()
 	link := f.id.permalink(testChannel, testRelease, testRelease)
 
-	f.post(slack.Message{Msg: slack.Msg{Timestamp: testRelease, User: "UPLATY", BotID: "BPLATY", Text: runningLine}})
+	f.post(slack.Message{Msg: slack.Msg{Timestamp: testRelease, User: "URELEASE", BotID: "BRELEASE", Text: runningLine}})
 	f.slack.setText(testRelease, finishedLine)
 	f.poller.nudged(messageNudge{Channel: testChannel, TS: "1800000500.000000", Subtype: editedSubtype})
 	f.tick()

@@ -188,7 +188,7 @@ func longTap(label string) map[string]any {
 		"type": eventAction, "watch_id": 719, "channel_id": "D0B6Z", "thread_ts": "1793816299.111929", "ts": "1793816299.111929", "action_ts": "1793819436.927939",
 		"label": label, "id": "card-faster-disk-runs", "waits": true, "question": question,
 		"options":   []string{"Keep gp3 and measure write waits first", "Raise gp3's limits", "Move journals to io2", "Move to local NVMe nodes"},
-		"capture":   "Yasyf answered " + strconv.Quote(question) + " with " + strconv.Quote(label) + " at 2026-11-05T05:10:36Z on Slack card https://acme.slack.com/archives/D0B6Z/p1793816299111929",
+		"capture":   "Alex answered " + strconv.Quote(question) + " with " + strconv.Quote(label) + " at 2026-11-05T05:10:36Z on Slack card https://acme.slack.com/archives/D0B6Z/p1793816299111929",
 		"permalink": "https://acme.slack.com/archives/D0B6Z/p1793816299111929",
 	}
 }

@@ -1,0 +1,7 @@
+{
+  "name": "cc-slack",
+  "keywords": ["pi-package"],
+  "pi": {
+    "skills": ["./plugin/skills"]
+  }
+}
