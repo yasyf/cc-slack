@@ -47,6 +47,7 @@ type identity struct {
 	DMChannelID  string `json:"dm_channel_id"`
 	SocketURL    string `json:"socket_url"`
 	RepoRoot     string `json:"repo_root"`
+	OrcaPath     string `json:"orca_path"`
 	CaptHookPath string `json:"capt_hook_path"`
 	FetchedAt    int64  `json:"fetched_at"`
 	Config       config `json:"config"`
@@ -236,10 +237,10 @@ func saveIdentity(ctx context.Context, db *sql.DB, id identity) error {
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO identity
 		(id, user_id, email, real_name, first_name, display_name, handle, image_512, avatar_url, avatar_key_id, avatar_secret, team_id, team_url,
-		 bot_user_id, bot_id, token, dm_channel_id, socket_url, repo_root, capt_hook_path, fetched_at, config)
-		VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 bot_user_id, bot_id, token, dm_channel_id, socket_url, repo_root, orca_path, capt_hook_path, fetched_at, config)
+		VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id.UserID, id.Email, id.RealName, id.FirstName, id.DisplayName, id.Handle, id.Image512, id.AvatarURL, id.AvatarKeyID, id.AvatarSecret,
-		id.TeamID, id.TeamURL, id.BotUserID, id.BotID, id.Token, id.DMChannelID, id.SocketURL, id.RepoRoot, id.CaptHookPath,
+		id.TeamID, id.TeamURL, id.BotUserID, id.BotID, id.Token, id.DMChannelID, id.SocketURL, id.RepoRoot, id.OrcaPath, id.CaptHookPath,
 		id.FetchedAt, string(cfg)); err != nil {
 		return fmt.Errorf("save identity: %w", err)
 	}
@@ -260,11 +261,11 @@ func loadIdentity(ctx context.Context, db *sql.DB) (identity, error) {
 		cfg string
 	)
 	err := db.QueryRowContext(ctx, `SELECT user_id, email, real_name, first_name, display_name, handle, image_512, avatar_url, avatar_key_id,
-		avatar_secret, team_id, team_url, bot_user_id, bot_id, token, dm_channel_id, socket_url, repo_root, capt_hook_path, fetched_at,
+		avatar_secret, team_id, team_url, bot_user_id, bot_id, token, dm_channel_id, socket_url, repo_root, orca_path, capt_hook_path, fetched_at,
 		config FROM identity WHERE id = 1`).Scan(
 		&id.UserID, &id.Email, &id.RealName, &id.FirstName, &id.DisplayName, &id.Handle, &id.Image512, &id.AvatarURL, &id.AvatarKeyID,
 		&id.AvatarSecret, &id.TeamID, &id.TeamURL, &id.BotUserID, &id.BotID, &id.Token, &id.DMChannelID, &id.SocketURL, &id.RepoRoot,
-		&id.CaptHookPath, &id.FetchedAt, &cfg)
+		&id.OrcaPath, &id.CaptHookPath, &id.FetchedAt, &cfg)
 	if errors.Is(err, sql.ErrNoRows) {
 		return identity{}, fmt.Errorf("%w: cc-slack %s read no identity from %s", errNoIdentity, appVersion, statePath())
 	}

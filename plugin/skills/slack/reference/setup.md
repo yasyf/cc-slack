@@ -4,6 +4,12 @@
 
 Run `cc-slack` from `PATH` (or the installed plugin's `bin/cc-slack` launcher); an older build hands each command to the running daemon, and unregistered sessions register on their first send, reply, watch, or `dm-status`. On first use, run `cc-slack login`, then `cc-slack whoami`. `login` reads the cc-slack config (`--config`, then `$CC_SLACK_CONFIG`, then the checkout's `.cursor/cc-slack.toml` over `.claude/cc-slack.toml`, then `~/.config/cc-slack/config.toml`), takes the shared bot token and socket URL from `[ssm]` parameters or `CC_SLACK_BOT_TOKEN` / `CC_SLACK_SOCKET_URL`, and resolves the user's Slack identity by git email. Check the returned identity before sending. `capt-hook` must be on `PATH` when permissions are enabled; `login` records its absolute path for the daemon. After a config change, run `cc-slack reload` (no AWS access needed); rerun `login` only when `[ssm]` changes or the store schema updates (`login` archives the old `state.db`; re-arm watches afterward). On hosts with channel allowlists, `cc-slack setup-channels` checks whether a first-run channel approval offer applies (`--apply` or `--decline` records the choice); arm no background watcher until the session subscribes.
 
+For the "Open in Claude" shortcut, run `cc-slack login` from the main checkout registered in `orca repo list --json`, or pass `--repo <checkout>` with that exact `path`. Do not use a Claude or orca worktree. Set the workspace base once so shortcuts branch from a fresh default branch:
+
+```bash
+orca repo set-base-ref --repo path:<checkout> --ref origin/main
+```
+
 ## When Slack refuses the bot
 
 When Slack refuses the bot a post, reply, or reaction, cc-slack sends it

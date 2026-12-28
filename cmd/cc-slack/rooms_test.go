@@ -40,7 +40,7 @@ func pushNudgeFrame(t *testing.T, f *fixture, payload map[string]any) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := socketFrames(f.app.poller, f.app.replay)(f.ctx, f.id, frame); err != nil {
+	if err := socketFrames(f.app.shortcuts, f.app.poller, f.app.replay)(f.ctx, f.id, frame); err != nil {
 		t.Fatal(err)
 	}
 }

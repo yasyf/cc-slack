@@ -64,6 +64,7 @@ type poller struct {
 	feeds         *feedStore
 	threads       *dmThreads
 	replay        *replayCursor
+	shortcuts     *shortcutHandler
 	cards         *liveCards
 	rooms         *roomIndex
 	steer         *cursorSteerStore
@@ -810,6 +811,9 @@ func (p *poller) poll(ctx context.Context, db *sql.DB, api slackAPI, id identity
 func (p *poller) take(ctx context.Context, db *sql.DB, api slackAPI, id identity, g cursorGroup, m slack.Message) error {
 	if g.key.channelID == id.DMChannelID {
 		m = dashboardWords(id, m)
+	}
+	if g.root && isShortcutMessage(id, m) {
+		return p.shortcuts.fromDM(ctx, id, m)
 	}
 	dm := g.key.channelID == id.DMChannelID
 	if dm {

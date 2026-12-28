@@ -2,7 +2,7 @@
 
 ## Receive watched messages
 
-A session receives Slack messages only for its own subscriptions: its top-level `watch` / `slack_watch` calls and its `dm-status` / `slack_dm_status` thread. The daemon delivers each message to the session that subscribed and to no other. Arm no watcher at session start.
+A session receives Slack messages only for its own subscriptions: its top-level `watch` / `slack_watch` calls and its `dm-status` / `slack_dm_status` thread. The daemon delivers each message to the session that subscribed and to no other. Shortcut hand-offs never reach a session; the daemon opens their workspaces itself. Arm no watcher at session start.
 
 To stream subscribed events (`slack.message`, `slack.watch_error`, `slack.action`, `agent.relay`) as NDJSON from any host, run `cc-slack watch [--session <id>]` (or `--until-proven` on channel-enabled hosts, acknowledging `channel.probe` tags with `cc-slack channel-ack --session <id>` until `{"type":"channel.proven"}` exits it). Register or remove subscriptions from the CLI with `cc-slack follow --owner <agent_id>` and `cc-slack unfollow`, and stop any background watcher once `unwatch` returns `remaining: 0` (a `dm-status` thread stays subscribed for the session's life). `--lifecycle` adds agent lifecycle events for debugging.
 

@@ -33,6 +33,7 @@ CREATE TABLE identity (
   dm_channel_id TEXT NOT NULL,
   socket_url    TEXT NOT NULL,
   repo_root     TEXT NOT NULL,
+  orca_path     TEXT NOT NULL,
   capt_hook_path TEXT NOT NULL,
   fetched_at    INTEGER NOT NULL,
   config        TEXT NOT NULL
@@ -57,6 +58,17 @@ CREATE TABLE cursors (
   backoff_s        INTEGER NOT NULL DEFAULT 0,
   last_activity_at INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (channel_id, thread_ts)
+);
+CREATE TABLE shortcuts (
+  channel_id    TEXT NOT NULL,
+  message_ts    TEXT NOT NULL,
+  dm_ts         TEXT NOT NULL,
+  status        TEXT NOT NULL CHECK (status IN ('queued', 'opened', 'failed')),
+  worktree_id   TEXT NOT NULL DEFAULT '',
+  worktree_path TEXT NOT NULL DEFAULT '',
+  error         TEXT NOT NULL DEFAULT '',
+  created_at    INTEGER NOT NULL,
+  PRIMARY KEY (channel_id, message_ts)
 );
 CREATE TABLE posts (
   channel_id TEXT NOT NULL,

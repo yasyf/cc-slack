@@ -1,6 +1,6 @@
 ---
 name: slack
-description: Post, reply, or react in Slack through cc-slack with the user's permission; read or watch threads, take DM steering, send DM updates, reach people through group DMs, and read conversations the bot is not in.
+description: Post, reply, or react in Slack through cc-slack with the user's permission; read or watch threads, take DM steering, send DM updates, reach people through group DMs, read conversations the bot is not in, and work sessions opened from the "Open in Claude" Slack shortcut.
 ---
 
 # Work in Slack
@@ -57,5 +57,6 @@ Before every send, reply, `dm-status`, or fallback post, run `cc-slack check-pos
 | Following alerts, incidents or releases in a busy channel | [reference/receive.md](reference/receive.md) |
 | Holding the DM, owed replies, or a drive's sessions | [reference/dm.md](reference/dm.md) |
 | Before authoring a status card, an ask card, or a cc-present board question | [reference/cards.md](reference/cards.md) |
+| The session brief starts with `[cc-slack shortcut brief]` | [reference/shortcut.md](reference/shortcut.md) |
 | Picking up, streaming, or closing out a message, or keeping a thread going | [reference/conversation.md](reference/conversation.md) |
 | Before a long post, a context post, or a timeline | [reference/voice.md](reference/voice.md) |

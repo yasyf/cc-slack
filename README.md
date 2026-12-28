@@ -67,6 +67,11 @@ channel event, read once on the backend's nudge instead of on a timer.
 Pause, and up to four quick replies. A tap or a DM reply reaches the session
 as steering, the same as a prompt.
 
+### Open a Slack thread in a fresh workspace
+
+The app's "Open in Claude" message shortcut opens an orca
+workspace on your laptop with Claude already reading the thread.
+
 ## Configure it
 
 `cc-slack login` reads the first of `--config`, `$CC_SLACK_CONFIG`, the

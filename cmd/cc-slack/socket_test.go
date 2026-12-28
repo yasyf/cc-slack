@@ -172,12 +172,12 @@ func TestSocketAuthenticatesPingsDeliversAndReconnects(t *testing.T) {
 	eventually(t, "connected state", func() bool { return r.client.status() == socketConnected })
 	eventually(t, "two pings", func() bool { return s.pingCount() >= 2 })
 
-	if err := first.Write(f.ctx, websocket.MessageText, []byte(`{"event_type":"cc_slack_nudge","event_payload":{}}`)); err != nil {
+	if err := first.Write(f.ctx, websocket.MessageText, []byte(`{"event_type":"cc_slack_shortcut","event_payload":{}}`)); err != nil {
 		t.Fatal(err)
 	}
 	select {
 	case got := <-r.frames:
-		if got != `{"event_type":"cc_slack_nudge","event_payload":{}}` {
+		if got != `{"event_type":"cc_slack_shortcut","event_payload":{}}` {
 			t.Fatalf("frame = %q", got)
 		}
 	case <-time.After(5 * time.Second):

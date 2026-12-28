@@ -190,6 +190,28 @@ frame and pushes it to the reacting user's connections.
 
 Fixture: `reaction.json`.
 
+#### `cc_slack_shortcut`
+
+The engineer ran the app's message shortcut ("Open in Claude"). The backend
+posts a DM to the engineer that carries the payload as message metadata with
+`event_type` `cc_slack_shortcut` (`shortcut_metadata.json`), then pushes the
+same payload with the DM's timestamp added as `dm_ts` (`shortcut.json`).
+The daemon reads the app's DM on reconnect, so a shortcut whose push it
+missed still opens.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `user` | yes | Who ran the shortcut |
+| `channel` | yes | The source message's conversation |
+| `channel_name` | no | Its name, used to name the workspace |
+| `ts` | yes | The source message's timestamp |
+| `thread_ts` | no | Its thread's root timestamp |
+| `response_url` | yes | Slack's `https://hooks.slack.com/...` response URL |
+| `dm_ts` | in the push | The DM's timestamp; the daemon takes it from the DM itself when it reads the metadata |
+
+The backend may send more fields, such as `permalink` and `invoked_at`; the
+daemon ignores them. It refuses an invocation older than one hour by `dm_ts`.
+
 ## Message metadata the daemon writes
 
 Posts the daemon makes carry Slack message metadata with `event_type`
