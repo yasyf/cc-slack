@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -44,6 +45,7 @@ type ticketSpend struct {
 	Agent       string `json:"ticket_agent"`
 	Call        string `json:"ticket_call"`
 	Fingerprint string `json:"ticket_fingerprint"`
+	AgentPID    int    `json:"agent_pid,omitempty"`
 }
 
 type write struct {
@@ -269,7 +271,7 @@ func keptTickets(session string) []keptTicket {
 
 func (a *app) authorize(hc daemon.HandlerCtx, api slackAPI, id identity, s ticketSpend, w write) (hookTicket, *receipt, error) {
 	ctx, db := hc.Ctx, hc.DB
-	if w.editsInOperatorChannel(id) || s.TicketID == "" && !a.mintsTickets(ctx, hc.Env.ClaudePID) && len(keptTickets(hc.Env.Session)) == 0 {
+	if w.editsInOperatorChannel(id) || s.TicketID == "" && !a.mintsTickets(ctx, cmp.Or(hc.Env.ClaudePID, s.AgentPID)) && len(keptTickets(hc.Env.Session)) == 0 {
 		return hookTicket{}, nil, nil
 	}
 	t, err := a.spendTicket(ctx, api, id, hc.Env.Session, s, w)

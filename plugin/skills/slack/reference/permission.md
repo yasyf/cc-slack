@@ -92,7 +92,8 @@ The hook fails open: a hook error, a missing grant file, an unreadable ticket
 or a timeout warns and lets the write through, and never refuses it. A hook
 that did not run at all, as when capt-hook cannot load it, names no ticket, so
 cc-slack refuses the write, a `slack_*` tool call included, saying the
-permission hook did not run.
+permission hook did not run. A `cursor-agent` or `grok` session's write is
+refused the same way.
 
 A test post a lane makes in the test channel a user's standing grant names, and
 deletes right after, needs no ask once that user has said so; such a grant is an

@@ -1,16 +1,22 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/slack-go/slack"
+
+	"github.com/yasyf/cc-interact/daemon"
+	"github.com/yasyf/cc-interact/procs"
 )
 
 func TestWritesWithoutACoveringTicketNeverReachSlack(t *testing.T) {
@@ -600,5 +606,120 @@ func TestKeptTicketsAreASessionsOwnNewestFirst(t *testing.T) {
 	}
 	if keptTickets("") != nil {
 		t.Fatal("a write with no session takes no kept ticket")
+	}
+}
+
+func TestAWriteUnderCursorAgentOrGrokIsRefusedWithNoTicketWherePermissionsAreOn(t *testing.T) {
+	tests := []struct {
+		name     string
+		cli      string
+		enabled  bool
+		detached bool
+		stdio    bool
+	}{
+		{"cursor-agent cli", "cursor-agent", true, false, false},
+		{"cursor-agent mcp-stdio", "cursor-agent", true, false, true},
+		{"cursor agent cli", "agent", true, false, false},
+		{"grok cli", "grok", true, false, false},
+		{"cursor-agent mcp-stdio, permissions off", "cursor-agent", false, false, true},
+		{"grok cli, permissions off", "grok", false, false, false},
+		{"grok cli, detached drive verb", "grok", true, true, false},
+	}
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			project, err := projectWith(t, tt.enabled)(t.Context(), testPID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bin := filepath.Join(t.TempDir(), tt.cli)
+			if err := os.Symlink(sleep, bin); err != nil {
+				t.Fatal(err)
+			}
+			cli := exec.Command(bin, "60")
+			if err := cli.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = cli.Process.Kill(); _ = cli.Wait() })
+			was := agentCLIAncestor
+			agentCLIAncestor = func() int { return procs.FindAncestor(cli.Process.Pid, isAgentCLI) }
+			t.Cleanup(func() { agentCLIAncestor = was })
+			if tt.detached {
+				t.Setenv("LONG_RUNNING_DETACHED", "report-post")
+			}
+			l := startDaemon(t, func(a *app) {
+				a.claudeCwd = func(_ context.Context, pid int) (string, error) {
+					if pid != cli.Process.Pid {
+						return "", fmt.Errorf("pid %d is not the test's %s", pid, tt.cli)
+					}
+					return project, nil
+				}
+			})
+			loggedIn(t, l)
+			var posted postResult
+			if err := json.Unmarshal(l.do(opDMStatus, map[string]any{"channel_id": testDM, "text": "PR is up"}).Body, &posted); err != nil {
+				t.Fatal(err)
+			}
+			l.deps.ClaudePID = func() int { return 0 }
+			call := func(op daemon.Op, body map[string]any) (daemon.Reply, error) {
+				raw, err := json.Marshal(body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tt.stdio {
+					return mcpStdioCaller(l.deps, testSession, "/any", "", func(string) string { return "" }, nil)(l.ctx, op, raw)
+				}
+				return invoke(l.ctx, l.deps, testSession, "/any", op, raw)
+			}
+			posts, updates := l.slack.callCount("chat.postMessage"), l.slack.callCount("chat.update")
+			_, err = call(opSend, map[string]any{"channel_id": testChannel, "text": "PR is up"})
+			if !tt.enabled || tt.detached {
+				if err != nil || l.slack.callCount("chat.postMessage") != posts+1 {
+					t.Fatalf("send = %v, chat.postMessage %d, want one post with no ticket", err, l.slack.callCount("chat.postMessage")-posts)
+				}
+				return
+			}
+			if want := "no ticket covers this post: the permission hook did not run"; err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("send = %v, want a refusal naming %q", err, want)
+			}
+			if p, u := l.slack.callCount("chat.postMessage"), l.slack.callCount("chat.update"); p != posts || u != updates {
+				t.Fatalf("chat.postMessage %d, chat.update %d after a refused write, want %d and %d", p, u, posts, updates)
+			}
+			if n := l.tickets.callCount(); n != 0 {
+				t.Fatalf("capt-hook ran %d times, want never for a write with no ticket", n)
+			}
+
+			if _, err := call(opEdit, map[string]any{"channel_id": testDM, "ts": posted.TS, "text": "PR is up and green"}); err != nil {
+				t.Fatalf("edit of the bot's own DM post = %v, want it made with no ticket", err)
+			}
+			if _, err := call(opReact, map[string]any{"channel_id": testDM, "ts": posted.TS, "name": "eyes"}); err != nil {
+				t.Fatalf("react = %v, want it made with no ticket", err)
+			}
+			if edits, reacted := l.slack.edited(), l.slack.reactedTo(posted.TS); len(edits) != 1 || !slices.Contains(reacted, "eyes") {
+				t.Fatalf("edits %+v, reactions %v, want the DM edit and the eyes made", edits, reacted)
+			}
+		})
+	}
+}
+
+func TestIsAgentCLINamesCursorAgentAndGrok(t *testing.T) {
+	tests := []struct {
+		argv []string
+		want bool
+	}{
+		{[]string{"/Users/me/.local/bin/cursor-agent", "-p"}, true},
+		{[]string{"agent"}, true},
+		{[]string{"/opt/homebrew/bin/grok"}, true},
+		{[]string{"/Users/me/.local/share/claude/versions/2.1.0"}, false},
+		{[]string{"/bin/zsh", "-c", "grok"}, false},
+		{nil, false},
+	}
+	for _, tt := range tests {
+		if got := isAgentCLI(tt.argv); got != tt.want {
+			t.Errorf("isAgentCLI(%q) = %v, want %v", tt.argv, got, tt.want)
+		}
 	}
 }

@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
+	"sync"
 
 	"github.com/spf13/cobra"
 
@@ -22,6 +25,19 @@ func claudePID() int {
 		return 0
 	}
 	return procs.WindowPID()
+}
+
+var agentCLIAncestor = sync.OnceValue(func() int { return procs.FindAncestor(os.Getppid(), isAgentCLI) })
+
+func isAgentCLI(argv []string) bool {
+	return len(argv) > 0 && slices.Contains([]string{"agent", "cursor-agent", "grok"}, filepath.Base(argv[0]))
+}
+
+func agentCLIPID() int {
+	if os.Getenv("LONG_RUNNING_DETACHED") != "" {
+		return 0
+	}
+	return agentCLIAncestor()
 }
 
 func deps() cmd.Deps {

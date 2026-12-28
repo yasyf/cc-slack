@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,6 +26,7 @@ const (
 
 var (
 	attachmentWrites = []daemon.Op{opSend, opReply, opDMStatus, opEdit}
+	ticketedWrites   = []daemon.Op{opSend, opReply, opStream, opEdit, opDelete, opChannelCreate, opChannelArchive, opChannelInvite, opChannelTopic, opChannelJoin}
 )
 
 var (
@@ -43,6 +45,17 @@ func invoke(ctx context.Context, d cmd.Deps, session, scope string, op daemon.Op
 }
 
 func invokeWithPID(ctx context.Context, d cmd.Deps, session, scope string, pid int, op daemon.Op, body json.RawMessage) (daemon.Reply, error) {
+	if pid == 0 && slices.Contains(ticketedWrites, op) && agentCLIPID() != 0 {
+		fields := map[string]json.RawMessage{}
+		if err := json.Unmarshal(body, &fields); err != nil {
+			return daemon.Reply{}, fmt.Errorf("bad %s body: %w", op, err)
+		}
+		fields["agent_pid"] = json.RawMessage(strconv.Itoa(agentCLIPID()))
+		var err error
+		if body, err = json.Marshal(fields); err != nil {
+			return daemon.Reply{}, fmt.Errorf("mark %s body with agent_pid: %w", op, err)
+		}
+	}
 	ctx, cancel := tapCallContext(ctx, op, body)
 	defer cancel()
 	resend, again := restarting, body
