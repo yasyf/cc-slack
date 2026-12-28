@@ -119,7 +119,7 @@ ordered is closed the moment you see it, with `slack_card_answer(url=<the
 card's permalink>, label=<their order's words>, other=true, settled=true,
 via=<the order's permalink>)`. Only for a post the user did not ask for,
 such as a reply offered to someone who reported a bug or a line for a
-teammate, ask on the card above, never through `AskUserQuestion`, and never
+teammate, ask on the card above, never through an interactive question prompt, and never
 post it speculatively.
 Draw that card only when the person must act or a fix the user approved is
 live. The user's No ends that note: drop the draft, post nothing to the

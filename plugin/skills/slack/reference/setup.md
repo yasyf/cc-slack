@@ -2,52 +2,14 @@
 
 ## Set up the session
 
-Invoke the binary as `"${CLAUDE_PLUGIN_ROOT}/bin/cc-slack"`. That launcher
-runs the release this plugin version pins, downloading it on first use;
-`SessionStart` registers this session through the same launcher. A build
-older than the running daemon hands each command to the daemon's own
-executable, so it never needs a reconnect. A send, reply, watch, or
-`dm-status` from a window that `SessionStart` never registered registers it
-on the spot.
-
-Install the plugin at user scope (`claude plugin install cc-slack@cc-slack
---scope user`) so lanes mount the bot tools at startup.
-
-On first use, run `"${CLAUDE_PLUGIN_ROOT}/bin/cc-slack" login`, then
-`"${CLAUDE_PLUGIN_ROOT}/bin/cc-slack" whoami`. The `login` command reads the
-cc-slack config (`--config`, then `$CC_SLACK_CONFIG`, then the checkout's
-`.cursor/cc-slack.toml` over `.claude/cc-slack.toml`, then
-`~/.config/cc-slack/config.toml`), takes the
-shared bot token and socket URL from the config's AWS Systems Manager (SSM)
-parameters, signed in as the AWS profile `[ssm] profile` names or else the
-shell's, or from `CC_SLACK_BOT_TOKEN` and `CC_SLACK_SOCKET_URL`, and
-resolves the user's Slack identity by git email. Check the returned
-identity before sending. `capt-hook` must be on PATH; `login` records its
-absolute path for the daemon. After a config change, run
-`"${CLAUDE_PLUGIN_ROOT}/bin/cc-slack" reload`: it hands the daemon the new
-config and keeps the token and socket URL the last `login` read, so it needs
-no AWS access. Rerun `login` only when `[ssm]` names a new parameter. When the store schema changes, every command asks for `login`,
-which archives the old `state.db`; re-run `login` and re-arm watches.
-
-Run `"${CLAUDE_PLUGIN_ROOT}/bin/cc-slack" setup-channels` to check the
-first-run offer. It consults the setup marker file and managed settings.
-When `offer` is true, use `AskUserQuestion` to offer channel approval. Explain
-that it requires an admin prompt and adds `cc-slack@cc-slack` to the
-machine-wide allowlist.
-
-On acceptance, run
-`"${CLAUDE_PLUGIN_ROOT}/bin/cc-slack" setup-channels --apply`; on decline,
-run `"${CLAUDE_PLUGIN_ROOT}/bin/cc-slack" setup-channels --decline`. These
-commands record the decision in the marker file. When `offer` is false,
-skip the question. Setup arms no Monitor; a session arms one only when
-it subscribes.
+Run `cc-slack` from `PATH` (or the installed plugin's `bin/cc-slack` launcher); an older build hands each command to the running daemon, and unregistered sessions register on their first send, reply, watch, or `dm-status`. On first use, run `cc-slack login`, then `cc-slack whoami`. `login` reads the cc-slack config (`--config`, then `$CC_SLACK_CONFIG`, then the checkout's `.cursor/cc-slack.toml` over `.claude/cc-slack.toml`, then `~/.config/cc-slack/config.toml`), takes the shared bot token and socket URL from `[ssm]` parameters or `CC_SLACK_BOT_TOKEN` / `CC_SLACK_SOCKET_URL`, and resolves the user's Slack identity by git email. Check the returned identity before sending. `capt-hook` must be on `PATH` when permissions are enabled; `login` records its absolute path for the daemon. After a config change, run `cc-slack reload` (no AWS access needed); rerun `login` only when `[ssm]` changes or the store schema updates (`login` archives the old `state.db`; re-arm watches afterward). On hosts with channel allowlists, `cc-slack setup-channels` checks whether a first-run channel approval offer applies (`--apply` or `--decline` records the choice); arm no background watcher until the session subscribes.
 
 ## When Slack refuses the bot
 
 When Slack refuses the bot a post, reply, or reaction, cc-slack sends it
 again as the user, under the same ticket, through the Slack user token its
 own app grants once they tap Allow on cc-slack's consent card. Each such post
-opens with `_(<Firstname>'s Claude)_`, and the result reads `as_user`.
+opens with `_(<Firstname>'s agent)_`, and the result reads `as_user`.
 Until the tap, the refusal links the card. The same token lets
 `slack_thread` and `slack_history` read a DM or private channel the bot is
 not in; a public channel they join and read as the bot.
@@ -66,7 +28,7 @@ never sent as the user. If the user declines, leave the write unsent.
 | Refused as the bot and as the user | Report both causes the refusal names; retry the same write once one is fixed |
 | Private channel excludes the bot and the self-invite failed | Report the cause the refusal names, then retry the same write once it is fixed; never ask the user to `/invite` the app |
 | Personal 1:1 DM excludes the bot | Post as usual to the person's user id, which the refusal names |
-| No identity | Run `"${CLAUDE_PLUGIN_ROOT}/bin/cc-slack" login` and `whoami` |
+| No identity | Run `cc-slack login` and `cc-slack whoami` |
 | The daemon runs a newer build and its executable is unreadable | Run `/mcp` and reconnect cc-slack, or start a new session |
 
 ## Cursor setup
