@@ -214,6 +214,16 @@ func (f *fakeSlack) callCount(method string) int {
 	return f.calls[method]
 }
 
+func (f *fakeSlack) callTotal() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, c := range f.calls {
+		n += c
+	}
+	return n
+}
+
 func (f *fakeSlack) add(channelID string, m slack.Message) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

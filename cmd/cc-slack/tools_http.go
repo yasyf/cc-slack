@@ -190,7 +190,7 @@ func ticketed(body []byte, logger *log.Logger) ([]byte, error) {
 	if params.Arguments == nil {
 		params.Arguments = map[string]json.RawMessage{}
 	}
-	if err := takeKeptTicket(params.Arguments, params.Name, use); err != nil {
+	if err := takeKeptTicket(params.Arguments, use); err != nil {
 		return nil, err
 	}
 	var err error
@@ -207,22 +207,17 @@ func ticketed(body []byte, logger *log.Logger) ([]byte, error) {
 	return json.Marshal(req)
 }
 
-func takeKeptTicket(args map[string]json.RawMessage, tool, use string) error {
+func takeKeptTicket(args map[string]json.RawMessage, use string) error {
 	dir, err := ticketsDir()
 	if err != nil {
 		return err
 	}
 	path := filepath.Join(dir, use+".json")
 	raw, err := os.ReadFile(path) //nolint:gosec // G304: the name is a tool use id with no path separator, under cc-slack's own state.
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
 	}
-	delete(args, "ticket_unhooked")
 	if err != nil {
-		if _, typed := args["ticket_id"]; typed {
-			return nil
-		}
-		args["ticket_unhooked"], err = json.Marshal(tool + " " + use)
 		return err
 	}
 	_ = os.Remove(path)

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/BurntSushi/toml"
 	"github.com/slack-go/slack"
 
 	"github.com/yasyf/cc-interact/daemon"
@@ -44,7 +44,6 @@ type ticketSpend struct {
 	Agent       string `json:"ticket_agent"`
 	Call        string `json:"ticket_call"`
 	Fingerprint string `json:"ticket_fingerprint"`
-	Unhooked    string `json:"ticket_unhooked"`
 }
 
 type write struct {
@@ -131,14 +130,18 @@ func (a *app) mintsTickets(ctx context.Context, pid int) bool {
 		return true
 	}
 	for _, rel := range []string{cursorRepoConfig, repoConfig} {
-		path := filepath.Join(dir, rel)
-		if _, statErr := os.Stat(path); statErr == nil {
-			c, err := loadConfig(configFile{path, false})
-			return err != nil || c.Permissions.Enabled
+		var c struct {
+			Permissions struct {
+				Enabled bool `toml:"enabled"`
+			} `toml:"permissions"`
 		}
+		_, err := toml.DecodeFile(filepath.Join(dir, rel), &c)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		return err != nil || c.Permissions.Enabled
 	}
-	c, err := loadConfig(configFile{filepath.Join(dir, repoConfig), false})
-	return err != nil || c.Permissions.Enabled
+	return false
 }
 
 func (t hookTicket) once() bool { return t.Reach == reachOnce }
@@ -189,7 +192,7 @@ func (a *app) spendTicket(ctx context.Context, api slackAPI, id identity, sessio
 		}
 	}
 	if s.TicketID == "" {
-		return hookTicket{}, fmt.Errorf("no ticket covers this %s: the permission hook names one on every write it lets through, so it never finished checking this call. "+
+		return hookTicket{}, fmt.Errorf("no ticket covers this %s: the permission hook did not run, and it names one on every write it lets through. "+
 			"When it timed out before naming a ticket, retry the same call; a cc-slack call inside a script, a function or a pipe the hook cannot read gets no ticket, so run it as its own Bash command or through its slack_* tool", w.action)
 	}
 	channel, thread, err := a.ticketPlace(ctx, api, id, w)
@@ -266,10 +269,6 @@ func keptTickets(session string) []keptTicket {
 
 func (a *app) authorize(hc daemon.HandlerCtx, api slackAPI, id identity, s ticketSpend, w write) (hookTicket, *receipt, error) {
 	ctx, db := hc.Ctx, hc.DB
-	if s.TicketID == "" && s.Unhooked != "" {
-		log.Printf("%s goes with no ticket: the permission hook kept none for tool call %s", w.target(), s.Unhooked)
-		return hookTicket{}, nil, nil
-	}
 	if w.editsInOperatorChannel(id) || s.TicketID == "" && !a.mintsTickets(ctx, hc.Env.ClaudePID) && len(keptTickets(hc.Env.Session)) == 0 {
 		return hookTicket{}, nil, nil
 	}
