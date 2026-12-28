@@ -1,0 +1,45 @@
+{
+  "name": "cc-slack",
+  "description": "Post, reply, react, and read Slack threads through a shared Slack app as <display name> (<agent>), and receive thread replies and DM steering in the running session through the cc-slack channel.",
+  "version": "0.23.30",
+  "author": {
+    "name": "Yasyf Mohamedali",
+    "email": "709645+yasyf@users.noreply.github.com"
+  },
+  "homepage": "https://github.com/yasyf/cc-slack",
+  "dependencies": [
+    {
+      "name": "captain-hook",
+      "marketplace": "captain-hook",
+      "version": ">=12.104.0"
+    }
+  ],
+  "mcpServers": {
+    "channel": {
+      "command": "python3",
+      "args": [
+        "-I",
+        "-c",
+        "import json, os, pathlib, subprocess, sys\nconfig = pathlib.Path(os.environ.get(\"CLAUDE_CONFIG_DIR\") or pathlib.Path.home() / \".claude\")\ninstalls = json.loads((config / \"plugins\" / \"installed_plugins.json\").read_text())[\"plugins\"].get(\"cc-slack@cc-slack\")\nif not installs:\n    raise SystemExit(\"cc-slack: the cc-slack@cc-slack plugin is not installed\")\nnewest = max(installs, key=lambda entry: entry.get(\"lastUpdated\") or entry.get(\"installedAt\") or \"\")\nbinary = str(pathlib.Path(newest[\"installPath\"]) / \"bin\" / \"cc-slack\")\nsubprocess.run([binary, \"--version\"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\nos.execv(binary, [binary, *sys.argv[1:]])\n",
+        "channel",
+        "--no-tools"
+      ],
+      "env": {
+        "CLAUDE_PLUGIN_ROOT": "",
+        "CLAUDE_PROJECT_DIR": "${CLAUDE_PROJECT_DIR}"
+      }
+    },
+    "cc-slack": {
+      "type": "http",
+      "url": "http://127.0.0.1:7378/mcp",
+      "headersHelper": "sh \"$CLAUDE_PLUGIN_ROOT/scripts/tools-headers.sh\""
+    }
+  },
+  "channels": [
+    {
+      "server": "channel",
+      "displayName": "cc-slack"
+    }
+  ],
+  "hooks": "./.grok-plugin/hooks.json"
+}
