@@ -1,6 +1,6 @@
 ---
 name: slack
-description: Post, reply, or react in Slack through cc-slack with the user's permission; read or watch threads, take DM steering, send DM updates, reach people through group DMs, read conversations the bot is not in, and work sessions opened from the "Open in Claude" Slack shortcut.
+description: Post, reply, or react in Slack via cc-slack with the user's permission; read or watch threads, take DM steering, send DM updates, reach people via group DMs, read conversations the bot is not in, and work "Open in Claude" Slack shortcut sessions.
 ---
 
 # Work in Slack
