@@ -31,7 +31,7 @@ from captain_hook.harness.pi_transcript import load_pi_transcript
 from captain_hook.prompt import dedent_text
 from captain_hook.tickets import Context, CustomTicketCondition, Deny, Evidence, Holds, Proposal, Reach, Rule, Ticket, Tickets, UserAnswered, holds, store
 from captain_hook.tickets.conditions import approving, found, matches_any
-from captain_hook.tickets.context import CARD_SERVER, Answer, card_answer, ccn_answer, instruction_words, ruling_evidence, said_evidence, written_at
+from captain_hook.tickets.context import CARD_SERVER, Answer, card_answer, ccn_answer, ruling_evidence, said_evidence, written_at
 from captain_hook.tickets.decide import JEV_UNSETTLED, Verdict, cited, decision_stage, quick_verdict, unsure
 from captain_hook.tickets.declare import UNCHECKED
 from captain_hook.tickets.transcript_evidence import EvidenceSession, sessions
@@ -1332,7 +1332,6 @@ class WritesSlack:
 P = "mcp__plugin_cc-slack_cc-slack__"
 CLI = "cc-slack"
 SLACK_POST = "slack-post"
-SLACK_POST_CALL = re.compile(r"(?:^|[\s/])slack-post\s")
 FOLLOWERS = "C0APPFOLLOW"
 PETS = "C0PETS00001"
 DANA_THREAD = "1791859635.513139"

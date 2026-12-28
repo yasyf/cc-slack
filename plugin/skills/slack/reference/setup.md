@@ -15,7 +15,7 @@ orca repo set-base-ref --repo path:<checkout> --ref origin/main
 When Slack refuses the bot a post, reply, or reaction, cc-slack sends it
 again as the user, under the same ticket, through the Slack user token its
 own app grants once they tap Allow on cc-slack's consent card. Each such post
-opens with `_(<Firstname>'s agent)_`, and the result reads `as_user`.
+opens with `_(<Firstname>'s <Agent>)_` (the capitalized agent name, defaulting to `Agent`), and the result reads `as_user`.
 Until the tap, the refusal links the card. The same token lets
 `slack_thread` and `slack_history` read a DM or private channel the bot is
 not in; a public channel they join and read as the bot.
