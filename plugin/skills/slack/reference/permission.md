@@ -2,6 +2,8 @@
 
 ## Get permission before writing
 
+When `.cursor/cc-slack.toml` or `.claude/cc-slack.toml` sets `[permissions] enabled = true`, any post, reply, edit, delete, or channel create, archive, invite, topic change, or join requires a captain-hook ticket from the plugin's permission hook. An explicit approval mints it at once: a Yes the user tapped or answered, their words linking the thread, a standing grant for the place, or your own post to edit. Without one, Jev judges the write against the user's own words, their Slack messages included, and their recorded rules, and a refusal names Jev's reason. Reactions, reads, `slack_revoke`, `slack_dm_status` and an edit of your own post in the user's DM or one of their operator channels need no ticket, while `slack_send` and `slack_reply` to the user's DM do. The long-running drive's `say` naming a `channel_id` is judged as `slack_reply` is, and hands the ticket the hook attaches to `cc-slack reply`.
+
 A post, reply, edit, delete, or channel create, archive, invite, topic, or
 join goes ahead only when a captain-hook ticket covers its place. This
 plugin's permission hook checks every such write on the cc-slack tools,

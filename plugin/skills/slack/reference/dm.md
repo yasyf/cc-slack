@@ -1,5 +1,9 @@
 # Take steering in the user's DM
 
+Messages the user (operator) types in the app DM, replies under this session's cards, and button taps steer this session like a prompt. Send status updates with `slack_dm_status(card)`, which posts at the DM root. Pass `thread_ts` only when the user wrote in a thread, using the `thread_ts` from their directive or channel tag when it differs from `ts`. Use plain `text` only for short conversational answers.
+
+A DM message or button tap needing no response gets a `+1` reaction and no reply. Reply in the thread only with new information for the user: a condition, correction, time or release number, answer, or consequence.
+
 Call `slack_dm_status(card)` to post an update in the user's DM with the
 app. A card or update lands as its own message at the DM root, unless the
 user wrote in a thread: pass the `thread_ts` their directive or channel tag
