@@ -127,7 +127,7 @@ var (
 	textProp      = map[string]any{"type": "string", "description": "Slack mrkdwn"}
 	broadcastProp = map[string]any{"type": "boolean", "description": "also post the reply to the channel"}
 	agentProp     = map[string]any{"type": "string", "description": "agent name after yours; defaults to agent"}
-	noWatchProp   = map[string]any{"type": "boolean", "description": "skip the thread watch"}
+	noWatchProp   = map[string]any{"type": "boolean", "description": "skip watch except in DM"}
 	rawProp       = map[string]any{"type": "boolean"}
 	filesProp     = map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "absolute paths"}
 	blocksProp    = map[string]any{"type": "array", "items": map[string]any{"type": "object"}, "description": "Block Kit blocks; text stays the fallback"}

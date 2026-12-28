@@ -544,7 +544,7 @@ func postCmd(d cmd.Deps, use, short string, op daemon.Op) *cobra.Command {
 	f.bind(c)
 	bindText(c, &text, &textFile, "message text")
 	c.Flags().BoolVar(&broadcast, "broadcast", false, "also send the thread reply to the channel")
-	c.Flags().BoolVar(&noWatch, "no-watch", false, "post without arming a watch on the message's thread")
+	c.Flags().BoolVar(&noWatch, "no-watch", false, "post without arming a watch on the message's thread; ignored in the operator's DM")
 	bindAgent(c, &agentName)
 	bindRequestKey(c, &key)
 	bindTicket(c, &spend)

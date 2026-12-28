@@ -508,6 +508,10 @@ func parsePermalink(raw string) (permalinkRef, error) {
 	return ref, nil
 }
 
+func (b opBody) skipsWatch(id identity, channelID string) bool {
+	return b.NoWatch && channelID != id.DMChannelID
+}
+
 func (b opBody) messageThread() string {
 	if b.ThreadTS == b.TS {
 		return ""
@@ -777,7 +781,7 @@ func (a *app) handlePost(requireThread bool) daemon.HandlerFunc {
 		notePostWarning(hc.Ctx, a.undrawnWarning(id, post, tap.settles, undrawn))
 		res.CardTS, res.CardPermalink = drawn.named(id)
 		res.Warning = postWarningsIn(hc.Ctx)
-		if b.NoWatch {
+		if b.skipsWatch(id, res.ChannelID) {
 			return ok(res)
 		}
 		if r.WatchID, err = a.watchPostThread(hc.Ctx, hc.DB, sub.ID, res.ChannelID, res.ThreadTS, res.TS); err != nil {
@@ -880,7 +884,7 @@ func (a *app) sendLinkPages(hc daemon.HandlerCtx, subjectID string, id identity,
 		if err != nil {
 			return shown, err
 		}
-		if b.ThreadTS == "" && !b.NoWatch {
+		if b.ThreadTS == "" && !b.skipsWatch(id, first.ChannelID) {
 			if _, err := a.watchPostThread(hc.Ctx, hc.DB, subjectID, res.ChannelID, res.TS, res.TS); err != nil {
 				a.poller.log.Printf("page %s goes unwatched: %v", res.Permalink, err)
 			}
