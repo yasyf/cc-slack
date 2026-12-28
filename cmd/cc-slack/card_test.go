@@ -364,7 +364,7 @@ func (l *liveDaemon) tap(id identity, push cardActionPush) {
 func (l *liveDaemon) push(id identity, push cardActionPush) {
 	l.t.Helper()
 	frame := mustJSON(map[string]any{"event_type": cardActionEventType, "event_payload": push})
-	if err := socketFrames(l.app.shortcuts, l.app.poller, l.app.replay)(l.ctx, id, frame); err != nil {
+	if err := socketFrames(l.app.poller, l.app.replay)(l.ctx, id, frame); err != nil {
 		l.t.Fatal(err)
 	}
 }

@@ -36,7 +36,7 @@ type app struct {
 	replay    *replayCursor
 	poller    *poller
 	cards     *liveCards
-	shortcuts *shortcutHandler
+	spawn     func(func(context.Context))
 	socket    *socketClient
 	transport *transport
 	cardWork  sync.WaitGroup
@@ -59,20 +59,6 @@ func jitter() float64 { return rand.Float64()*2 - 1 } //nolint:gosec // G404: sc
 func newApp(newAPI func(token string) slackAPI, alive func(pid int) bool, cache *readCache, owed *owedReplies, holds *deliveryHolds, feeds *feedStore, threads *dmThreads, replay *replayCursor, tr *transport) *app {
 	newAPI = cache.expiring(newAPI)
 	avatars := newAvatarStore(&http.Client{Timeout: 30 * time.Second})
-	shortcuts := &shortcutHandler{
-		newAPI:        newAPI,
-		avatar:        avatars.publish,
-		orca:          execOrca,
-		http:          &http.Client{Timeout: 10 * time.Second},
-		now:           time.Now,
-		readyWait:     orcaReadyWait,
-		readyPoll:     orcaReadyPoll,
-		createTimeout: orcaCreateTimeout,
-		settleWait:    orcaSettleWait,
-		settlePoll:    orcaSettlePoll,
-		log:           log.New(os.Stderr, "["+binaryName+" shortcut] ", log.LstdFlags),
-		inflight:      map[shortcutKey]bool{},
-	}
 	cards := &liveCards{
 		path:    liveCardsPath(),
 		client:  newRefClient([]string{"ccx", "vcs", "gh"}, &http.Client{Timeout: 30 * time.Second}, buildkiteAPI, time.Now),
@@ -100,7 +86,6 @@ func newApp(newAPI func(token string) slackAPI, alive func(pid int) bool, cache 
 		threads:      threads,
 		replay:       replay,
 		transport:    tr,
-		shortcuts:    shortcuts,
 		cards:        cards,
 		steer:        newCursorSteerStore(cursorSteerPath()),
 		taps:         tapQueue{last: map[string]chan struct{}{}},
@@ -125,10 +110,9 @@ func newApp(newAPI func(token string) slackAPI, alive func(pid int) bool, cache 
 		now:       time.Now,
 		poller:    p,
 		cards:     cards,
-		shortcuts: shortcuts,
 		transport: tr,
 		socket: &socketClient{
-			onFrame:    socketFrames(shortcuts, p, replay),
+			onFrame:    socketFrames(p, replay),
 			pingEvery:  socketPingEvery,
 			minBackoff: socketMinBackoff,
 			maxBackoff: socketMaxBackoff,
@@ -200,8 +184,7 @@ func (a *app) buildServer() (*daemon.Server, error) {
 			if err := a.resumeConsent(ctx); err != nil {
 				a.poller.log.Printf("serve the pending consent's redirect: %v", err)
 			}
-			a.shortcuts.plane = s
-			a.shortcuts.spawn = s.Background
+			a.spawn = s.Background
 			a.socket.plane = s
 			s.Background(a.poller.run)
 			s.Background(a.socket.run)

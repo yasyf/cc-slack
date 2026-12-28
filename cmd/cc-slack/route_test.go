@@ -92,7 +92,6 @@ func launchDaemon(t *testing.T, setup ...func(*app)) *liveDaemon {
 	a.captHook = tickets.run
 	a.claudeCwd = projectWith(t, true)
 	a.avatar = agentAvatar
-	a.shortcuts.avatar = agentAvatar
 	a.poller.decide = (&fakeJev{pYes: answersLikeJev}).decide
 	user := newFakeUserToken(t)
 	a.user = user.session()

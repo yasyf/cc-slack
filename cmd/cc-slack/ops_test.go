@@ -318,7 +318,7 @@ func TestSlackKeepsAFileNameOnACardOrAPostAsWrittenAndABareURLStaysALink(t *test
 		Status: "needs_you", Title: "Which job writes page maps?", Waits: "maps",
 		Body:    "The subcommand lives in `main.rs`; " + fix + " ships it. Its run: https://example.com/runs/1.",
 		Options: []string{"Session pass", "New CronJob"}, Recommended: "Session pass",
-		Hints: map[string]string{"New CronJob": "Builds the subcommand in `sandsql-journal`'s `main.rs`."},
+		Hints: map[string]string{"New CronJob": "Builds the subcommand in `storage-journal`'s `main.rs`."},
 	}})
 	l.post(opSend, map[string]string{"channel_id": testChannel, "text": "Fixed in `indexing.rs`, see https://example.com/runs/1."})
 	cards, posts := l.slack.sentTo(testDM), l.slack.sentTo(testChannel)
@@ -339,7 +339,7 @@ func TestSlackKeepsAFileNameOnACardOrAPostAsWrittenAndABareURLStaysALink(t *test
 		drawn = append(drawn, said)
 	}
 	all := strings.Join(drawn, "\n")
-	for _, want := range []string{"lives in `main.rs`;", "`sandsql-journal`'s `main.rs`.", fix, "Its run: <https://example.com/runs/1>."} {
+	for _, want := range []string{"lives in `main.rs`;", "`storage-journal`'s `main.rs`.", fix, "Its run: <https://example.com/runs/1>."} {
 		if !strings.Contains(all, want) {
 			t.Errorf("card text %q lacks %q", all, want)
 		}
@@ -802,7 +802,7 @@ func TestAShareSaysWhetherTheUserThisAppAnotherBotOrAPersonWroteIt(t *testing.T)
 			{FromURL: "https://acme.slack.com/archives/C0ORIGIN/p1799999000000300?thread_ts=" + originTS, AuthorName: "yasyf (claude)", Text: "PR is up"},
 			{FromURL: uncached, AuthorID: "U0JOSH", Text: "the run page is blank"},
 			{FromURL: uncached, AuthorID: "U0ALERTS", Text: "monitor triggered"},
-			{FromURL: uncached, AuthorName: "Platy", Text: "release paused"},
+			{FromURL: uncached, AuthorName: "Releasebot", Text: "release paused"},
 			{FromURL: uncached, AuthorID: testUser, Text: "look at this"},
 		},
 	}})
@@ -869,9 +869,9 @@ func TestAReplyPermalinkReadsItsThreadPastAnImageBlockSlackWillNotDescribe(t *te
 	l := startDaemon(t)
 	loggedIn(t, l)
 	l.slack.fail("files.info", slack.SlackErrorResponse{Err: "file_not_found"})
-	l.slack.add(testChannel, slack.Message{Msg: slack.Msg{Timestamp: "1795138997.417309", BotID: "BPLATY", Text: "release hushed-lafont"}})
+	l.slack.add(testChannel, slack.Message{Msg: slack.Msg{Timestamp: "1795138997.417309", BotID: "BRELEASE", Text: "release quiet-pine"}})
 	l.slack.add(testChannel, slack.Message{Msg: slack.Msg{
-		Timestamp: "1795140665.064649", ThreadTimestamp: "1795138997.417309", BotID: "BPLATY",
+		Timestamp: "1795140665.064649", ThreadTimestamp: "1795138997.417309", BotID: "BRELEASE",
 		Blocks: slack.Blocks{BlockSet: []slack.Block{&slack.ImageBlock{Type: slack.MBTImage, AltText: "plan.png", SlackFile: &slack.SlackFileObject{ID: "F2"}}}},
 	}})
 
@@ -2150,15 +2150,15 @@ func TestChannelInfoReadsOneChannelOnceAndHoldsIt(t *testing.T) {
 func TestDMPeerNamesThePersonADMReaches(t *testing.T) {
 	l := startDaemon(t)
 	loggedIn(t, l)
-	l.slack.setUser(&slack.User{ID: "UOTHER", Profile: slack.UserProfile{DisplayName: "anubhav"}})
+	l.slack.setUser(&slack.User{ID: "UOTHER", Profile: slack.UserProfile{DisplayName: "teammate"}})
 	mpim := "GUOTHER" + testUser
 	l.post(opSend, map[string]string{"channel_id": "UOTHER", "text": "PR is up"})
 
 	owner := []string{"Yasyf Mohamedali", "yasyf", "ym"}
 	ownDM := "D" + testUser
 	for channel, want := range map[string]dmPeerResult{
-		mpim:        {ChannelID: mpim, Peer: "UOTHER", PeerName: "anubhav", PeerNames: []string{"anubhav"}, OwnDM: ownDM},
-		"UOTHER":    {ChannelID: "UOTHER", Peer: "UOTHER", PeerName: "anubhav", PeerNames: []string{"anubhav"}, OwnDM: ownDM},
+		mpim:        {ChannelID: mpim, Peer: "UOTHER", PeerName: "teammate", PeerNames: []string{"teammate"}, OwnDM: ownDM},
+		"UOTHER":    {ChannelID: "UOTHER", Peer: "UOTHER", PeerName: "teammate", PeerNames: []string{"teammate"}, OwnDM: ownDM},
 		ownDM:       {ChannelID: ownDM, Peer: testUser, PeerName: "yasyf", PeerNames: owner, Own: true, OwnDM: ownDM},
 		testChannel: {ChannelID: testChannel, OwnDM: ownDM},
 	} {
@@ -2190,7 +2190,7 @@ func TestDMPeerNamesThePersonADMReaches(t *testing.T) {
 		t.Fatalf("dm-peer of a DM the bot cannot see, with no user credential = %+v, want no peer", got)
 	}
 	l.user.as(testUser).setDM("D0THEIRDM", "UOTHER")
-	if got, want := outside(), (dmPeerResult{ChannelID: "D0THEIRDM", Peer: "UOTHER", PeerName: "anubhav", PeerNames: []string{"anubhav"}, OwnDM: ownDM}); !reflect.DeepEqual(got, want) {
+	if got, want := outside(), (dmPeerResult{ChannelID: "D0THEIRDM", Peer: "UOTHER", PeerName: "teammate", PeerNames: []string{"teammate"}, OwnDM: ownDM}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("dm-peer of a DM the bot cannot see, read as the user = %+v, want %+v", got, want)
 	}
 
@@ -2280,10 +2280,10 @@ func TestMessageTextAppendsAttachmentsAndBlocks(t *testing.T) {
 		{
 			"datadog alert",
 			slack.Msg{Attachments: []slack.Attachment{{
-				Title: "[Triggered] SandSQL replica lane stale", Text: "lane out of routing table",
+				Title: "[Triggered] Storage replica lane stale", Text: "lane out of routing table",
 				TitleLink: "https://app.datadoghq.com/monitors/315028131",
 			}}},
-			"[Triggered] SandSQL replica lane stale\nlane out of routing table\nhttps://app.datadoghq.com/monitors/315028131",
+			"[Triggered] Storage replica lane stale\nlane out of routing table\nhttps://app.datadoghq.com/monitors/315028131",
 		},
 		{"fallback only", slack.Msg{Text: "see below", Attachments: []slack.Attachment{{Fallback: "Sentry: TypeError"}}}, "see below\nSentry: TypeError"},
 		{
@@ -2318,10 +2318,10 @@ func TestMessageTextAppendsAttachmentsAndBlocks(t *testing.T) {
 		},
 		{
 			"fallback text the block body repeats with its link",
-			slack.Msg{Text: ":x: Deploy cloudrunner-next on AIG failed.", Blocks: slack.Blocks{BlockSet: []slack.Block{
-				slack.NewSectionBlock(slack.NewTextBlockObject(slack.MarkdownType, ":x: Deploy cloudrunner-next on AIG failed. <https://buildkite.com/forge/release/builds/13589|Open the job>\nNext: `tools/ci release resume nascent-brossa`", false, false), nil, nil),
+			slack.Msg{Text: ":x: Deploy worker-next on prod failed.", Blocks: slack.Blocks{BlockSet: []slack.Block{
+				slack.NewSectionBlock(slack.NewTextBlockObject(slack.MarkdownType, ":x: Deploy worker-next on prod failed. <https://buildkite.com/acme/release/builds/13589|Open the job>\nNext: `tools/ci release resume quiet-pine`", false, false), nil, nil),
 			}}},
-			":x: Deploy cloudrunner-next on AIG failed. <https://buildkite.com/forge/release/builds/13589|Open the job>\nNext: `tools/ci release resume nascent-brossa`",
+			":x: Deploy worker-next on prod failed. <https://buildkite.com/acme/release/builds/13589|Open the job>\nNext: `tools/ci release resume quiet-pine`",
 		},
 		{
 			"a card posted before its text was its title alone, with its data table",
@@ -2336,9 +2336,9 @@ func TestMessageTextAppendsAttachmentsAndBlocks(t *testing.T) {
 		{
 			"a notification text keeps the piece its blocks leave out",
 			slack.Msg{Text: "Deploy failed — see the job", Blocks: slack.Blocks{BlockSet: []slack.Block{
-				slack.NewSectionBlock(slack.NewTextBlockObject(slack.MarkdownType, "see the job <https://buildkite.com/forge/release/builds/13589|13589>", false, false), nil, nil),
+				slack.NewSectionBlock(slack.NewTextBlockObject(slack.MarkdownType, "see the job <https://buildkite.com/acme/release/builds/13589|13589>", false, false), nil, nil),
 			}}},
-			"Deploy failed\nsee the job <https://buildkite.com/forge/release/builds/13589|13589>",
+			"Deploy failed\nsee the job <https://buildkite.com/acme/release/builds/13589|13589>",
 		},
 		{
 			"a pasted table with an empty cell",

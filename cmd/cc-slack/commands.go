@@ -259,13 +259,13 @@ func loginCmd(d cmd.Deps) *cobra.Command {
 			return runOp(c, d, f, opLogin, map[string]any{
 				"token": params.token, "email": email, "socket_url": params.socketURL,
 				"avatar_key_id": params.avatarKeyID, "avatar_secret": params.avatarSecret,
-				"repo_root": root, "orca_path": orcaPath(), "capt_hook_path": captHook, "config": cfg,
+				"repo_root": root, "capt_hook_path": captHook, "config": cfg,
 			})
 		},
 	}
 	f.bind(c)
 	c.Flags().StringVar(&email, "email", "", "your Slack email (defaults to git config user.email)")
-	c.Flags().StringVar(&repo, "repo", "", "checkout the message shortcut opens orca workspaces in (defaults to the main checkout of the current directory's repo)")
+	c.Flags().StringVar(&repo, "repo", "", "checkout whose "+repoConfig+" to read (defaults to the main checkout of the current directory's repo)")
 	c.Flags().BoolVar(&postOnly, "post-only", runtime.GOOS != "darwin", "never open the Slack socket, so this host posts and reads but takes no button taps (defaults on everywhere but macOS)")
 	c.Flags().StringVar(&configFlag, "config", "", "cc-slack config file (defaults to $"+configEnv+", then the checkout's "+repoConfig+" over ~/.config/cc-slack/config.toml, then that file alone)")
 	return c
@@ -341,18 +341,6 @@ func repoRoot(ctx context.Context, cwd, flag string) (string, error) {
 		return "", fmt.Errorf("%s is not a checkout's .git directory; pass --repo", common)
 	}
 	return filepath.Dir(common), nil
-}
-
-func orcaPath() string {
-	path, err := exec.LookPath("orca")
-	if err != nil {
-		return ""
-	}
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		panic(err)
-	}
-	return abs
 }
 
 func captHookPath() (string, error) {

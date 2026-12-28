@@ -47,7 +47,10 @@ type fakePost struct {
 	parse       string
 }
 
-const fakeEditedAt = "9999999999.000000"
+const (
+	fakeEditedAt = "9999999999.000000"
+	testRepo     = "/repo"
+)
 
 type fakeEdit struct {
 	channelID   string
@@ -1002,20 +1005,18 @@ const (
 var testPID = os.Getpid()
 
 type fixture struct {
-	t         *testing.T
-	ctx       context.Context
-	slack     *fakeSlack
-	plane     *fakePlane
-	poller    *poller
-	app       *app
-	cache     *readCache
-	orca      *fakeOrca
-	responses *fakeResponses
-	now       time.Time
-	alive     map[int]bool
-	id        identity
-	user      *fakeUserToken
-	jev       *fakeJev
+	t      *testing.T
+	ctx    context.Context
+	slack  *fakeSlack
+	plane  *fakePlane
+	poller *poller
+	app    *app
+	cache  *readCache
+	now    time.Time
+	alive  map[int]bool
+	id     identity
+	user   *fakeUserToken
+	jev    *fakeJev
 }
 
 type fakeJev struct {
@@ -1069,7 +1070,7 @@ func newFixture(t *testing.T) *fixture {
 	f := &fixture{
 		t: t, ctx: ctx, slack: newFakeSlack(), plane: &fakePlane{st: st},
 		now: time.Unix(1_800_000_100, 0), alive: map[int]bool{testPID: true},
-		orca: newFakeOrca(), responses: &fakeResponses{}, jev: &fakeJev{pYes: answersLikeJev},
+		jev: &fakeJev{pYes: answersLikeJev},
 	}
 	f.slack.users[testUser] = &slack.User{ID: testUser, RealName: "Yasyf Mohamedali", Profile: slack.UserProfile{
 		FirstName: "Yasyf", Email: "ym@example.com", Image512: "https://avatars/ym.png", DisplayName: "yasyf",
@@ -1093,19 +1094,7 @@ func newFixture(t *testing.T) *fixture {
 	f.poller.now = func() time.Time { return f.now }
 	f.plane.now = func() time.Time { return f.now }
 	f.poller.log.SetOutput(testWriter{t})
-	sh := f.app.shortcuts
-	sh.plane = f.plane
-	sh.avatar = agentAvatar
-	sh.spawn = func(fn func(context.Context)) { fn(f.ctx) }
-	sh.orca = f.orca.run
-	sh.http = &http.Client{Transport: f.responses}
-	sh.now = func() time.Time { return f.now }
-	sh.readyWait = 200 * time.Millisecond
-	sh.readyPoll = 10 * time.Millisecond
-	sh.createTimeout = 50 * time.Millisecond
-	sh.settleWait = 200 * time.Millisecond
-	sh.settlePoll = time.Millisecond
-	sh.log.SetOutput(testWriter{t})
+	f.app.spawn = func(fn func(context.Context)) { fn(f.ctx) }
 	if _, err := store.NewSubjectStore(st.DB()).Create(ctx, testSubject, "", testSession, scopeName, testPID, statusOpen); err != nil {
 		t.Fatal(err)
 	}
@@ -1113,13 +1102,20 @@ func newFixture(t *testing.T) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.id.SocketURL, f.id.RepoRoot, f.id.OrcaPath = "wss://socket.example/live", testRepo, "/usr/local/bin/orca"
+	f.id.SocketURL, f.id.RepoRoot = "wss://socket.example/live", testRepo
 	f.id.AvatarURL, _ = agentAvatar(ctx, f.id)
 	if err := saveIdentity(ctx, st.DB(), f.id); err != nil {
 		t.Fatal(err)
 	}
 	f.poller.reconcileAll()
 	return f
+}
+
+func (f *fixture) push(frame []byte) {
+	f.t.Helper()
+	if err := f.app.socket.onFrame(f.ctx, f.id, frame); err != nil {
+		f.t.Fatal(err)
+	}
 }
 
 func openTestOwed(t *testing.T) *owedReplies {

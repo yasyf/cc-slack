@@ -103,7 +103,6 @@ type opBody struct {
 	Email     string            `json:"email"`
 	SocketURL string            `json:"socket_url"`
 	RepoRoot  string            `json:"repo_root"`
-	OrcaPath  string            `json:"orca_path"`
 	CaptHook  string            `json:"capt_hook_path"`
 	AvatarKey string            `json:"avatar_key_id"`
 	AvatarSec string            `json:"avatar_secret"`
@@ -638,7 +637,7 @@ func (a *app) handleLogin(hc daemon.HandlerCtx) daemon.Reply {
 	if err != nil {
 		return fail(fmt.Sprintf("login: %s", errorCode(err)))
 	}
-	id.SocketURL, id.RepoRoot, id.OrcaPath, id.CaptHookPath = b.SocketURL, b.RepoRoot, b.OrcaPath, b.CaptHook
+	id.SocketURL, id.RepoRoot, id.CaptHookPath = b.SocketURL, b.RepoRoot, b.CaptHook
 	id.AvatarKeyID, id.AvatarSecret, id.Config = b.AvatarKey, b.AvatarSec, b.Config
 	if id.AvatarURL, err = a.avatar(hc.Ctx, id); err != nil {
 		return fail(fmt.Sprintf("login: agent avatar: %v", err))
@@ -650,7 +649,7 @@ func (a *app) handleLogin(hc daemon.HandlerCtx) daemon.Reply {
 	a.poller.steer.configure(id.Config.Cursor)
 	a.poller.reconcileAll()
 	a.socket.restart()
-	a.shortcuts.spawn(a.warmPermissionCaches)
+	a.spawn(a.warmPermissionCaches)
 	return ok(newWhoami(id, a.socket.status()))
 }
 

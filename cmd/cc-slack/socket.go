@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"net/http"
+	"regexp"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,12 +22,121 @@ const (
 	userHeader       = "X-Cc-Slack-User"
 	pingFrame        = "ping"
 	pongFrame        = "pong"
+	maxErrorBytes    = 500
 
 	socketNoIdentity = "not logged in"
 	socketPostOnly   = "post-only: this host takes no taps"
 	socketConnecting = "connecting"
 	socketConnected  = "connected"
 )
+
+var slackTSPattern = regexp.MustCompile(`^\d{10}\.\d{6}$`)
+
+type socketPush struct {
+	Type         string          `json:"type"`
+	Seq          string          `json:"seq"`
+	EventType    string          `json:"event_type"`
+	EventPayload json.RawMessage `json:"event_payload"`
+}
+
+func clip(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) > maxErrorBytes {
+		return s[:maxErrorBytes] + "…"
+	}
+	return s
+}
+
+func socketFrames(p *poller, r *replayCursor) func(ctx context.Context, id identity, frame []byte) error {
+	return func(ctx context.Context, id identity, frame []byte) error {
+		if string(frame) == pongFrame {
+			return nil
+		}
+		var push socketPush
+		if err := json.Unmarshal(frame, &push); err != nil {
+			p.log.Printf("socket frame %q: not a push: %v", clip(string(frame)), err)
+			return nil
+		}
+		if push.Type != "" {
+			r.caughtUp(push.Seq)
+			if p.rooms != nil {
+				p.rooms.caughtUp()
+			}
+			p.wake()
+			return nil
+		}
+		switch push.EventType {
+		case nudgeEventType:
+			var n messageNudge
+			if err := json.Unmarshal(push.EventPayload, &n); err != nil {
+				return fmt.Errorf("decode nudge %q: %w", clip(string(frame)), err)
+			}
+			if e, ok := nudgeEvent(id, n); ok {
+				if err := p.transport.keep(ctx, id, e); err != nil {
+					return err
+				}
+			}
+			affected := p.cache.nudged(ctx, n)
+			if p.rooms != nil {
+				p.rooms.nudged(n, affected)
+			}
+			p.nudged(n)
+			r.nudged(n.Seq)
+			p.wake()
+			return nil
+		case reactionEventType:
+			var reaction reactionPush
+			if err := json.Unmarshal(push.EventPayload, &reaction); err != nil {
+				return fmt.Errorf("decode reaction %q: %w", clip(string(frame)), err)
+			}
+			if err := p.transport.keep(ctx, id, reactionEvent(id, reaction)); err != nil {
+				return err
+			}
+			r.nudged(reaction.Seq)
+			return nil
+		case tapEventType:
+			var tap cardActionPush
+			if err := json.Unmarshal(push.EventPayload, &tap); err != nil {
+				return fmt.Errorf("decode tap %q: %w", clip(string(frame)), err)
+			}
+			if err := p.transport.keep(ctx, id, tapEvent(id, tap)); err != nil {
+				return err
+			}
+			r.nudged(tap.Seq)
+			return nil
+		case cardActionEventType:
+			var action cardActionPush
+			if err := json.Unmarshal(push.EventPayload, &action); err != nil {
+				return fmt.Errorf("decode card action %q: %w", clip(string(frame)), err)
+			}
+			return p.pressed(ctx, id, r, action)
+		}
+		p.log.Printf("socket frame: ignoring event_type %q", push.EventType)
+		return nil
+	}
+}
+
+func (p *poller) pressed(ctx context.Context, id identity, r *replayCursor, action cardActionPush) error {
+	if err := p.transport.keep(ctx, id, tapEvent(id, action)); err != nil {
+		return err
+	}
+	card := action.Channel + "/" + action.MessageTS
+	press := card + "/" + action.ActionID + "/" + action.Value
+	if !p.startApplying(press) {
+		p.log.Printf("card action %s on %s: dropped: a tap on the card is still applying", action.ActionID, action.MessageTS)
+		r.nudged(action.Seq)
+		return nil
+	}
+	p.taps.run(context.WithoutCancel(ctx), card, func(ctx context.Context) {
+		defer p.doneApplying(press)
+		if err := p.cardAction(ctx, id, action); err != nil {
+			p.log.Printf("card action %s on %s: %v", action.ActionID, action.MessageTS, err)
+			return
+		}
+		r.nudged(action.Seq)
+	})
+	return nil
+}
 
 type socketClient struct {
 	plane      plane

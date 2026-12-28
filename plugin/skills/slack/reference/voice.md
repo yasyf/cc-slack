@@ -100,8 +100,7 @@ span or block such as a Datadog query, stays as printed.
 Write every post for the person reading the thread, in plain words. Never
 use internal shorthand: tracking ids, agent lane names, raw commit shas, or
 object ULIDs. Name the work, never its codename: "the new release
-pipeline", not "D". Call code, files, products and alerts by their proper
-names, as the owner put it: "use the proper fucking terms for things". A
+pipeline", not "D". Call code, files, products and alerts by their proper names. A
 function, syscall, file, path or alert keeps its own name, in backticks
 when it is code, such as `fsync()` or `read_before_reply.py`.
 

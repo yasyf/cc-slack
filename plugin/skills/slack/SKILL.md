@@ -62,6 +62,5 @@ Before every send, reply, `dm-status`, or fallback post, run `cc-slack check-pos
 | Following alerts, incidents or releases in a busy channel | [reference/receive.md](reference/receive.md) |
 | Holding the DM, owed replies, or a drive's sessions | [reference/dm.md](reference/dm.md) |
 | Before authoring a status card, an ask card, or a cc-present board question | [reference/cards.md](reference/cards.md) |
-| The session brief starts with `[cc-slack shortcut brief]` | [reference/shortcut.md](reference/shortcut.md) |
 | Picking up, streaming, or closing out a message, or keeping a thread going | [reference/conversation.md](reference/conversation.md) |
 | Before a long post, a context post, or a timeline | [reference/voice.md](reference/voice.md) |

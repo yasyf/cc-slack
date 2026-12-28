@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
 	"testing"
 	"time"
 )
@@ -156,40 +155,6 @@ func TestProtocolCardActionDecodes(t *testing.T) {
 	}
 	if err := a.check(identity{UserID: "U0123ABCDE", DMChannelID: "D0123ABCDE"}); err != nil {
 		t.Fatalf("check: %v", err)
-	}
-}
-
-func TestProtocolShortcutPushValidates(t *testing.T) {
-	t.Parallel()
-	var p shortcutPayload
-	decodePush(t, "shortcut.json", shortcutEventType, &p)
-	want := shortcutPayload{
-		User: "U0123ABCDE", Channel: "C0123ABCDE", ChannelName: "eng-help", TS: "1800000000.000200", ThreadTS: "1800000000.000100",
-		ResponseURL: "https://hooks.slack.com/actions/T0123ABCDE/1/abc", DMTS: "1800000003.000400",
-	}
-	if !reflect.DeepEqual(p, want) {
-		t.Fatalf("shortcut = %+v, want %+v", p, want)
-	}
-	if err := p.validate(identity{UserID: "U0123ABCDE"}, time.Unix(1800000003, 0).Add(time.Minute)); err != nil {
-		t.Fatalf("validate: %v", err)
-	}
-}
-
-func TestProtocolShortcutMetadataTakesItsDMTSFromTheMessage(t *testing.T) {
-	t.Parallel()
-	var meta struct {
-		EventType    string          `json:"event_type"`
-		EventPayload shortcutPayload `json:"event_payload"`
-	}
-	if err := json.Unmarshal(protocolFixture(t, "shortcut_metadata.json"), &meta); err != nil {
-		t.Fatal(err)
-	}
-	if meta.EventType != shortcutEventType || meta.EventPayload.DMTS != "" {
-		t.Fatalf("metadata = %+v, want %s with no dm_ts of its own", meta, shortcutEventType)
-	}
-	meta.EventPayload.DMTS = "1800000003.000400"
-	if err := meta.EventPayload.validate(identity{UserID: "U0123ABCDE"}, time.Unix(1800000003, 0)); err != nil {
-		t.Fatalf("validate: %v", err)
 	}
 }
 

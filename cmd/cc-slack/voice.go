@@ -686,7 +686,6 @@ func (o voiceOutcome) sent() bool {
 	return !o.DryRun && o.Permalink != "" && o.Error == "" && o.Dropped == "" && o.Lane != ""
 }
 
-// rewrite finds the lane's own post in the same thread within voiceRewriteFor whose words this one mostly shares, read from the log so a restart forgets none: a second take of the same news, as releases sent four rewordings of 'Fixing forward, per your 9:32 PM word' in 16 seconds at 9:35 PM, which edits the first in place by word overlap alone, with no model deciding and no wait on one.
 func (v *voiceSender) rewrite(job voiceJob, text string) (voiceLast, bool) {
 	for _, out := range slices.Backward(v.logged(time.Now().Add(-voiceRewriteFor))) {
 		if out.sent() && out.Lane == job.req.Lane && out.ChannelID == job.req.ChannelID && out.ThreadTS == job.req.ThreadTS && len(out.Options) == 0 && out.TS != "" && voiceOverlap(out.After, text) >= voiceRewriteAt {

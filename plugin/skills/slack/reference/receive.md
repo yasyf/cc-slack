@@ -5,8 +5,7 @@
 A session receives Slack messages only for its own subscriptions: its
 top-level `slack_watch` calls and its `slack_dm_status` thread. The daemon
 delivers each message to the session that subscribed and to no other.
-Shortcut hand-offs never reach a session; the daemon opens their workspaces
-itself. Arm no Monitor at session start.
+Arm no Monitor at session start.
 
 Whenever this session goes from no subscriptions to one, through a
 successful `slack_watch` without an `owner`, a `slack_send` or `slack_reply`
@@ -51,7 +50,7 @@ each within the 500 characters a Monitor event holds: a longer line drops a
 card's `options`, then its `question` and the thread owner's title, then the
 `permalink`, and last cuts its own words and sets `cut`. A tap's `id` is never cut.
 On a channel watch, a message an app posted, such as a Datadog alert, a Sentry
-error or a Platy release line, carries only its first line, up to 160
+error or a release line, carries only its first line, up to 160
 characters, and a mark in `text`. On a thread watch, a bot's thread reply that
 repeats its parent carries only its first line and a mark saying so. A
 person's message always arrives whole. Read the whole message at its

@@ -805,7 +805,7 @@ func TestATapThatFailsIsReportedOnceAndNotTakenAgain(t *testing.T) {
 }
 
 func TestAQuestionSlackReadsBackPastTheHeaderLimitShowsWholeOnItsCopyAndItsSettledDraw(t *testing.T) {
-	question := "Now that a new replica gets its copy of the files alone, should a SandSQL writer still copy every file into its log each time it starts?"
+	question := "Now that a new replica gets its copy of the files alone, should a storage writer still copy every file into its log each time it starts?"
 	readBack := ":raising_hand: " + question
 	if runes(question) > cardMaxTitleLen || runes(readBack) <= cardMaxHeaderLen {
 		t.Fatalf("question is %d characters, want one a card takes that Slack reads back past %d with its emoji's shortcode", runes(question), cardMaxHeaderLen)

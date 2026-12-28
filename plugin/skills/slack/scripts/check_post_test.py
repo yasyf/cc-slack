@@ -136,7 +136,7 @@ class CheckPostTest(unittest.TestCase):
     def test_passes_proper_names_for_code_files_paths_and_alerts(self) -> None:
         text = (
             "The hang is in fsync(), called from read_before_reply.py through handleThread, which waits in epoll_wait; "
-            "see plugins/long-running/lib/drive/lanes.py, `the drive lane`, and SandSQL's unproven-replica-lane alert."
+            "see plugins/long-running/lib/drive/lanes.py, `the drive lane`, and the unproven-replica-lane alert."
         )
         self.assertEqual(kinds(text), [])
 
@@ -212,7 +212,7 @@ class CheckPostTest(unittest.TestCase):
 
     def test_ignores_hex_runs_joined_to_a_longer_identifier(self) -> None:
         text = (
-            "Reach it with `orca terminal switch --terminal term_afce9df1-5316-4b5f-8636-26f9a5ea8391`.\n"
+            "Reach it with `term switch --terminal term_afce9df1-5316-4b5f-8636-26f9a5ea8391`.\n"
             "Session 3f2b8c1e-9a4d-4e6f-b7a2-0c5d8e9f1a2b is open."
         )
         self.assertEqual(kinds(text), [])
@@ -225,27 +225,27 @@ class CheckPostTest(unittest.TestCase):
 
     def test_flags_a_dense_ask_greeting_a_plain_name_with_a_bare_secret_name(self) -> None:
         text = (
-            "Hi Anubhav, Yasyf asked me to ask you for one thing on our litestream fork. Could you create a "
-            "fine-grained personal access token with access to only the repository Forge-AI/litestream. Then save "
-            "it as a repository secret named FORGE_REBASE_TOKEN. It lets the nightly job rebase our patches onto "
+            "Hi Sam, Alex asked me to ask you for one thing on our litestream fork. Could you create a "
+            "fine-grained personal access token with access to only the repository acme/litestream. Then save "
+            "it as a repository secret named ACME_REBASE_TOKEN. It lets the nightly job rebase our patches onto "
             "upstream. Please do not send the token to anyone, me included."
         )
         self.assertEqual(
             kinds(text),
             [
-                ("plain-name", "Hi Anubhav"),
-                ("bare-identifier", "FORGE_REBASE_TOKEN"),
+                ("plain-name", "Hi Sam"),
+                ("bare-identifier", "ACME_REBASE_TOKEN"),
             ],
         )
 
     def test_accepts_the_same_ask_mentioned_split_and_formatted(self) -> None:
         text = (
-            "hey <@U0123ABCDE>, Yasyf asked me for one thing on our "
-            "<https://github.com/Forge-AI/litestream|litestream fork>: a token for its nightly rebase.\n\n"
-            "*What to make:* a fine-grained token for `Forge-AI/litestream` only, with:\n"
+            "hey <@U0123ABCDE>, Alex asked me for one thing on our "
+            "<https://github.com/acme/litestream|litestream fork>: a token for its nightly rebase.\n\n"
+            "*What to make:* a fine-grained token for `acme/litestream` only, with:\n"
             "• Contents: read and write\n"
             "• Workflows: read and write\n\n"
-            "*Where it goes:* a repository secret named `FORGE_REBASE_TOKEN`. Please don't send it to anyone.\n\n"
+            "*Where it goes:* a repository secret named `ACME_REBASE_TOKEN`. Please don't send it to anyone.\n\n"
             "Could you set that up?"
         )
         self.assertEqual(kinds(text), [])
@@ -254,7 +254,7 @@ class CheckPostTest(unittest.TestCase):
         text = (
             "Run `export AWS_PROFILE=dev. Then retry. Then wait. Then go.` once.\n```\none. two. three. four. five.\n```\n"
             "The worker died on `RangeError: memory value #830225 out of bounds`, as in `PR 4031`.\n"
-            "```\ndeploy #1399 failed: FORGE_REBASE_TOKEN unset\n```"
+            "```\ndeploy #1399 failed: ACME_REBASE_TOKEN unset\n```"
         )
         self.assertEqual(kinds(text), [])
 
@@ -300,7 +300,7 @@ class CheckPostTest(unittest.TestCase):
 
     def test_passes_an_option_number_the_reader_typed_on_its_own(self) -> None:
         ack = "Checking whether option 1 on that card is the new-tree-only one, and the answer comes in this thread."
-        for asked in (["sot hat was asnwet 1 right"], ["1 and then if we kepe getting false rejects move to 3"]):
+        for asked in (["so that was answer 1 right"], ["1 and then if we keep getting false rejects move to 3"]):
             with self.subTest(asked=asked):
                 self.assertEqual(check_post.check(ack, asked), [])
         self.assertEqual(
@@ -310,7 +310,7 @@ class CheckPostTest(unittest.TestCase):
     def test_still_flags_an_option_number_the_reader_never_typed_alone(self) -> None:
         cases = (
             ("Checking whether option 1 on that card is the new-tree-only one.", []),
-            ("Checking whether option 2 on that card is the new-tree-only one.", ["sot hat was asnwet 1 right"]),
+            ("Checking whether option 2 on that card is the new-tree-only one.", ["so that was answer 1 right"]),
             ("Checking whether option 1 on that card is the new-tree-only one.", ["is #1 or v1 or 1.5 or 10 or 1% done"]),
             ("Options 1 and 3 both hold.", ["go with 1"]),
             ("Pick the first option.", ["1"]),

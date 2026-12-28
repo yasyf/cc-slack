@@ -29,16 +29,6 @@ config and keeps the token and socket URL the last `login` read, so it needs
 no AWS access. Rerun `login` only when `[ssm]` names a new parameter. When the store schema changes, every command asks for `login`,
 which archives the old `state.db`; re-run `login` and re-arm watches.
 
-For the "Open in Claude" shortcut, run `"${CLAUDE_PLUGIN_ROOT}/bin/cc-slack" login`
-from the main checkout registered in `orca repo list --json`, or pass
-`--repo <checkout>` with that exact `path`. Do not use a Claude or orca
-worktree. Set the workspace base once so shortcuts branch from a fresh
-default branch:
-
-```bash
-orca repo set-base-ref --repo path:<checkout> --ref origin/main
-```
-
 Run `"${CLAUDE_PLUGIN_ROOT}/bin/cc-slack" setup-channels` to check the
 first-run offer. It consults the setup marker file and managed settings.
 When `offer` is true, use `AskUserQuestion` to offer channel approval. Explain

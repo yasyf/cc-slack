@@ -191,11 +191,11 @@ func TestVoiceHoldsATypedChoiceOrAMiscountAndLetsItThroughWhenJevCannotAnswer(t 
 func TestVoiceAnAskForHisApproveGetsNoButtonsOfItsOwnAndNeverNamesASettledPR(t *testing.T) {
 	asks := stubDecide{answers: map[string]spawnllm.Answer{"approve": spawnllm.BinaryAnswer{PYes: 0.95}, "typed": spawnllm.BinaryAnswer{PYes: 0.9}}}
 	v := &voiceSender{decide: asks.decide}
-	why, options, _, _ := v.held(context.Background(), voiceRequest{Text: "#57894 is green and needs your Approve to merge.", PRs: []voicePR{{Repo: "Forge-AI/monorepo", Number: 57894, State: "OPEN"}}})
+	why, options, _, _ := v.held(context.Background(), voiceRequest{Text: "#57894 is green and needs your Approve to merge.", PRs: []voicePR{{Repo: "acme/app", Number: 57894, State: "OPEN"}}})
 	if why != "" || options != nil {
 		t.Fatalf("held = %q, %q; want it posted with no buttons, its PR-group card asking", why, options)
 	}
-	why, options, _, _ = v.held(context.Background(), voiceRequest{Text: "#57894 needs your Approve.", PRs: []voicePR{{Repo: "Forge-AI/monorepo", Number: 57894, State: "MERGED"}}})
+	why, options, _, _ = v.held(context.Background(), voiceRequest{Text: "#57894 needs your Approve.", PRs: []voicePR{{Repo: "acme/app", Number: 57894, State: "MERGED"}}})
 	if !strings.Contains(why, "#57894 is merged") || options != nil {
 		t.Fatalf("held = %q, %q; want a refusal naming the merged PR", why, options)
 	}
@@ -217,12 +217,12 @@ func TestVoiceSettledReplacesTheStateLineAndDropsTheButtons(t *testing.T) {
 func TestVoiceRefusesAnAskToApproveWhatHeAlreadyApproved(t *testing.T) {
 	asks := stubDecide{answers: map[string]spawnllm.Answer{"approve": spawnllm.BinaryAnswer{PYes: 0.95}}}
 	v := &voiceSender{decide: asks.decide}
-	approved := []voicePR{{Repo: "Forge-AI/monorepo", Number: 53305, State: "OPEN", Approved: true}, {Repo: "Forge-AI/monorepo", Number: 53810, State: "OPEN", Approved: true}}
+	approved := []voicePR{{Repo: "acme/app", Number: 53305, State: "OPEN", Approved: true}, {Repo: "acme/app", Number: 53810, State: "OPEN", Approved: true}}
 	why, options, _, _ := v.held(context.Background(), voiceRequest{Text: "Run page v3 is ready to merge: tap and they go in now.", Options: []string{"Merge v3 now", "Hold for now"}, PRs: approved})
 	if !strings.Contains(why, "already approved #53305, #53810") || options != nil {
 		t.Fatalf("held = %q, %q; want a refusal saying he already approved them", why, options)
 	}
-	why, options, _, _ = v.held(context.Background(), voiceRequest{Text: "#57894 needs your Approve.", PRs: []voicePR{{Repo: "Forge-AI/monorepo", Number: 57894, State: "OPEN"}}})
+	why, options, _, _ = v.held(context.Background(), voiceRequest{Text: "#57894 needs your Approve.", PRs: []voicePR{{Repo: "acme/app", Number: 57894, State: "OPEN"}}})
 	if why != "" || options != nil {
 		t.Fatalf("held = %q, %q; want a PR with no Approve posted with no buttons, its PR-group card asking", why, options)
 	}
@@ -394,12 +394,12 @@ func TestVoiceRefusesALabelBuiltFromABodyFragment(t *testing.T) {
 
 func TestVoiceRefusesASecondCardOnTheSamePRsWithinTheHour(t *testing.T) {
 	log := filepath.Join(t.TempDir(), voiceLogName)
-	first, _ := json.Marshal(voiceOutcome{ID: "a", At: time.Now().Add(-26 * time.Minute), Lane: "sandsql-engine", ChannelID: "C1", TS: "1794881988.266319", Permalink: "https://x.slack.com/archives/C1/p1794881988266319", Options: []string{"Approve #57944", "Hold #57944"}, PRs: []voicePR{{Number: 57944}}})
+	first, _ := json.Marshal(voiceOutcome{ID: "a", At: time.Now().Add(-26 * time.Minute), Lane: "storage-engine", ChannelID: "C1", TS: "1794881988.266319", Permalink: "https://x.slack.com/archives/C1/p1794881988266319", Options: []string{"Approve #57944", "Hold #57944"}, PRs: []voicePR{{Number: 57944}}})
 	if err := os.WriteFile(log, append(first, '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	v := &voiceSender{decide: stubDecide{}.decide, logTo: log}
-	req := voiceRequest{Lane: "sandsql-engine", Text: "Approve these?", Options: []string{"Approve all", "Hold"}, PRs: []voicePR{{Number: 57944}, {Number: 57950}}}
+	req := voiceRequest{Lane: "storage-engine", Text: "Approve these?", Options: []string{"Approve all", "Hold"}, PRs: []voicePR{{Number: 57944}, {Number: 57950}}}
 	if why, _, _, _ := v.held(context.Background(), req); !strings.Contains(why, "already asks him about #57944") {
 		t.Fatalf("held = %q, want the second-card refusal", why)
 	}
@@ -479,12 +479,12 @@ func TestVoiceLogsTheLanesOwnWordsBesideEachPost(t *testing.T) {
 func TestASecondCorrectionEditsTheLanesLatestPostInItsThread(t *testing.T) {
 	log := filepath.Join(t.TempDir(), voiceLogName)
 	v := &voiceSender{logTo: log}
-	v.record(voiceOutcome{ID: "a", At: time.Now(), Lane: "sandsql-engine", ChannelID: "C1", ThreadTS: "1794817727.413579", TS: "1794817887.000100", Permalink: "https://x.slack.com/archives/C1/p1794817887000100"})
-	v.record(voiceOutcome{ID: "b", At: time.Now(), Lane: "sandsql-engine", ChannelID: "C1", ThreadTS: "1.1", TS: "1794817890.000100", Permalink: "https://x.slack.com/archives/C1/p1794817890000100"})
-	if ts := v.corrected(voiceRequest{Lane: "sandsql-engine", ChannelID: "C1", ThreadTS: "1794817727.413579"}); ts != "1794817887.000100" {
+	v.record(voiceOutcome{ID: "a", At: time.Now(), Lane: "storage-engine", ChannelID: "C1", ThreadTS: "1794817727.413579", TS: "1794817887.000100", Permalink: "https://x.slack.com/archives/C1/p1794817887000100"})
+	v.record(voiceOutcome{ID: "b", At: time.Now(), Lane: "storage-engine", ChannelID: "C1", ThreadTS: "1.1", TS: "1794817890.000100", Permalink: "https://x.slack.com/archives/C1/p1794817890000100"})
+	if ts := v.corrected(voiceRequest{Lane: "storage-engine", ChannelID: "C1", ThreadTS: "1794817727.413579"}); ts != "1794817887.000100" {
 		t.Fatalf("corrected = %q, want the lane's latest post in the same thread", ts)
 	}
-	if ts := v.corrected(voiceRequest{Lane: "sandsql-engine", ChannelID: "C1", ThreadTS: "9.9"}); ts != "" {
+	if ts := v.corrected(voiceRequest{Lane: "storage-engine", ChannelID: "C1", ThreadTS: "9.9"}); ts != "" {
 		t.Fatalf("corrected = %q, want none in a thread the lane never posted in", ts)
 	}
 }
@@ -538,9 +538,9 @@ func TestAnEditOfAPostsWordsKeepsTheStateLineSettleGaveIt(t *testing.T) {
 }
 
 func TestASecondTakeOfTheSameNewsInItsThreadEditsTheFirstByWordOverlapAlone(t *testing.T) {
-	first, last := "Fixing forward, per your 9:32 PM word. Staging's system and inbox SandSQL databases have no writer: the new writers landed on a different node from the old ones, and the step that moves the log volume across nodes leaves it unmounted where the server looks, so they crash on boot. It is not the aws CLI change (<https://github.com/Forge-AI/monorepo/pull/57403|#57403 New: the claim image carries the aws CLI from the release before the move>); it started when staging's main writer moved to its own big node. A worker is on the fix now, tested on the rehearsal fleet before it merges. Production SandSQL stays frozen (freeze until 9 AM tomorrow), so no production release carries SandSQL until the fix lands.", "Staging's system and inbox SandSQL databases have no writer since 9:23 PM: the new servers started on a different machine from the old ones and crash on boot because their log disk is not mounted where they look. It is not the aws CLI change (<https://github.com/Forge-AI/monorepo/pull/57403|#57403 New: the claim image carries the aws CLI from the release before the move>). The fix goes forward, no rollback, as you said. Production SandSQL stays frozen until 9 AM tomorrow, so no production release carries SandSQL until the fix lands. You get the fix's card within the hour."
+	first, last := "Fixing forward on the database outage. Staging's system and inbox databases have no writer: the new writers landed on a different node from the old ones, and the step that moves the log volume across nodes leaves it unmounted where the server looks, so they crash on boot. It is not the CLI change (<https://github.com/acme/app/pull/57403|#57403>); it started when staging's main writer moved to its own big node. A worker is on the fix now, tested on the rehearsal fleet before it merges. Production stays frozen until 9 AM tomorrow, so no production release carries the storage switch until the fix lands.", "Staging's system and inbox databases have no writer since 9:23 PM: the new servers started on a different machine from the old ones and crash on boot because their log disk is not mounted where they look. It is not the CLI change (<https://github.com/acme/app/pull/57403|#57403>). The fix goes forward, no rollback. Production stays frozen until 9 AM tomorrow, so no production release carries the storage switch until the fix lands. You get the fix's card within the hour."
 	if got := voiceOverlap(first, last); got < voiceRewriteAt {
-		t.Fatalf("overlap of releases' 9:35 PM takes = %.2f, want at least %.2f", got, voiceRewriteAt)
+		t.Fatalf("overlap of second take = %.2f, want at least %.2f", got, voiceRewriteAt)
 	}
 	if got := voiceOverlap(first, "Release 18320 is live on production: every service converged."); got >= voiceRewriteAt {
 		t.Fatalf("overlap with other news = %.2f, want under %.2f", got, voiceRewriteAt)

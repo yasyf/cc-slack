@@ -17,7 +17,7 @@ const (
 
 func alertRoot(ts string) slack.Message {
 	return slack.Message{Msg: slack.Msg{
-		Timestamp: ts, ThreadTimestamp: ts, BotID: "BWADSWORTH", Username: "Wadsworth", Text: "Run queue backlog not draining", ReplyCount: 2,
+		Timestamp: ts, ThreadTimestamp: ts, BotID: "BALERTBOT", Username: "Alertbot", Text: "Run queue backlog not draining", ReplyCount: 2,
 	}}
 }
 
@@ -29,7 +29,7 @@ func agentReply(id identity, threadTS, ts string) slack.Message {
 
 func incidentOpened(threadTS, ts, room string) slack.Message {
 	return slack.Message{Msg: slack.Msg{
-		Timestamp: ts, ThreadTimestamp: threadTS, BotID: "BWADSWORTH", Username: "Wadsworth",
+		Timestamp: ts, ThreadTimestamp: threadTS, BotID: "BALERTBOT", Username: "Alertbot",
 		Text: fmt.Sprintf(":mega: *Incident opened: <#%s>*\nThe chart and updates are there", room),
 	}}
 }
@@ -40,7 +40,7 @@ func pushNudgeFrame(t *testing.T, f *fixture, payload map[string]any) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := socketFrames(f.app.shortcuts, f.app.poller, f.app.replay)(f.ctx, f.id, frame); err != nil {
+	if err := socketFrames(f.app.poller, f.app.replay)(f.ctx, f.id, frame); err != nil {
 		t.Fatal(err)
 	}
 }

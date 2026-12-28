@@ -107,7 +107,7 @@ person opened, and every other post there, go to the other rules.
 An instruction from the user that says what to post and who gets it is the
 approval for that one post, in the place it names, whether they typed it in
 the session, sent it in their own DM with the app, or tapped it on a card:
-"DM anubhav and ask him to try posting it", "explain to X …", "tell them …",
+"DM Sam and ask them to try posting it", "explain to X …", "tell them …",
 "reply there". Draft the post and send it in the same turn, with no card,
 and never ask them to approve it again, on any surface. When the hook
 refuses a write they ordered, the hook is wrong. Draw none of its cards,
