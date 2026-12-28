@@ -1063,6 +1063,26 @@ func TestChannelsNamesConversationsListWhenItFails(t *testing.T) {
 	}
 }
 
+func TestAReplyUnderANoWatchPostInTheOperatorsDMGetsEyesAndReachesTheSession(t *testing.T) {
+	l := startDaemon(t)
+	loggedIn(t, l)
+
+	var sent postResult
+	if err := json.Unmarshal(l.post(opSend, map[string]any{"channel_id": testUser, "text": "the test lane works", "no_watch": true}).Body, &sent); err != nil {
+		t.Fatal(err)
+	}
+	ts := fmt.Sprintf("%d.000001", slackTime(sent.TS).Unix()+1)
+	l.slack.add(testDM, slack.Message{Msg: slack.Msg{Timestamp: ts, ThreadTimestamp: sent.TS, User: testUser, Text: "which model was that?"}})
+	l.app.poller.nudged(messageNudge{Channel: testDM, TS: ts, ThreadTS: sent.TS})
+
+	steered := ""
+	eventually(t, "the reply to reach the session that posted", func() bool {
+		steered += l.inject(agent.TopLevel)
+		return strings.Contains(steered, "which model was that?")
+	})
+	eventually(t, "eyes on the reply", func() bool { return slices.Contains(l.slack.reactedTo(ts), pickupReaction) })
+}
+
 func TestPostsWatchTheirThreadUnlessToldNotTo(t *testing.T) {
 	l := startDaemon(t)
 	loggedIn(t, l)
