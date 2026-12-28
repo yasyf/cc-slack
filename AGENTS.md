@@ -595,7 +595,7 @@ A `cc-slack:slack-waiter` subagent gets one greeting directive when it starts, n
   (see `drives.go`) is told instead, for a DM message or one relayed to it, to ack it in one
   sentence, then start a handler that acts on it.
   On a channel watch, every message an app posted (one with a bot id, such as
-  Datadog, Sentry or a release bot), root or thread reply, arrives as its first
+  Datadog, Sentry or Platy), root or thread reply, arrives as its first
   non-empty line, cut to 160 characters, and a mark that the whole message is
   at its `permalink`, in both the event's `text` and the directive. The line
   comes from the same text the session would otherwise get, blocks and
@@ -627,7 +627,7 @@ A `cc-slack:slack-waiter` subagent gets one greeting directive when it starts, n
 - `slack.message@<agent_id>` is a message on a subagent's watch. The daemon's
   subscription tee moves it into that agent's mailbox, and it never reaches the
   parent's channel.
-- `slack.feed` is one line on a subscribed channel watch, `slack.feed@<agent_id>` on a subagent's. A Datadog monitor, known by its `monitor_thread` metadata, reads `ALERT open monitor <id> "<name>" (<transition>) <link>` once, however often it flaps, and `ALERT closed monitor <id> "<name>" after <duration> <link>` once it has been recovered for 30 minutes, with `, refired <n> times` before the link when it fired again meanwhile. A Sentry issue reads `ALERT sentry issue <id> "<title>" <link>` once until it has been quiet for 30 minutes. A release bot post reads `RELEASE <state> · <targets> <link>` when it is posted and again for each state its first line is edited to, since an edit nudge rereads each release in that channel still running. Any other top-level message reads `POST <who>: <first line> <link>`; other thread replies read nothing. Each line is deduplicated per watch owner, channel and event, and the fold state lives in `feeds.db` beside `state.db`.
+- `slack.feed` is one line on a subscribed channel watch, `slack.feed@<agent_id>` on a subagent's. A Datadog monitor, known by its `monitor_thread` metadata, reads `ALERT open monitor <id> "<name>" (<transition>) <link>` once, however often it flaps, and `ALERT closed monitor <id> "<name>" after <duration> <link>` once it has been recovered for 30 minutes, with `, refired <n> times` before the link when it fired again meanwhile. A Sentry issue reads `ALERT sentry issue <id> "<title>" <link>` once until it has been quiet for 30 minutes. A Platy release post reads `RELEASE <state> · <targets> <link>` when it is posted and again for each state its first line is edited to, since an edit nudge rereads each release in that channel still running. Any other top-level message reads `POST <who>: <first line> <link>`; other thread replies read nothing. Each line is deduplicated per watch owner, channel and event, and the fold state lives in `feeds.db` beside `state.db`.
 - `slack.action` is the engineer tapping a button on a status card in a session's
   thread. The backend logs the tap under a nudge `seq` and pushes a
   `cc_slack_action` frame to the engineer's sockets, so a reconnect replays it.
