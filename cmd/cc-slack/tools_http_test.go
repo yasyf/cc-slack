@@ -84,7 +84,55 @@ func TestAToolCallTakesTheTicketItsHookKeptByToolUseIDOnce(t *testing.T) {
 		t.Fatalf("ticket file still there: %v", err)
 	}
 	again, err := ticketed([]byte(call), logger)
-	if err != nil || !strings.Contains(string(again), `"ticket_unhooked":"slack_send toolu_1"`) {
-		t.Fatalf("second call = %s, %v; want it marked unhooked with no file left", again, err)
+	if err != nil || strings.Contains(string(again), "ticket_") {
+		t.Fatalf("second call = %s, %v; want it to carry no ticket field with no file left", again, err)
+	}
+}
+
+func TestAToolCallTheHookNeverTicketedIsRefusedWherePermissionsAreOn(t *testing.T) {
+	tests := []struct {
+		name    string
+		enabled bool
+		refusal string
+	}{
+		{"permissions on", true, "no ticket covers this post: the permission hook did not run"},
+		{"permissions off", false, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			l := startDaemon(t, func(a *app) { a.claudeCwd = projectWith(t, tt.enabled) })
+			loggedIn(t, l)
+			t.Setenv("XDG_STATE_HOME", filepath.Join(os.Getenv("HOME"), "state"))
+			call := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"slack_send","arguments":{"channel_id":"` + testChannel + `","text":"PR is up"},"_meta":{"claudecode/toolUseId":"toolu_unhooked"}}}`
+			body, err := ticketed([]byte(call), log.New(io.Discard, "", 0))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var req struct {
+				Params struct {
+					Arguments json.RawMessage `json:"arguments"`
+				} `json:"params"`
+			}
+			if err := json.Unmarshal(body, &req); err != nil {
+				t.Fatal(err)
+			}
+			before, posts := l.slack.callTotal(), l.slack.callCount("chat.postMessage")
+			_, err = hostedCaller(l.srv, window{pid: testPID, session: testSession, cwd: "/any"})(l.ctx, opSend, req.Params.Arguments)
+			if tt.refusal != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.refusal) {
+					t.Fatalf("slack_send = %v, want a refusal naming %q", err, tt.refusal)
+				}
+				if after := l.slack.callTotal(); after != before {
+					t.Fatalf("Slack calls %d before, %d after, want none for a refused write", before, after)
+				}
+				if n := l.tickets.callCount(); n != 0 {
+					t.Fatalf("capt-hook ran %d times, want never for a write with no ticket", n)
+				}
+				return
+			}
+			if err != nil || l.slack.callCount("chat.postMessage") != posts+1 {
+				t.Fatalf("slack_send = %v, chat.postMessage %d, want one post with no ticket where permissions are off", err, l.slack.callCount("chat.postMessage")-posts)
+			}
+		})
 	}
 }
