@@ -93,14 +93,31 @@ func TestAToolCallTheHookNeverTicketedIsRefusedWherePermissionsAreOn(t *testing.
 	tests := []struct {
 		name    string
 		enabled bool
+		extra   string
 		refusal string
 	}{
-		{"permissions on", true, "no ticket covers this post: the permission hook did not run"},
-		{"permissions off", false, ""},
+		{"permissions on", true, "", "no ticket covers this post: the permission hook did not run"},
+		{"permissions off", false, "", ""},
+		{"permissions off beside a key this build does not know", false, "[later]\nkey = 1\n", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			l := startDaemon(t, func(a *app) { a.claudeCwd = projectWith(t, tt.enabled) })
+			cwd := projectWith(t, tt.enabled)
+			dir, err := cwd(t.Context(), testPID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f, err := os.OpenFile(filepath.Join(dir, repoConfig), os.O_APPEND|os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.WriteString(tt.extra); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.Close(); err != nil {
+				t.Fatal(err)
+			}
+			l := startDaemon(t, func(a *app) { a.claudeCwd = cwd })
 			loggedIn(t, l)
 			t.Setenv("XDG_STATE_HOME", filepath.Join(os.Getenv("HOME"), "state"))
 			call := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"slack_send","arguments":{"channel_id":"` + testChannel + `","text":"PR is up"},"_meta":{"claudecode/toolUseId":"toolu_unhooked"}}}`

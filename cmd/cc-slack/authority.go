@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/BurntSushi/toml"
 	"github.com/slack-go/slack"
 
 	"github.com/yasyf/cc-interact/daemon"
@@ -129,14 +130,18 @@ func (a *app) mintsTickets(ctx context.Context, pid int) bool {
 		return true
 	}
 	for _, rel := range []string{cursorRepoConfig, repoConfig} {
-		path := filepath.Join(dir, rel)
-		if _, statErr := os.Stat(path); statErr == nil {
-			c, err := loadConfig(configFile{path, false})
-			return err != nil || c.Permissions.Enabled
+		var c struct {
+			Permissions struct {
+				Enabled bool `toml:"enabled"`
+			} `toml:"permissions"`
 		}
+		_, err := toml.DecodeFile(filepath.Join(dir, rel), &c)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		return err != nil || c.Permissions.Enabled
 	}
-	c, err := loadConfig(configFile{filepath.Join(dir, repoConfig), false})
-	return err != nil || c.Permissions.Enabled
+	return false
 }
 
 func (t hookTicket) once() bool { return t.Reach == reachOnce }
