@@ -208,8 +208,8 @@ func receivers(t *testing.T, f *fixture, ts string) []string {
 func TestALiveHandlerOfTheHoldersDriveKeepsTheReplyUnderItsPost(t *testing.T) {
 	f := newFixture(t)
 	holdDM(t, f)
-	onDrive(t, f, testSubject, "durable-agents")
-	handler := handlerOf(t, f, 1, "durable-agents")
+	onDrive(t, f, testSubject, "batch-runner")
+	handler := handlerOf(t, f, 1, "batch-runner")
 	thread := dmMessageOf(t, f, handler)
 	if err := f.app.openSessionThread(f.ctx, f.db(), subjectFor(t, f), f.id.DMChannelID, thread); err != nil {
 		t.Fatal(err)
@@ -229,8 +229,8 @@ func TestALiveHandlerOfTheHoldersDriveKeepsTheReplyUnderItsPost(t *testing.T) {
 func TestAReplyUnderAnotherDrivesPostStaysWithItsSession(t *testing.T) {
 	f := newFixture(t)
 	holdDM(t, f)
-	onDrive(t, f, testSubject, "durable-agents")
-	other := handlerOf(t, f, 1, "long-running rewrite")
+	onDrive(t, f, testSubject, "batch-runner")
+	other := handlerOf(t, f, 1, "runner rewrite")
 	thread := dmMessageOf(t, f, other)
 	f.tick()
 
@@ -247,8 +247,8 @@ func TestAReplyUnderAnotherDrivesPostStaysWithItsSession(t *testing.T) {
 func TestRepliesHandlersNeverTookGoToTheDMHolderOnceTheyStopHearingTheDM(t *testing.T) {
 	f := newFixture(t)
 	holdDM(t, f)
-	onDrive(t, f, testSubject, "durable-agents")
-	first, second := handlerOf(t, f, 1, "durable-agents"), handlerOf(t, f, 2, "durable-agents")
+	onDrive(t, f, testSubject, "batch-runner")
+	first, second := handlerOf(t, f, 1, "batch-runner"), handlerOf(t, f, 2, "batch-runner")
 	thread := dmMessageOf(t, f, first)
 	if err := f.app.openSessionThread(f.ctx, f.db(), second, f.id.DMChannelID, thread); err != nil {
 		t.Fatal(err)
@@ -287,7 +287,7 @@ func TestRepliesHandlersNeverTookGoToTheDMHolderOnceTheyStopHearingTheDM(t *test
 func TestAReplyAHandlerTookStaysWithItWhenItStopsHearingTheDM(t *testing.T) {
 	f := newFixture(t)
 	holdDM(t, f)
-	handler := handlerOf(t, f, 1, "durable-agents")
+	handler := handlerOf(t, f, 1, "batch-runner")
 	thread := dmMessageOf(t, f, handler)
 	f.tick()
 	ownerReplies(f, thread, "1800000090.000000", "ship it")
@@ -304,11 +304,11 @@ func TestAReplyAHandlerTookStaysWithItWhenItStopsHearingTheDM(t *testing.T) {
 }
 
 func TestAReplyItsOwnerLeavesUntakenGoesToTheDMHolderAfterTheAckWait(t *testing.T) {
-	for _, drive := range []string{"durable-agents", "long-running rewrite"} {
+	for _, drive := range []string{"batch-runner", "runner rewrite"} {
 		t.Run(drive, func(t *testing.T) {
 			f := newFixture(t)
 			holdDM(t, f)
-			onDrive(t, f, testSubject, "durable-agents")
+			onDrive(t, f, testSubject, "batch-runner")
 			owner := handlerOf(t, f, 1, drive)
 			thread := dmMessageOf(t, f, owner)
 			f.tick()
@@ -443,7 +443,7 @@ func TestABotMessageIsNeverOwedOrDeliveredToTheHolder(t *testing.T) {
 
 	const fromAnotherHost = "1800000001.600000"
 	f.slack.add(f.id.DMChannelID, slack.Message{Msg: slack.Msg{
-		Timestamp: fromAnotherHost, ThreadTimestamp: thread, SubType: "bot_message", User: f.id.BotUserID, BotID: f.id.BotID, Username: "Yasyf (claude)", Text: "Seen: A is applied.",
+		Timestamp: fromAnotherHost, ThreadTimestamp: thread, SubType: "bot_message", User: f.id.BotUserID, BotID: f.id.BotID, Username: "Alex (claude)", Text: "Seen: A is applied.",
 	}})
 	f.poller.nudged(messageNudge{Channel: f.id.DMChannelID, TS: fromAnotherHost, ThreadTS: thread, Subtype: "bot_message"})
 	f.tick()
@@ -749,7 +749,7 @@ func recordPlatformChannel(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(operatorChannelsPath()), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := storeJSON(operatorChannelsPath(), []operatorChannel{{ID: platformChannel, Name: "durable-agents-platform"}}); err != nil {
+	if err := storeJSON(operatorChannelsPath(), []operatorChannel{{ID: platformChannel, Name: "batch-runner-platform"}}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -939,7 +939,7 @@ func TestAnOwedReplyAnsweredByADrivePostInItsThreadLeavesDMOwed(t *testing.T) {
 	ownerReplies(f, thread, "1800000001.500000", "A")
 	ownerReplies(f, thread, "1800000003.500000", "B")
 	f.slack.add(f.id.DMChannelID, slack.Message{Msg: slack.Msg{
-		Timestamp: "1800000002.000000", ThreadTimestamp: thread, SubType: "bot_message", User: f.id.BotUserID, BotID: f.id.BotID, Username: "Yasyf (claude)", Text: "A is done.",
+		Timestamp: "1800000002.000000", ThreadTimestamp: thread, SubType: "bot_message", User: f.id.BotUserID, BotID: f.id.BotID, Username: "Alex (claude)", Text: "A is done.",
 	}})
 
 	replies, err := f.app.owed.list(f.ctx)

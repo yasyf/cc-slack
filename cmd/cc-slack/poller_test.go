@@ -235,8 +235,8 @@ func TestPollerSkipsItsOwnPosts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := f.slack.sent()[0]; got.username != "yasyf (agent)" || got.iconURL != "https://avatars/ym.png?agent-badge" || got.threadTS != testThread {
-		t.Fatalf("post = %+v, want yasyf with the agent avatar in the thread", got)
+	if got := f.slack.sent()[0]; got.username != "alex (agent)" || got.iconURL != "https://avatars/alex.png?agent-badge" || got.threadTS != testThread {
+		t.Fatalf("post = %+v, want alex with the agent avatar in the thread", got)
 	}
 
 	f.tick()
@@ -280,9 +280,9 @@ func TestPollerFlagsAnotherSessionsPostAsFromClaude(t *testing.T) {
 }
 
 var fallbackEchoes = []string{
-	"_(Yasyf's Claude)_ *10:10 PM status*\n\n*Done since 8 PM*",
-	"_(Yasyf's Claude)_ *11:33 PM, one tap when you can*\n\nThe new code stopped compiling on dev at 10:02 PM",
-	"_(Yasyf's Claude)_ *11:54 PM, alert change live*\n\nYour 11:28 PM platform release passed and is healthy",
+	"_(Alex's Claude)_ *10:10 PM status*\n\n*Done since 8 PM*",
+	"_(Alex's Claude)_ *11:33 PM, one tap when you can*\n\nThe new code stopped compiling on dev at 10:02 PM",
+	"_(Alex's Claude)_ *11:54 PM, alert change live*\n\nYour 11:28 PM platform release passed and is healthy",
 }
 
 func TestPollerFlagsTheOperatorsFallbackPostsAsFromClaude(t *testing.T) {
@@ -789,7 +789,7 @@ func TestPollerKeepsANudgeMarkedAfterItsSnapshot(t *testing.T) {
 
 func TestPostsRefreshAStaleProfileByUserID(t *testing.T) {
 	f := newFixture(t)
-	f.slack.setUser(&slack.User{ID: testUser, Name: "ym", Profile: slack.UserProfile{DisplayName: "andrew", Image512: "https://avatars/new.png"}})
+	f.slack.setUser(&slack.User{ID: testUser, Name: "am", Profile: slack.UserProfile{DisplayName: "jordan", Image512: "https://avatars/new.png"}})
 	post := func(text string) fakePost {
 		t.Helper()
 		id, err := loadIdentity(f.ctx, f.db())
@@ -803,14 +803,14 @@ func TestPostsRefreshAStaleProfileByUserID(t *testing.T) {
 		return sent[len(sent)-1]
 	}
 
-	if got := post("fresh"); got.username != "yasyf (agent)" || f.slack.callCount("users.info") != 0 {
+	if got := post("fresh"); got.username != "alex (agent)" || f.slack.callCount("users.info") != 0 {
 		t.Fatalf("post = %+v after %d users.info calls, want the saved profile and no lookup", got, f.slack.callCount("users.info"))
 	}
 	f.now = f.now.Add(profileTTL)
-	if got := post("stale"); got.username != "andrew (agent)" || got.iconURL != "https://avatars/new.png?agent-badge" {
+	if got := post("stale"); got.username != "jordan (agent)" || got.iconURL != "https://avatars/new.png?agent-badge" {
 		t.Fatalf("post = %+v, want the profile users.info returns", got)
 	}
-	if got := post("refreshed"); got.username != "andrew (agent)" || f.slack.callCount("users.info") != 1 {
+	if got := post("refreshed"); got.username != "jordan (agent)" || f.slack.callCount("users.info") != 1 {
 		t.Fatalf("post = %+v after %d users.info calls, want the saved refresh reused", got, f.slack.callCount("users.info"))
 	}
 }
@@ -829,7 +829,7 @@ func TestAFailedProfileRefreshKeepsTheSavedProfileForADay(t *testing.T) {
 		}
 	}
 	for _, got := range f.slack.sent() {
-		if got.username != "yasyf (agent)" {
+		if got.username != "alex (agent)" {
 			t.Fatalf("post = %+v, want the saved profile", got)
 		}
 	}

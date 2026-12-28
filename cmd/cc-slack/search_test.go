@@ -13,9 +13,9 @@ func TestSearchFindsMessagesAsTheUserWithItsFilters(t *testing.T) {
 	l := startDaemon(t)
 	loggedInWithOAuth(t, l)
 	user := l.user.as(testUser)
-	ruling := "Release links in drive posts must be the Slack post, never Buildkite.\nKeep it in the long-running config."
+	ruling := "Release links in drive posts must be the Slack post, never Buildkite.\nKeep it in the runner config."
 	user.matches = []slack.SearchMessage{{
-		Channel: slack.CtxChannel{ID: testChannel, Name: "releases"}, User: "U0OWNER01", Username: "yasyf",
+		Channel: slack.CtxChannel{ID: testChannel, Name: "releases"}, User: "U0OWNER01", Username: "alex",
 		Timestamp: "1794700000.000100", Text: ruling,
 		Permalink: "https://acme.slack.com/archives/C1/p1794700000000100?thread_ts=1794690000.000100&cid=C1",
 	}}
@@ -44,7 +44,7 @@ func TestSearchRefusesADayItCannotRead(t *testing.T) {
 	loggedInWithOAuth(t, l)
 	user := l.user.as(testUser)
 
-	l.refused(opHistory, map[string]any{"from": "yasyf", "after": "Nov 14"}, `search after takes a day as YYYY-MM-DD, not "Nov 14"`)
+	l.refused(opHistory, map[string]any{"from": "alex", "after": "Nov 14"}, `search after takes a day as YYYY-MM-DD, not "Nov 14"`)
 	if len(user.searches()) != 0 {
 		t.Fatalf("searched %q, want nothing asked of Slack", user.searches())
 	}

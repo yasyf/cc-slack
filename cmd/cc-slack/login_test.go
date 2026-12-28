@@ -149,7 +149,7 @@ func archives(t *testing.T) []string {
 
 func runLogin(t *testing.T, ensure func(context.Context) error) (string, error) {
 	t.Helper()
-	return runCommand(t, loginCmd, requireCurrentState(ensure), "--email", "ym@example.com")
+	return runCommand(t, loginCmd, requireCurrentState(ensure), "--email", "alex@example.com")
 }
 
 func runCommand(t *testing.T, command func(cmd.Deps) *cobra.Command, ensure func(context.Context) error, args ...string) (string, error) {
@@ -175,15 +175,15 @@ func TestLoginReadsParametersWithTheAWSCLICredentialsAndArchivesTheStaleState(t 
 
 	out, err := runLogin(t, func(context.Context) error {
 		l := launchDaemon(t)
-		l.slack.setUser(&slack.User{ID: testUser, Name: "ym", Profile: slack.UserProfile{Email: "ym@example.com", DisplayName: "yasyf"}})
+		l.slack.setUser(&slack.User{ID: testUser, Name: "am", Profile: slack.UserProfile{Email: "alex@example.com", DisplayName: "alex"}})
 		return nil
 	})
 	if err != nil {
 		t.Fatalf("login: %v", err)
 	}
 	var who whoami
-	if err := json.Unmarshal([]byte(out), &who); err != nil || who.Username != "yasyf (agent)" {
-		t.Fatalf("login printed %q (%v), want whoami as yasyf", out, err)
+	if err := json.Unmarshal([]byte(out), &who); err != nil || who.Username != "alex (agent)" {
+		t.Fatalf("login printed %q (%v), want whoami as alex", out, err)
 	}
 	if args := string(readState(t, aws+".args")); args != "configure export-credentials --format process" {
 		t.Fatalf("aws argv = %q", args)
@@ -214,7 +214,7 @@ func TestLoginSignsInToAWSWithTheProfileTheConfigNames(t *testing.T) {
 
 	_, err := runLogin(t, func(context.Context) error {
 		l := launchDaemon(t)
-		l.slack.setUser(&slack.User{ID: testUser, Name: "ym", Profile: slack.UserProfile{Email: "ym@example.com", DisplayName: "yasyf"}})
+		l.slack.setUser(&slack.User{ID: testUser, Name: "am", Profile: slack.UserProfile{Email: "alex@example.com", DisplayName: "alex"}})
 		return nil
 	})
 	if err != nil {
@@ -259,7 +259,7 @@ func TestReloadTakesAConfigChangeWithoutReadingSSM(t *testing.T) {
 		if !slices.Equal(who.Config.PRLinks.CardCommand, want) || who.Config.Avatars.Bucket != "avatars" {
 			t.Fatalf("config after reload = %+v, want card_command %q and the avatar bucket", who.Config, want)
 		}
-		if who.Username != "yasyf (agent)" || who.DMChannelID != "D"+testUser || who.BotID != "BBOT" {
+		if who.Username != "alex (agent)" || who.DMChannelID != "D"+testUser || who.BotID != "BBOT" {
 			t.Fatalf("whoami after reload = %+v, want the logged-in identity kept", who)
 		}
 	}

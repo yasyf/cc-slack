@@ -353,11 +353,11 @@ func TestBuildPreviewsShareTheLimitWithPRs(t *testing.T) {
 	l := startDaemon(t, func(a *app) {
 		a.cards.client = newRefClient(fakeGHArgv(github), srv.Client(), srv.URL, time.Now)
 	})
-	l.slack.setUser(&slack.User{ID: testUser, Name: "ym", RealName: "Yasyf Mohamedali", Profile: slack.UserProfile{
-		Email: "ym@example.com", Image512: "https://avatars/ym.png", DisplayName: "yasyf",
+	l.slack.setUser(&slack.User{ID: testUser, Name: "am", RealName: "Alex Morgan", Profile: slack.UserProfile{
+		Email: "alex@example.com", Image512: "https://avatars/alex.png", DisplayName: "alex",
 	}})
 	l.do(opLogin, map[string]any{
-		"token": "xoxb-test", "email": "ym@example.com", "socket_url": "ws://127.0.0.1:1/live", "repo_root": "/repo", "capt_hook_path": testCaptHook,
+		"token": "xoxb-test", "email": "alex@example.com", "socket_url": "ws://127.0.0.1:1/live", "repo_root": "/repo", "capt_hook_path": testCaptHook,
 		"avatar_key_id": "r2-key", "avatar_secret": "r2-secret",
 		"config": map[string]any{"github": map[string]string{"token": "ghp-test"}, "buildkite": map[string]string{"token": "bk-test"}, "pr_links": map[string]any{"repos": []string{"acme/app"}, "preview_command": fakePRRows(t, rows...).argv}},
 	})

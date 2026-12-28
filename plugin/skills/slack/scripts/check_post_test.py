@@ -136,7 +136,7 @@ class CheckPostTest(unittest.TestCase):
     def test_passes_proper_names_for_code_files_paths_and_alerts(self) -> None:
         text = (
             "The hang is in fsync(), called from read_before_reply.py through handleThread, which waits in epoll_wait; "
-            "see plugins/long-running/lib/drive/lanes.py, `the drive lane`, and the unproven-replica-lane alert."
+            "see plugins/runner/lib/drive/lanes.py, `the drive lane`, and the unproven-replica-lane alert."
         )
         self.assertEqual(kinds(text), [])
 
@@ -441,7 +441,7 @@ class CheckPostTest(unittest.TestCase):
         self.assertEqual(check_post.check("Here's the longer version: the replay drops a run's first event.", ["can you make it longer"]), [])
 
     def test_reads_through_emphasis_markers(self) -> None:
-        self.assertEqual(kinds("Thanks *Andrew*, it is live."), [("plain-name", "Thanks *Andrew")])
+        self.assertEqual(kinds("Thanks *Jordan*, it is live."), [("plain-name", "Thanks *Jordan")])
 
     def test_reports_line_and_column(self) -> None:
         [finding] = check_post.check("ok\nsee G158")

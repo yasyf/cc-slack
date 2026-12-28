@@ -33,7 +33,7 @@ order.
    labels such as `PT` or `17:35Z` outside a code span or block, a log's
    `09:15:42Z` time even in a code span, an option named by number or position
    such as "same as 1" or "the first option", a greeting to a plain first name such as
-   "Hi Andrew" where a mention belongs, an unbackticked `SNAKE_CASE`
+   "Hi Jordan" where a mention belongs, an unbackticked `SNAKE_CASE`
    identifier, a paragraph past three sentences, a line outside a `>` quote
    that leads with what is not proven yet under any label, such as "Not
    proven yet", "Not seen working yet", "Unverified" or "Untested", a line
@@ -111,7 +111,7 @@ After: Heads up, the <https://github.com/acme/app/pull/345|release pipeline chan
 
 Greet or address a person, in a post or a DM, with a real mention,
 `<@U…>`, which Slack renders as their @handle: `hey <@U0123ABCD>`, never
-`hey Andrew`. Resolve the user id with `slack_users` before writing; a
+`hey Jordan`. Resolve the user id with `slack_users` before writing; a
 first name in plain text where a mention belongs is a defect.
 
 Link every build, PR, issue, deploy, alert, monitor, dashboard, run,

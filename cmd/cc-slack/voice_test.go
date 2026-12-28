@@ -52,7 +52,7 @@ func TestVoiceMechanical(t *testing.T) {
 		{"github token", "ghp_" + strings.Repeat("a", 36), "secret: the post holds a token or key"},
 		{"unresolved ref", "see {pr:7|the fix}", "dead link: {pr:7|the fix} was never resolved"},
 		{"localhost link", "open <http://localhost:8080/x|the page>", "dead link: <http://localhost:8080/x|the page> opens nothing he can reach"},
-		{"file path link", "open </Users/me/x.md|the notes>", "dead link: </Users/me/x.md|the notes> opens nothing he can reach"},
+		{"file path link", "open </home/dev/x.md|the notes>", "dead link: </home/dev/x.md|the notes> opens nothing he can reach"},
 		{"mention passes", "<@U0123ABCDE> look", ""},
 	}
 	for _, tt := range tests {
@@ -136,7 +136,7 @@ func TestTidyVoiceDropsAHeadingWhoseSectionWasCut(t *testing.T) {
 }
 
 func TestLeanedKeepsTheSentenceALaterOneRefersBackTo(t *testing.T) {
-	post := map[string]string{"u1": "A builder is on Josh's Mac.", "u2": "Its first step is checking his build.", "u3": "If it does, I'll tell you.", "u4": "I'm fixing the tooling.", "u5": "The release waits on you."}
+	post := map[string]string{"u1": "A builder is on Sam's Mac.", "u2": "Its first step is checking his build.", "u3": "If it does, I'll tell you.", "u4": "I'm fixing the tooling.", "u5": "The release waits on you."}
 	got := leaned([]string{"u1", "u2", "u3", "u4", "u5"}, post, []string{"u2", "u4"})
 	if strings.Join(got, ",") != "u4" {
 		t.Errorf("leaned() = %v, want [u4]", got)
@@ -144,7 +144,7 @@ func TestLeanedKeepsTheSentenceALaterOneRefersBackTo(t *testing.T) {
 }
 
 func TestVoiceQuestionCarriesAButtonPerOptionAndAnsweringLeavesOnlyHisPick(t *testing.T) {
-	blocks := voiceQuestionBlocks("*Hotfix #57810 now, or wait for the Iris hotfix?*\n\nThe hotfix ships in 20 minutes.", []string{"Hotfix", "Wait"})
+	blocks := voiceQuestionBlocks("*Hotfix #57810 now, or wait for the Web hotfix?*\n\nThe hotfix ships in 20 minutes.", []string{"Hotfix", "Wait"})
 	actions, ok := blocks[len(blocks)-1].(*slack.ActionBlock)
 	if !ok || len(actions.Elements.ElementSet) != 2 {
 		t.Fatalf("last block = %#v, want an action block with two buttons", blocks[len(blocks)-1])
@@ -233,8 +233,8 @@ func TestVoiceLinksAnEarlierTypedAskInTheCardsThreadToTheCard(t *testing.T) {
 	at := time.Now().Add(-time.Hour)
 	var lines []byte
 	for _, out := range []voiceOutcome{
-		{ID: "a", At: at, Lane: "iris", ChannelID: "C1", TS: "1794875438.095139", Permalink: "https://x.slack.com/archives/C1/p1794875438095139", After: "Hotfix the two now, or wait? Say hotfix or wait."},
-		{ID: "b", At: at, Lane: "iris", ChannelID: "C1", TS: "1794875500.000100", ThreadTS: "1794875438.095139", Permalink: "https://x.slack.com/archives/C1/p1794875500000100", After: "CI on #57810 is green."},
+		{ID: "a", At: at, Lane: "web", ChannelID: "C1", TS: "1794875438.095139", Permalink: "https://x.slack.com/archives/C1/p1794875438095139", After: "Hotfix the two now, or wait? Say hotfix or wait."},
+		{ID: "b", At: at, Lane: "web", ChannelID: "C1", TS: "1794875500.000100", ThreadTS: "1794875438.095139", Permalink: "https://x.slack.com/archives/C1/p1794875500000100", After: "CI on #57810 is green."},
 		{ID: "c", At: at, Lane: "other", ChannelID: "C1", TS: "1794875600.000100", ThreadTS: "1794875438.095139", Permalink: "https://x.slack.com/archives/C1/p1794875600000100", After: "Hotfix or wait?"},
 	} {
 		line, _ := json.Marshal(out)
@@ -245,7 +245,7 @@ func TestVoiceLinksAnEarlierTypedAskInTheCardsThreadToTheCard(t *testing.T) {
 	}
 	same := stubDecide{answers: map[string]spawnllm.Answer{"p0": spawnllm.BinaryAnswer{PYes: 0.9}, "p1": spawnllm.BinaryAnswer{PYes: 0.1}}}
 	v := &voiceSender{decide: same.decide, logTo: logTo}
-	v.linkEarlier(context.Background(), voiceJob{req: voiceRequest{Lane: "iris", ChannelID: "C1", ThreadTS: "1794875438.095139"}}, "1794877409.837249", "Hotfix #57810 and #57835 now, or wait?")
+	v.linkEarlier(context.Background(), voiceJob{req: voiceRequest{Lane: "web", ChannelID: "C1", ThreadTS: "1794875438.095139"}}, "1794877409.837249", "Hotfix #57810 and #57835 now, or wait?")
 	written, _ := os.ReadFile(logTo)
 	last := strings.Split(strings.TrimSpace(string(written)), "\n")
 	var linked voiceOutcome
@@ -288,10 +288,10 @@ func TestVoiceReplaceInPlaceOnlyRewritesTheSameThreadsLastPost(t *testing.T) {
 
 func TestVoiceRefusesOnceThenWarns(t *testing.T) {
 	v := &voiceSender{warned: map[string]time.Time{}}
-	if v.warnedBefore("iris", voiceTypedChoice) {
+	if v.warnedBefore("web", voiceTypedChoice) {
 		t.Fatal("first refusal warned, want it to refuse")
 	}
-	if !v.warnedBefore("iris", voiceTypedChoice) {
+	if !v.warnedBefore("web", voiceTypedChoice) {
 		t.Fatal("second try refused again, want it to post with a warning")
 	}
 }

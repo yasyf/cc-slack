@@ -70,19 +70,19 @@ func TestPermalinkRoundTrips(t *testing.T) {
 
 func loggedIn(t *testing.T, l *liveDaemon) {
 	t.Helper()
-	if who := loginAs(t, l, "yasyf"); who.Username != "yasyf (agent)" || who.DMChannelID != "D"+testUser || who.BotID != "BBOT" {
+	if who := loginAs(t, l, "alex"); who.Username != "alex (agent)" || who.DMChannelID != "D"+testUser || who.BotID != "BBOT" {
 		t.Fatalf("whoami = %+v", who)
 	}
 }
 
 func loginAs(t *testing.T, l *liveDaemon, displayName string) whoami {
 	t.Helper()
-	l.slack.setUser(&slack.User{ID: testUser, Name: "ym", RealName: "Yasyf Mohamedali", Profile: slack.UserProfile{
-		Email: "ym@example.com", Image512: "https://avatars/ym.png", DisplayName: displayName,
+	l.slack.setUser(&slack.User{ID: testUser, Name: "am", RealName: "Alex Morgan", Profile: slack.UserProfile{
+		Email: "alex@example.com", Image512: "https://avatars/alex.png", DisplayName: displayName,
 	}})
 	var who whoami
 	if err := json.Unmarshal(l.do(opLogin, map[string]string{
-		"token": "xoxb-test", "email": "ym@example.com", "socket_url": "ws://127.0.0.1:1/live", "repo_root": "/repo", "capt_hook_path": testCaptHook,
+		"token": "xoxb-test", "email": "alex@example.com", "socket_url": "ws://127.0.0.1:1/live", "repo_root": "/repo", "capt_hook_path": testCaptHook,
 		"avatar_key_id": "r2-key", "avatar_secret": "r2-secret",
 	}).Body, &who); err != nil {
 		t.Fatal(err)
@@ -92,15 +92,15 @@ func loginAs(t *testing.T, l *liveDaemon, displayName string) whoami {
 
 func TestLoginPostsAsTheHandleWithoutADisplayName(t *testing.T) {
 	l := startDaemon(t)
-	if who := loginAs(t, l, ""); who.Username != "ym (agent)" {
-		t.Fatalf("whoami username = %q, want the handle fallback %q", who.Username, "ym (agent)")
+	if who := loginAs(t, l, ""); who.Username != "am (agent)" {
+		t.Fatalf("whoami username = %q, want the handle fallback %q", who.Username, "am (agent)")
 	}
 	var who whoami
 	if err := json.Unmarshal(l.do(opWhoami, map[string]string{}).Body, &who); err != nil {
 		t.Fatal(err)
 	}
-	if who.Username != "ym (agent)" {
-		t.Fatalf("whoami after reload = %q, want %q", who.Username, "ym (agent)")
+	if who.Username != "am (agent)" {
+		t.Fatalf("whoami after reload = %q, want %q", who.Username, "am (agent)")
 	}
 }
 
@@ -374,7 +374,7 @@ func TestAThreadListsTheLinksSlackUnfurledApartFromSharedMessages(t *testing.T) 
 	l := startDaemon(t)
 	loggedIn(t, l)
 	issue := "https://acme.sentry.io/issues/4821/"
-	l.slack.add(originChan, slack.Message{Msg: slack.Msg{Timestamp: originTS, User: "U0JOSH", Text: originalText}})
+	l.slack.add(originChan, slack.Message{Msg: slack.Msg{Timestamp: originTS, User: "U0SAM1", Text: originalText}})
 	l.slack.add(testChannel, slack.Message{Msg: slack.Msg{
 		Timestamp: "1800000000.000100", User: testUser, Text: sharerText,
 		Attachments: []slack.Attachment{{FromURL: originLink, Text: originalText}, {FromURL: issue, Title: "TypeError"}, {Title: "no link"}},
@@ -410,17 +410,17 @@ const testDocCardsURL = "https://cards.example.com/doc-cards"
 
 func TestDocsLinksCarryTheCardsTheServiceDraws(t *testing.T) {
 	l := startDaemon(t)
-	l.slack.setUser(&slack.User{ID: testUser, Name: "ym", Profile: slack.UserProfile{Email: "ym@example.com", DisplayName: "yasyf"}})
+	l.slack.setUser(&slack.User{ID: testUser, Name: "am", Profile: slack.UserProfile{Email: "alex@example.com", DisplayName: "alex"}})
 	l.do(opLogin, map[string]any{
-		"token": "xoxb-test", "email": "ym@example.com", "socket_url": "ws://127.0.0.1:1/live", "repo_root": "/repo", "capt_hook_path": testCaptHook,
+		"token": "xoxb-test", "email": "alex@example.com", "socket_url": "ws://127.0.0.1:1/live", "repo_root": "/repo", "capt_hook_path": testCaptHook,
 		"config": map[string]any{"doc_cards": map[string]string{"link": "https://docs.example.com/", "url": testDocCardsURL}},
 	})
-	design := "https://docs.example.com/design-docs/ai-oncall/"
+	design := "https://docs.example.com/design-docs/oncall-bot/"
 	card := slack.WorkObjectEntity{
 		URL:           design,
-		ExternalRef:   slack.WorkObjectExternalRef{ID: "design-docs/ai-oncall", Type: "doc"},
+		ExternalRef:   slack.WorkObjectExternalRef{ID: "design-docs/oncall-bot", Type: "doc"},
 		EntityType:    slack.EntityTypeContentItem,
-		EntityPayload: map[string]any{"attributes": map[string]any{"title": map[string]any{"text": "AI on-call: first-layer triage for Datadog pages"}}},
+		EntityPayload: map[string]any{"attributes": map[string]any{"title": map[string]any{"text": "Oncall bot: first-layer triage for Datadog pages"}}},
 	}
 	l.slack.cards = []slack.WorkObjectEntity{card}
 	text := "read <" + design + "|this design-doc link>"
@@ -473,18 +473,18 @@ func TestDocCardsAskTheServiceWithTheBotToken(t *testing.T) {
 		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 			return nil, err
 		}
-		answer := `{"entities":[{"url":"https://docs.example.com/design-docs/ai-oncall/","external_ref":{"id":"design-docs/ai-oncall","type":"doc"},"entity_type":"slack#/entities/content_item","entity_payload":{"attributes":{"title":{"text":"AI on-call"}}}}]}`
+		answer := `{"entities":[{"url":"https://docs.example.com/design-docs/oncall-bot/","external_ref":{"id":"design-docs/oncall-bot","type":"doc"},"entity_type":"slack#/entities/content_item","entity_payload":{"attributes":{"title":{"text":"Oncall bot"}}}}]}`
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(answer)), Request: req}, nil
 	}))
-	cards, err := api.DocCardsContext(context.Background(), testDocCardsURL, testChannel, "https://docs.example.com/design-docs/ai-oncall/")
+	cards, err := api.DocCardsContext(context.Background(), testDocCardsURL, testChannel, "https://docs.example.com/design-docs/oncall-bot/")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if asked.URL.String() != testDocCardsURL || asked.Method != http.MethodPost || asked.Header.Get("Authorization") != "Bearer xoxb-test" ||
-		body["channel"] != testChannel || body["text"] != "https://docs.example.com/design-docs/ai-oncall/" {
+		body["channel"] != testChannel || body["text"] != "https://docs.example.com/design-docs/oncall-bot/" {
 		t.Fatalf("asked %s %s with %v", asked.Method, asked.URL, body)
 	}
-	if len(cards) != 1 || cards[0].ExternalRef.ID != "design-docs/ai-oncall" || cards[0].EntityType != slack.EntityTypeContentItem {
+	if len(cards) != 1 || cards[0].ExternalRef.ID != "design-docs/oncall-bot" || cards[0].EntityType != slack.EntityTypeContentItem {
 		t.Fatalf("cards %+v", cards)
 	}
 }
@@ -514,11 +514,11 @@ func TestSendReplyReactAndThread(t *testing.T) {
 	if err := json.Unmarshal(l.post(opReply, map[string]string{"url": sent.Permalink, "text": "CI is green", "agent": "claude"}).Body, &replied); err != nil {
 		t.Fatal(err)
 	}
-	if got := l.slack.sent()[0]; got.username != "yasyf (agent)" {
-		t.Fatalf("send = %+v, want it as yasyf (agent) without an agent", got)
+	if got := l.slack.sent()[0]; got.username != "alex (agent)" {
+		t.Fatalf("send = %+v, want it as alex (agent) without an agent", got)
 	}
-	if got := l.slack.sent()[1]; got.threadTS != sent.TS || got.username != "yasyf (claude)" {
-		t.Fatalf("reply = %+v, want it in the sent message's thread as yasyf (claude)", got)
+	if got := l.slack.sent()[1]; got.threadTS != sent.TS || got.username != "alex (claude)" {
+		t.Fatalf("reply = %+v, want it in the sent message's thread as alex (claude)", got)
 	}
 	l.refused(opReply, l.hooked(opReply, map[string]string{"url": sent.Permalink, "text": "hi", "agent": "Claude Code"}), "lowercase agent name")
 	if n := len(l.slack.sent()); n != 2 {
@@ -535,7 +535,7 @@ func TestSendReplyReactAndThread(t *testing.T) {
 	if err := json.Unmarshal(l.do(opThread, map[string]string{"url": sent.Permalink}).Body, &thread); err != nil {
 		t.Fatal(err)
 	}
-	if len(thread.Messages) != 2 || !thread.Messages[1].FromClaude || thread.Messages[1].UserName != "yasyf (claude)" ||
+	if len(thread.Messages) != 2 || !thread.Messages[1].FromClaude || thread.Messages[1].UserName != "alex (claude)" ||
 		thread.Messages[1].Text != "CI is green" {
 		t.Fatalf("thread = %+v", thread.Messages)
 	}
@@ -561,7 +561,7 @@ func TestHistoryReturnsTopLevelMessagesNewestFirst(t *testing.T) {
 	l.slack.serveFile(chart, []byte("\x89PNG"))
 	l.slack.add(testChannel, slack.Message{Msg: slack.Msg{Timestamp: "1800000000.000100", User: testUser, Text: "oldest"}})
 	l.slack.add(testChannel, slack.Message{Msg: slack.Msg{
-		Timestamp: "1800000000.000200", BotID: "BBOT", Username: "yasyf", Text: "PR is up\nsecond line",
+		Timestamp: "1800000000.000200", BotID: "BBOT", Username: "alex", Text: "PR is up\nsecond line",
 		ReplyCount: 2, LatestReply: "1800000000.000400",
 		Files: []slack.File{chart},
 	}})
@@ -573,9 +573,9 @@ func TestHistoryReturnsTopLevelMessagesNewestFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []readMessage{
-		{TS: "1800000000.000300", User: testUser, UserName: "yasyf", authorship: authorship{FromUser: true}, Text: "newest"},
+		{TS: "1800000000.000300", User: testUser, UserName: "alex", authorship: authorship{FromUser: true}, Text: "newest"},
 		{
-			TS: "1800000000.000200", UserName: "yasyf", authorship: authorship{FromClaude: true, FromBot: true}, Text: "PR is up\nsecond line",
+			TS: "1800000000.000200", UserName: "alex", authorship: authorship{FromClaude: true, FromBot: true}, Text: "PR is up\nsecond line",
 			ReplyCount: 2, LatestReply: "1800000000.000400",
 			Files: []messageFile{chartFile()},
 		},
@@ -613,7 +613,7 @@ func TestThreadCarriesEachMessagesFiles(t *testing.T) {
 	l.slack.serveFile(chart, []byte("\x89PNG"))
 	l.slack.add(testChannel, slack.Message{Msg: slack.Msg{Timestamp: "1800000000.000100", User: testUser, Text: "status"}})
 	l.slack.add(testChannel, slack.Message{Msg: slack.Msg{
-		Timestamp: "1800000000.000200", ThreadTimestamp: "1800000000.000100", BotID: "BBOT", Username: "yasyf", Text: "chart",
+		Timestamp: "1800000000.000200", ThreadTimestamp: "1800000000.000100", BotID: "BBOT", Username: "alex", Text: "chart",
 		Files: []slack.File{chart},
 	}})
 
@@ -656,7 +656,7 @@ func TestThreadReportsAnImageItCannotDownloadWithoutFailingTheRead(t *testing.T)
 
 const (
 	sharerText   = "I wonder if we have logs for this?"
-	originalText = "iris crashed and now seeing this"
+	originalText = "worker crashed and now seeing this"
 	originChan   = "C0ORIGIN"
 	originTS     = "1799999000.000100"
 	originLink   = "https://acme.slack.com/archives/C0ORIGIN/p1799999000000100"
@@ -665,7 +665,7 @@ const (
 func addSharedThread(l *liveDaemon) {
 	l.slack.add(testChannel, slack.Message{Msg: slack.Msg{
 		Timestamp: "1800000000.000100", User: testUser, Text: sharerText,
-		Attachments: []slack.Attachment{{FromURL: originLink, AuthorID: "U0JOSH", AuthorName: "Josh", Text: originalText}},
+		Attachments: []slack.Attachment{{FromURL: originLink, AuthorID: "U0SAM1", AuthorName: "Sam", Text: originalText}},
 	}})
 }
 
@@ -673,7 +673,7 @@ func TestAThreadShowsASharedMessageAsItsOriginalAuthorsReport(t *testing.T) {
 	l := startDaemon(t)
 	loggedIn(t, l)
 	l.slack.serveFile(chart, []byte("\x89PNG"))
-	l.slack.add(originChan, slack.Message{Msg: slack.Msg{Timestamp: originTS, Username: "Josh Weiner", User: "U0JOSH", Text: originalText, Files: []slack.File{chart}}})
+	l.slack.add(originChan, slack.Message{Msg: slack.Msg{Timestamp: originTS, Username: "Sam Patel", User: "U0SAM1", Text: originalText, Files: []slack.File{chart}}})
 	addSharedThread(l)
 	l.do(opThread, map[string]string{"channel_id": originChan, "thread_ts": originTS})
 
@@ -685,7 +685,7 @@ func TestAThreadShowsASharedMessageAsItsOriginalAuthorsReport(t *testing.T) {
 		t.Fatalf("replies calls = %d, want one per thread read: the share answers from the cached thread it came from", n)
 	}
 	want := []sharedMessage{{
-		Permalink: originLink, ChannelID: originChan, TS: originTS, User: "U0JOSH", UserName: "Josh Weiner", Text: originalText, Files: []messageFile{chartFile()},
+		Permalink: originLink, ChannelID: originChan, TS: originTS, User: "U0SAM1", UserName: "Sam Patel", Text: originalText, Files: []messageFile{chartFile()},
 	}}
 	if !reflect.DeepEqual(res.Messages[0].Shares, want) {
 		t.Fatalf("shares = %+v, want %+v", res.Messages[0].Shares, want)
@@ -754,7 +754,7 @@ func TestACardLinkedIntoAThreadReadsItsBodyOnceAndItsShowMeTable(t *testing.T) {
 func TestHistoryResolvesASharedMessage(t *testing.T) {
 	l := startDaemon(t)
 	loggedIn(t, l)
-	l.slack.add(originChan, slack.Message{Msg: slack.Msg{Timestamp: originTS, Username: "Josh Weiner", User: "U0JOSH", Text: originalText}})
+	l.slack.add(originChan, slack.Message{Msg: slack.Msg{Timestamp: originTS, Username: "Sam Patel", User: "U0SAM1", Text: originalText}})
 	addSharedThread(l)
 	l.do(opThread, map[string]string{"channel_id": originChan, "thread_ts": originTS})
 
@@ -762,22 +762,22 @@ func TestHistoryResolvesASharedMessage(t *testing.T) {
 	if err := json.Unmarshal(l.do(opHistory, map[string]any{"channel_id": testChannel}).Body, &res); err != nil {
 		t.Fatal(err)
 	}
-	if shares := res.Messages[0].Shares; len(shares) != 1 || shares[0].UserName != "Josh Weiner" || shares[0].ChannelID != originChan {
-		t.Fatalf("shares = %+v, want Josh's message", shares)
+	if shares := res.Messages[0].Shares; len(shares) != 1 || shares[0].UserName != "Sam Patel" || shares[0].ChannelID != originChan {
+		t.Fatalf("shares = %+v, want Sam's message", shares)
 	}
 }
 
 func TestAThreadLeavesAShareWhoseThreadIsNotCachedAsItsLinkWithNoSlackRead(t *testing.T) {
 	l := startDaemon(t)
 	loggedIn(t, l)
-	l.slack.add(originChan, slack.Message{Msg: slack.Msg{Timestamp: originTS, Username: "Josh Weiner", User: "U0JOSH", Text: originalText}})
+	l.slack.add(originChan, slack.Message{Msg: slack.Msg{Timestamp: originTS, Username: "Sam Patel", User: "U0SAM1", Text: originalText}})
 	addSharedThread(l)
 
 	var res threadResult
 	if err := json.Unmarshal(l.do(opThread, map[string]string{"channel_id": testChannel, "thread_ts": "1800000000.000100"}).Body, &res); err != nil {
 		t.Fatal(err)
 	}
-	want := []sharedMessage{{Permalink: originLink, ChannelID: originChan, TS: originTS, User: "U0JOSH", UserName: "Josh", Text: originalText}}
+	want := []sharedMessage{{Permalink: originLink, ChannelID: originChan, TS: originTS, User: "U0SAM1", UserName: "Sam", Text: originalText}}
 	if !reflect.DeepEqual(res.Messages[0].Shares, want) {
 		t.Fatalf("shares = %+v, want %+v: the link and what Slack attached to it", res.Messages[0].Shares, want)
 	}
@@ -791,16 +791,16 @@ func TestAShareSaysWhetherTheUserThisAppAnotherBotOrAPersonWroteIt(t *testing.T)
 	loggedIn(t, l)
 	l.slack.setUser(&slack.User{ID: "U0ALERTS", IsBot: true, Profile: slack.UserProfile{DisplayName: "Alerts", BotID: "B0ALERTS"}})
 	ours := "1799999000.000300"
-	l.slack.add(originChan, slack.Message{Msg: slack.Msg{Timestamp: originTS, User: "U0JOSH", Text: originalText}})
+	l.slack.add(originChan, slack.Message{Msg: slack.Msg{Timestamp: originTS, User: "U0SAM1", Text: originalText}})
 	l.slack.add(originChan, slack.Message{Msg: slack.Msg{Timestamp: ours, ThreadTimestamp: originTS, User: "UBOT", BotID: "BBOT", Text: "PR is up"}})
 	l.do(opThread, map[string]string{"channel_id": originChan, "thread_ts": originTS})
 	uncached := "https://acme.slack.com/archives/C0ELSE/p1799990000000100"
 	l.slack.add(testChannel, slack.Message{Msg: slack.Msg{
 		Timestamp: "1800000000.000100", User: testUser, Text: sharerText,
 		Attachments: []slack.Attachment{
-			{FromURL: originLink, AuthorID: "U0JOSH", Text: originalText},
-			{FromURL: "https://acme.slack.com/archives/C0ORIGIN/p1799999000000300?thread_ts=" + originTS, AuthorName: "yasyf (claude)", Text: "PR is up"},
-			{FromURL: uncached, AuthorID: "U0JOSH", Text: "the run page is blank"},
+			{FromURL: originLink, AuthorID: "U0SAM1", Text: originalText},
+			{FromURL: "https://acme.slack.com/archives/C0ORIGIN/p1799999000000300?thread_ts=" + originTS, AuthorName: "alex (claude)", Text: "PR is up"},
+			{FromURL: uncached, AuthorID: "U0SAM1", Text: "the run page is blank"},
 			{FromURL: uncached, AuthorID: "U0ALERTS", Text: "monitor triggered"},
 			{FromURL: uncached, AuthorName: "Releasebot", Text: "release paused"},
 			{FromURL: uncached, AuthorID: testUser, Text: "look at this"},
@@ -848,7 +848,7 @@ func TestABotPostsSharedImageBlockReadsAsItsFile(t *testing.T) {
 		URLPrivateDownload: "https://files.slack.com/files-pri/T1-F2/download/sysd.png", Size: 4,
 	}, []byte("\x89PNG"))
 	l.slack.add(testChannel, slack.Message{Msg: slack.Msg{
-		Timestamp: "1800000000.000500", BotID: "BBOT", Username: "yasyf", Text: "kickoff",
+		Timestamp: "1800000000.000500", BotID: "BBOT", Username: "alex", Text: "kickoff",
 		Blocks: slack.Blocks{BlockSet: []slack.Block{
 			slack.NewSectionBlock(slack.NewTextBlockObject(slack.MarkdownType, "kickoff", false, false), nil, nil),
 			&slack.ImageBlock{Type: slack.MBTImage, AltText: "sysd.png", SlackFile: &slack.SlackFileObject{ID: "F2"}},
@@ -957,7 +957,7 @@ func TestUsersMatchesHandleDisplayRealNameAndEmailIgnoringCase(t *testing.T) {
 	user := func(id, name, display, real, email string, deleted bool) *slack.User {
 		return &slack.User{ID: id, Name: name, RealName: real, Deleted: deleted, Profile: slack.UserProfile{DisplayName: display, Email: email}}
 	}
-	l.slack.setUser(user("U1", "jrivera", "Josh", "Josh Rivera", "josh@example.com", false))
+	l.slack.setUser(user("U1", "srivera", "Sam", "Sam Rivera", "sam@example.com", false))
 	l.slack.setUser(user("U2", "amy", "Rivera Fan", "Amy Chen", "amy@example.com", false))
 	l.slack.setUser(user("U3", "bob", "", "Bob Smith", "bob.rivera@example.com", false))
 	l.slack.setUser(user("U4", "carol", "", "Carol Rivera", "carol@example.com", true))
@@ -970,7 +970,7 @@ func TestUsersMatchesHandleDisplayRealNameAndEmailIgnoringCase(t *testing.T) {
 	want := []userInfo{
 		{ID: "U2", Name: "amy", DisplayName: "Rivera Fan", RealName: "Amy Chen", Email: "amy@example.com"},
 		{ID: "U3", Name: "bob", RealName: "Bob Smith", Email: "bob.rivera@example.com"},
-		{ID: "U1", Name: "jrivera", DisplayName: "Josh", RealName: "Josh Rivera", Email: "josh@example.com"},
+		{ID: "U1", Name: "srivera", DisplayName: "Sam", RealName: "Sam Rivera", Email: "sam@example.com"},
 	}
 	if !slices.Equal(res.Users, want) {
 		t.Fatalf("users = %+v, want %+v", res.Users, want)
@@ -983,7 +983,7 @@ func TestUsersMatchesHandleDisplayRealNameAndEmailIgnoringCase(t *testing.T) {
 
 	var buf strings.Builder
 	renderUsers(&buf, usersResult{Users: want[2:]})
-	if got := buf.String(); got != "U1\tjrivera\tJosh Rivera\tjosh@example.com\n" {
+	if got := buf.String(); got != "U1\tsrivera\tSam Rivera\tsam@example.com\n" {
 		t.Fatalf("rendered users = %q", got)
 	}
 }
@@ -1451,7 +1451,7 @@ func TestPostSlackRefusesTheBotIsSentAgainAsTheUser(t *testing.T) {
 		t.Fatal(err)
 	}
 	posts := user.sentTo(testChannel)
-	if !res.Posted || !res.AsUser || len(posts) != 1 || posts[0].text != "_(Yasyf's Agent)_ deploy is out" || len(l.slack.sentTo(testChannel)) != 0 {
+	if !res.Posted || !res.AsUser || len(posts) != 1 || posts[0].text != "_(Alex's Agent)_ deploy is out" || len(l.slack.sentTo(testChannel)) != 0 {
 		t.Fatalf("send = %+v, posts as the user %+v, want one marked post as the user and none as the bot", res, posts)
 	}
 	if spends := l.tickets.committed(field(body, "ticket_id")); len(spends) != 1 {
@@ -1694,11 +1694,11 @@ const testClientID = "5050.9090"
 
 func loggedInWithOAuth(t *testing.T, l *liveDaemon) {
 	t.Helper()
-	l.slack.setUser(&slack.User{ID: testUser, Name: "ym", RealName: "Yasyf Mohamedali", Profile: slack.UserProfile{
-		Email: "ym@example.com", Image512: "https://avatars/ym.png", DisplayName: "yasyf",
+	l.slack.setUser(&slack.User{ID: testUser, Name: "am", RealName: "Alex Morgan", Profile: slack.UserProfile{
+		Email: "alex@example.com", Image512: "https://avatars/alex.png", DisplayName: "alex",
 	}})
 	l.do(opLogin, map[string]any{
-		"token": "xoxb-test", "email": "ym@example.com", "socket_url": "ws://127.0.0.1:1/live", "repo_root": "/repo", "capt_hook_path": testCaptHook,
+		"token": "xoxb-test", "email": "alex@example.com", "socket_url": "ws://127.0.0.1:1/live", "repo_root": "/repo", "capt_hook_path": testCaptHook,
 		"avatar_key_id": "r2-key", "avatar_secret": "r2-secret",
 		"config": map[string]any{"oauth": map[string]string{"client_id": testClientID}},
 	})
@@ -2154,12 +2154,12 @@ func TestDMPeerNamesThePersonADMReaches(t *testing.T) {
 	mpim := "GUOTHER" + testUser
 	l.post(opSend, map[string]string{"channel_id": "UOTHER", "text": "PR is up"})
 
-	owner := []string{"Yasyf Mohamedali", "yasyf", "ym"}
+	owner := []string{"Alex Morgan", "alex", "am"}
 	ownDM := "D" + testUser
 	for channel, want := range map[string]dmPeerResult{
 		mpim:        {ChannelID: mpim, Peer: "UOTHER", PeerName: "teammate", PeerNames: []string{"teammate"}, OwnDM: ownDM},
 		"UOTHER":    {ChannelID: "UOTHER", Peer: "UOTHER", PeerName: "teammate", PeerNames: []string{"teammate"}, OwnDM: ownDM},
-		ownDM:       {ChannelID: ownDM, Peer: testUser, PeerName: "yasyf", PeerNames: owner, Own: true, OwnDM: ownDM},
+		ownDM:       {ChannelID: ownDM, Peer: testUser, PeerName: "alex", PeerNames: owner, Own: true, OwnDM: ownDM},
 		testChannel: {ChannelID: testChannel, OwnDM: ownDM},
 	} {
 		var got dmPeerResult
@@ -2288,8 +2288,8 @@ func TestMessageTextAppendsAttachmentsAndBlocks(t *testing.T) {
 		{"fallback only", slack.Msg{Text: "see below", Attachments: []slack.Attachment{{Fallback: "Sentry: TypeError"}}}, "see below\nSentry: TypeError"},
 		{
 			"a share names its author",
-			slack.Msg{Text: "seeing this?", Attachments: []slack.Attachment{{FromURL: originLink, AuthorName: "Josh", Text: originalText}}},
-			"seeing this?\nShared from Josh in <#C0ORIGIN>: " + originalText,
+			slack.Msg{Text: "seeing this?", Attachments: []slack.Attachment{{FromURL: originLink, AuthorName: "Sam", Text: originalText}}},
+			"seeing this?\nShared from Sam in <#C0ORIGIN>: " + originalText,
 		},
 		{
 			"long text as sections",
@@ -2354,11 +2354,11 @@ func TestMessageTextAppendsAttachmentsAndBlocks(t *testing.T) {
 				Fields:   []slack.AttachmentField{{Title: "Env", Value: "prod"}},
 				Blocks: slack.Blocks{BlockSet: []slack.Block{
 					slack.NewHeaderBlock(slack.NewTextBlockObject(slack.PlainTextType, "lane stale", false, false)),
-					slack.NewSectionBlock(nil, []*slack.TextBlockObject{slack.NewTextBlockObject(slack.MarkdownType, "*Team* aig", false, false)},
+					slack.NewSectionBlock(nil, []*slack.TextBlockObject{slack.NewTextBlockObject(slack.MarkdownType, "*Team* core", false, false)},
 						slack.NewAccessory(slack.NewButtonBlockElement("", "", slack.NewTextBlockObject(slack.PlainTextType, "Open", false, false)).WithURL("https://app.datadoghq.com/monitors/1"))),
 				}},
 			}}},
-			"[Triggered] lane stale\nEnv: prod\n*Team* aig\nhttps://app.datadoghq.com/monitors/1",
+			"[Triggered] lane stale\nEnv: prod\n*Team* core\nhttps://app.datadoghq.com/monitors/1",
 		},
 	} {
 		if got := messageText(slack.Message{Msg: tc.msg}); got != tc.want {
@@ -2589,10 +2589,10 @@ func TestOperatorChannelRenameRenamesItAsHimAndRecordsTheNewName(t *testing.T) {
 	user := l.user.as(testUser)
 
 	var renamed operatorChannel
-	if err := json.Unmarshal(l.do(opOperatorChan, map[string]any{"name": "durable-agents", "channel_id": platformChannel}).Body, &renamed); err != nil {
+	if err := json.Unmarshal(l.do(opOperatorChan, map[string]any{"name": "batch-runner", "channel_id": platformChannel}).Body, &renamed); err != nil {
 		t.Fatal(err)
 	}
-	if renamed != (operatorChannel{ID: platformChannel, Name: "durable-agents"}) || user.renames()[platformChannel] != "durable-agents" || l.slack.callCount("conversations.rename") != 0 {
+	if renamed != (operatorChannel{ID: platformChannel, Name: "batch-runner"}) || user.renames()[platformChannel] != "batch-runner" || l.slack.callCount("conversations.rename") != 0 {
 		t.Fatalf("renamed %+v in Slack %v, want the channel renamed with his token", renamed, user.renames())
 	}
 	if stored, _, err := loadJSON[[]operatorChannel](operatorChannelsPath()); err != nil || !slices.Equal(stored, []operatorChannel{renamed}) {
@@ -2608,16 +2608,16 @@ func TestChannelTopicWithNameAndPurposeRenamesAndDescribesAnOperatorChannelAsHim
 	user := l.user.as(testUser)
 
 	var renamed operatorChannel
-	if err := json.Unmarshal(l.do(opChannelTopic, map[string]any{"channel_id": platformChannel, "name": "durable-agents-prio-releases", "purpose": "Releases. Dashboard: https://dash.example/"}).Body, &renamed); err != nil {
+	if err := json.Unmarshal(l.do(opChannelTopic, map[string]any{"channel_id": platformChannel, "name": "batch-runner-releases", "purpose": "Releases. Dashboard: https://dash.example/"}).Body, &renamed); err != nil {
 		t.Fatal(err)
 	}
-	if renamed != (operatorChannel{ID: platformChannel, Name: "durable-agents-prio-releases"}) || user.renames()[platformChannel] != "durable-agents-prio-releases" || user.channelPurposes()[platformChannel] != "Releases. Dashboard: https://dash.example/" {
+	if renamed != (operatorChannel{ID: platformChannel, Name: "batch-runner-releases"}) || user.renames()[platformChannel] != "batch-runner-releases" || user.channelPurposes()[platformChannel] != "Releases. Dashboard: https://dash.example/" {
 		t.Fatalf("renamed %+v, renames %v, purposes %v; want both set with his token", renamed, user.renames(), user.channelPurposes())
 	}
 	if err := json.Unmarshal(l.do(opChannelTopic, map[string]any{"channel_id": platformChannel, "purpose": "Only the description."}).Body, &renamed); err != nil {
 		t.Fatal(err)
 	}
-	if renamed.Name != "durable-agents-prio-releases" || user.channelPurposes()[platformChannel] != "Only the description." {
+	if renamed.Name != "batch-runner-releases" || user.channelPurposes()[platformChannel] != "Only the description." {
 		t.Fatalf("renamed %+v, purposes %v; want a purpose alone to keep its name", renamed, user.channelPurposes())
 	}
 	l.refused(opChannelTopic, map[string]any{"channel_id": platformChannel, "name": "x", "topic": "y"}, "never both in one call")
@@ -2630,10 +2630,10 @@ func TestOperatorChannelRenameToItsOwnNameOnlySetsItsDescription(t *testing.T) {
 	user := l.user.as(testUser)
 
 	var kept operatorChannel
-	if err := json.Unmarshal(l.do(opOperatorChan, map[string]any{"name": "durable-agents-platform", "channel_id": platformChannel, "purpose": "Platform's orders. Dashboard: https://dash.example/"}).Body, &kept); err != nil {
+	if err := json.Unmarshal(l.do(opOperatorChan, map[string]any{"name": "batch-runner-platform", "channel_id": platformChannel, "purpose": "Platform's orders. Dashboard: https://dash.example/"}).Body, &kept); err != nil {
 		t.Fatal(err)
 	}
-	if kept != (operatorChannel{ID: platformChannel, Name: "durable-agents-platform"}) || len(user.renames()) != 0 {
+	if kept != (operatorChannel{ID: platformChannel, Name: "batch-runner-platform"}) || len(user.renames()) != 0 {
 		t.Fatalf("kept %+v, renamed %v; want no rename for its own name", kept, user.renames())
 	}
 	if got := user.channelPurposes()[platformChannel]; got != "Platform's orders. Dashboard: https://dash.example/" {

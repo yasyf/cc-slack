@@ -161,11 +161,11 @@ func prLinksDaemon(t *testing.T, prLinks map[string]any, held ...string) (*liveD
 	l := startDaemon(t, func(a *app) {
 		a.cards.client = newRefClient(fakeGHArgv(srv), srv.Client(), srv.URL, time.Now)
 	})
-	l.slack.setUser(&slack.User{ID: testUser, Name: "ym", RealName: "Yasyf Mohamedali", Profile: slack.UserProfile{
-		Email: "ym@example.com", Image512: "https://avatars/ym.png", DisplayName: "yasyf",
+	l.slack.setUser(&slack.User{ID: testUser, Name: "am", RealName: "Alex Morgan", Profile: slack.UserProfile{
+		Email: "alex@example.com", Image512: "https://avatars/alex.png", DisplayName: "alex",
 	}})
 	l.do(opLogin, map[string]any{
-		"token": "xoxb-test", "email": "ym@example.com", "socket_url": "ws://127.0.0.1:1/live", "repo_root": "/repo", "capt_hook_path": testCaptHook,
+		"token": "xoxb-test", "email": "alex@example.com", "socket_url": "ws://127.0.0.1:1/live", "repo_root": "/repo", "capt_hook_path": testCaptHook,
 		"avatar_key_id": "r2-key", "avatar_secret": "r2-secret",
 		"config": map[string]any{"github": map[string]string{"token": "ghp-test"}, "pr_links": prLinks},
 	})
@@ -176,7 +176,7 @@ const (
 	testDM      = "D" + testUser
 	testRoom    = "C0TEAMROOM"
 	testWaits   = "merge:41:e718a74"
-	testStaging = "Tested on staging: plat-usw2-staging at e718a74, passed, [proof](https://buildkite.com/acme/staging/builds/7)"
+	testStaging = "Tested on staging: app-staging at e718a74, passed, [proof](https://buildkite.com/acme/staging/builds/7)"
 )
 
 type cardCommand struct {
@@ -310,7 +310,7 @@ func TestARedrawAsksTheCardCommandForThePostedCardAsItStandsNow(t *testing.T) {
 func TestADrivesPostAndThePRCardDrawnBesideItNameTheDriveInTheBotName(t *testing.T) {
 	cmd := fakeCardCommand(t, []string{"acme/app#41"}, mergeRowCard())
 	l, _ := cardingDaemon(t, cmd.argv, "acme/app#41")
-	l.do(opDMStatus, map[string]any{"text": "#41 is green", "tap_prs": tapPR41, "agent": "claude", "drive": "ssql-duckdb"})
+	l.do(opDMStatus, map[string]any{"text": "#41 is green", "tap_prs": tapPR41, "agent": "claude", "drive": "sql-engine"})
 	card := awaitPRCards(t, l, testDM)[0]
 	l.do(opDMStatus, map[string]any{"text": "a session in no drive", "agent": "claude"})
 	posted := func(words string) fakePost {
@@ -326,9 +326,9 @@ func TestADrivesPostAndThePRCardDrawnBesideItNameTheDriveInTheBotName(t *testing
 		post fakePost
 		want string
 	}{
-		{posted("is green"), "yasyf (claude · ssql-duckdb)"},
-		{card, "yasyf (claude · ssql-duckdb)"},
-		{posted("in no drive"), "yasyf (claude)"},
+		{posted("is green"), "alex (claude · sql-engine)"},
+		{card, "alex (claude · sql-engine)"},
+		{posted("in no drive"), "alex (claude)"},
 	} {
 		if c.post.username != c.want {
 			t.Errorf("post %s %q sent as %q, want %q", c.post.ts, c.post.text, c.post.username, c.want)
@@ -1763,7 +1763,7 @@ func TestDrawPRLinesRedrawsTheRowsOfThatPRInPlace(t *testing.T) {
 		t.Fatalf("draw-pr-lines = %v, %v; want the one row of #41 drawn", drawn, err)
 	}
 	eventually(t, "the card redrawn in place with #41's new staging line beside #42's", func() bool {
-		return slices.ContainsFunc(editsOf(l.slack.edited(), posted.ts), func(b string) bool { return strings.Contains(b, moved) && strings.Contains(b, "plat-usw2-staging") })
+		return slices.ContainsFunc(editsOf(l.slack.edited(), posted.ts), func(b string) bool { return strings.Contains(b, moved) && strings.Contains(b, "app-staging") })
 	})
 	if err := json.Unmarshal(l.do(opDrawPRLines, map[string]any{"lines": []cardPR{{URL: tapPR41[0], Head: "f00d", Staging: moved}}}).Body, &drawn); err != nil || drawn["drawn"] != 0 {
 		t.Fatalf("draw-pr-lines again = %v, %v; want no row drawn twice", drawn, err)
@@ -1822,21 +1822,21 @@ func TestPRCardRedrawsWhenItsPRLands(t *testing.T) {
 }
 
 func TestABareNumberLinksToTheDrivePRItNamesOrStaysPlain(t *testing.T) {
-	const github = "https://github.com/yasyf/cc-skills/pull/2475"
+	const github = "https://github.com/acme/tools/pull/2475"
 	for _, tc := range []struct {
 		name, text string
 		drivePRs   []string
 		want       string
 		resolves   int
 	}{
-		{"one drive PR holds it", "Merges #2475", []string{"yasyf/cc-skills#2475"}, "Merges <" + github + "|#2475>", 1},
+		{"one drive PR holds it", "Merges #2475", []string{"acme/tools#2475"}, "Merges <" + github + "|#2475>", 1},
 		{"no drive PR holds it", "Merges #2475", nil, "Merges #2475", 1},
-		{"two drive PRs hold it", "Merges #2475", []string{"yasyf/cc-skills#2475", "acme/app#2475"}, "Merges #2475", 1},
-		{"qualified", "Merges yasyf/cc-skills#2475", nil, "Merges <" + github + "|#2475>", 0},
+		{"two drive PRs hold it", "Merges #2475", []string{"acme/tools#2475", "acme/app#2475"}, "Merges #2475", 1},
+		{"qualified", "Merges acme/tools#2475", nil, "Merges <" + github + "|#2475>", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := fakeCardCommand(t, tc.drivePRs)
-			l, _ := cardingDaemon(t, cmd.argv, "acme/app#2475", "yasyf/cc-skills#2475")
+			l, _ := cardingDaemon(t, cmd.argv, "acme/app#2475", "acme/tools#2475")
 			l.do(opDMStatus, map[string]any{"text": tc.text})
 			if got := l.slack.sentTo(testDM)[0].text; got != tc.want {
 				t.Fatalf("posted %q, want %q", got, tc.want)
@@ -2366,7 +2366,7 @@ func TestATapPostTheCardCommandSkipsPostsNothingAndSaysWhy(t *testing.T) {
 }
 
 func TestAPRCardStatesItsStagingResultFirstAndKeepsItOnceAnswered(t *testing.T) {
-	const staged = "Tested on staging: plat-usw2-staging at e718a74, passed"
+	const staged = "Tested on staging: app-staging at e718a74, passed"
 	cmd := fakeCardCommand(t, []string{"acme/app#41"}, changedTapCard(""))
 	l, _ := cardingDaemon(t, cmd.argv, "acme/app#41")
 	l.do(opDMStatus, map[string]any{"text": "#41 is green", "tap_prs": tapPR41})

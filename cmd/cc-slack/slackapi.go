@@ -230,8 +230,8 @@ func (c *apiClient) ShareFilesContext(ctx context.Context, share fileShare) erro
 	return nil
 }
 
-// workObjectPoster turns slack-go's finished chat form into the JSON a message carrying Work Objects posts as, the shape
-// ai-oncall's cards draw from: event_type and event_payload beside entities, which slack-go's form-encoded metadata cannot carry.
+// workObjectPoster turns slack-go's finished chat form into the JSON a message carrying Work Objects posts as:
+// event_type and event_payload beside entities, which slack-go's form-encoded metadata cannot carry.
 // It reads the form on the wire because slack-go holds a message's blocks and attachments privately until it sends.
 type workObjectPoster struct {
 	token string

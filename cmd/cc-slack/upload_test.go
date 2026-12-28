@@ -119,7 +119,7 @@ func TestPostImagesSharesTheFilesAsTheMessageItselfWithItsBlocksAboveThem(t *tes
 	t.Cleanup(srv.Close)
 	fake.url = srv.URL
 	api := newSlackClient("xoxb-test", srv.URL+"/", srv.Client())
-	id := identity{UserID: testUser, DisplayName: "yasyf", AvatarURL: "https://avatars/ym.png"}
+	id := identity{UserID: testUser, DisplayName: "alex", AvatarURL: "https://avatars/alex.png"}
 	png, gif := writeFile(t, "a.png", pngBytes), writeFile(t, "b.gif", gifBytes)
 
 	ch, ts, err := postImages(context.Background(), api, func(string, string) {}, id, testChannel, testThread, "the map", nil, []string{png, gif})
@@ -132,7 +132,7 @@ func TestPostImagesSharesTheFilesAsTheMessageItselfWithItsBlocksAboveThem(t *tes
 	if fake.uploaded["Fa.png"] != pngBytes || fake.uploaded["Fb.gif"] != gifBytes {
 		t.Fatalf("uploaded = %q", fake.uploaded)
 	}
-	if fake.completed["channel_id"] != testChannel || fake.completed["thread_ts"] != testThread || fake.completed["initial_comment"] != "" || fake.completed["username"] != "yasyf (agent)" {
+	if fake.completed["channel_id"] != testChannel || fake.completed["thread_ts"] != testThread || fake.completed["initial_comment"] != "" || fake.completed["username"] != "alex (agent)" {
 		t.Fatalf("completeUploadExternal = %+v, want the files shared as the post in its thread", fake.completed)
 	}
 	var blocks []map[string]any
@@ -160,8 +160,8 @@ func TestReplyAttachesImagesAsTheUser(t *testing.T) {
 		t.Fatal(err)
 	}
 	sent := l.slack.sent()
-	if len(sent) != 1 || sent[0].ts != res.TS || sent[0].username != "yasyf (agent)" || sent[0].threadTS != testThread {
-		t.Fatalf("reply = %+v, sent = %+v, want one share as yasyf in the thread, the post itself", res, sent)
+	if len(sent) != 1 || sent[0].ts != res.TS || sent[0].username != "alex (agent)" || sent[0].threadTS != testThread {
+		t.Fatalf("reply = %+v, sent = %+v, want one share as alex in the thread, the post itself", res, sent)
 	}
 	if done := l.slack.completed(); len(done) != 1 || len(done[0]) != 2 {
 		t.Fatalf("completeUploadExternal = %+v, want one call for both files", done)
@@ -220,7 +220,7 @@ func TestShareFilesSharesAsTheUserAndFindsTheMessage(t *testing.T) {
 	t.Cleanup(srv.Close)
 	fake.url = srv.URL
 	api := newSlackClient("xoxb-test", srv.URL+"/", srv.Client())
-	id := identity{UserID: testUser, DisplayName: "yasyf", AvatarURL: "https://avatars/ym.png"}
+	id := identity{UserID: testUser, DisplayName: "alex", AvatarURL: "https://avatars/alex.png"}
 	notes := writeFile(t, "notes.txt", "edge reference 18.2f3a")
 
 	ch, ts, err := shareFiles(context.Background(), api, id, testChannel, testThread, "the <https://example.com|reference>", []string{notes})
@@ -232,7 +232,7 @@ func TestShareFilesSharesAsTheUserAndFindsTheMessage(t *testing.T) {
 	}
 	want := map[string]string{
 		"channel_id": testChannel, "thread_ts": testThread, "initial_comment": "the <https://example.com|reference>",
-		"username": "yasyf (agent)", "icon_url": "https://avatars/ym.png", "files": `[{"id":"Fnotes.txt","title":"notes.txt"}]`,
+		"username": "alex (agent)", "icon_url": "https://avatars/alex.png", "files": `[{"id":"Fnotes.txt","title":"notes.txt"}]`,
 	}
 	for key, value := range want {
 		if fake.completed[key] != value {
@@ -256,8 +256,8 @@ func TestReplyAttachesAnyFileAsTheUser(t *testing.T) {
 		t.Fatal(err)
 	}
 	sent := l.slack.sent()
-	if len(sent) != 1 || sent[0].ts != res.TS || sent[0].username != "yasyf (agent)" || sent[0].threadTS != testThread || sent[0].text != "the reference" {
-		t.Fatalf("reply = %+v, sent = %+v, want one share as yasyf in the thread", res, sent)
+	if len(sent) != 1 || sent[0].ts != res.TS || sent[0].username != "alex (agent)" || sent[0].threadTS != testThread || sent[0].text != "the reference" {
+		t.Fatalf("reply = %+v, sent = %+v, want one share as alex in the thread", res, sent)
 	}
 	if done := l.slack.completed(); len(done) != 1 || len(done[0]) != 2 || l.slack.callCount("chat.postMessage") != 0 {
 		t.Fatalf("completeUploadExternal = %+v, want one share of both files and no chat.postMessage", done)

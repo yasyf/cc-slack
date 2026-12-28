@@ -14,7 +14,7 @@ const testStreamTS = "1791000000.000900"
 
 func TestPickupShowsWorkInProgressAndTheWorkingLineTogetherAndNothingElse(t *testing.T) {
 	l := startDaemon(t)
-	loginAs(t, l, "yasyf")
+	loginAs(t, l, "alex")
 	l.do(opPickup, map[string]string{"channel_id": testChannel, "ts": "1.2", "thread_ts": "1.1"})
 	if got := l.slack.reactedTo("1.2"); !slices.Equal(got, []string{workingReaction}) {
 		t.Fatalf("reactions on the picked-up message = %v, want %s", got, workingReaction)
@@ -33,7 +33,7 @@ func TestPickupShowsWorkInProgressAndTheWorkingLineTogetherAndNothingElse(t *tes
 
 func TestAPickupWithAStateNamesItOnTheWorkingLine(t *testing.T) {
 	l := startDaemon(t)
-	loginAs(t, l, "yasyf")
+	loginAs(t, l, "alex")
 	l.do(opPickup, map[string]string{"channel_id": testChannel, "ts": "1.2", "thread_ts": "1.1"})
 	l.do(opPickup, map[string]string{"channel_id": testChannel, "ts": "1.2", "thread_ts": "1.1", "state": "Waiting for a subagent…"})
 	l.slack.mu.Lock()
@@ -48,7 +48,7 @@ func TestAPickupWithAStateNamesItOnTheWorkingLine(t *testing.T) {
 
 func TestALookWithNoWorkMarksItDoneAndTakesTheLineAwayWithNoSteps(t *testing.T) {
 	l := startDaemon(t)
-	loginAs(t, l, "yasyf")
+	loginAs(t, l, "alex")
 	l.do(opPickup, map[string]string{"channel_id": testChannel, "ts": "1.1"})
 	l.do(opPickup, map[string]any{"channel_id": testChannel, "ts": "1.1", "done": true})
 	if got := l.slack.reactedTo("1.1"); !slices.Equal(got, []string{doneReaction}) {
@@ -72,7 +72,7 @@ func TestALookWithNoWorkMarksItDoneAndTakesTheLineAwayWithNoSteps(t *testing.T) 
 
 func TestWorkAddsSeparateStepsAndKeepsTheWorkingLineUp(t *testing.T) {
 	l := startDaemon(t)
-	dm := loginAs(t, l, "yasyf").DMChannelID
+	dm := loginAs(t, l, "alex").DMChannelID
 	checking := map[string]string{"id": "2", "status": taskInProgress, "title": "Checking the logs"}
 	l.do(opStream, map[string]any{"channel_id": dm, "thread_ts": "1.1", "tasks": []any{checking}})
 	l.do(opStream, map[string]any{"channel_id": dm, "thread_ts": "1.1", "ts": testStreamTS, "tasks": []any{checking}})
@@ -97,7 +97,7 @@ func TestWorkAddsSeparateStepsAndKeepsTheWorkingLineUp(t *testing.T) {
 
 func TestStepsInAChannelNeedARecipientAndATicket(t *testing.T) {
 	l := startDaemon(t)
-	loginAs(t, l, "yasyf")
+	loginAs(t, l, "alex")
 	start := map[string]any{"channel_id": testChannel, "thread_ts": "1.1", "plan": "Looking at this"}
 	l.refused(opStream, start, "needs recipient")
 	start["recipient"] = "U0DANA"
@@ -115,7 +115,7 @@ func TestStepsInAChannelNeedARecipientAndATicket(t *testing.T) {
 
 func TestARefusedWorkingLineKeepsTheStepsAndSaysSo(t *testing.T) {
 	l := startDaemon(t)
-	dm := loginAs(t, l, "yasyf").DMChannelID
+	dm := loginAs(t, l, "alex").DMChannelID
 	l.slack.fail("assistant.threads.setStatus", slack.SlackErrorResponse{Err: "not_allowed"})
 	reply := l.do(opStream, map[string]any{"channel_id": dm, "thread_ts": "1.1", "plan": "Looking at this"})
 	var res streamResult
@@ -129,7 +129,7 @@ func TestARefusedWorkingLineKeepsTheStepsAndSaysSo(t *testing.T) {
 
 func TestAPickupSlackRefusesTheWorkingLineForFailsAndSaysWhy(t *testing.T) {
 	l := startDaemon(t)
-	loginAs(t, l, "yasyf")
+	loginAs(t, l, "alex")
 	l.slack.fail("assistant.threads.setStatus", slack.SlackErrorResponse{Err: "invalid_thread_ts"})
 	l.refused(opPickup, map[string]string{"channel_id": testChannel, "ts": "1.2", "thread_ts": "1.1"}, "refused the working line under thread 1.1: invalid_thread_ts")
 	if got := l.slack.reactedTo("1.2"); !slices.Equal(got, []string{workingReaction}) {
@@ -139,7 +139,7 @@ func TestAPickupSlackRefusesTheWorkingLineForFailsAndSaysWhy(t *testing.T) {
 
 func TestAPickupOfAReplyPutsTheWorkingLineUnderItsThread(t *testing.T) {
 	l := startDaemon(t)
-	loginAs(t, l, "yasyf")
+	loginAs(t, l, "alex")
 	l.slack.add(testChannel, rootMessage(testThread, "root"))
 	l.slack.add(testChannel, reply(firstReply, "can you look at this"))
 	l.do(opPickup, map[string]string{"channel_id": testChannel, "ts": firstReply})
@@ -153,7 +153,7 @@ func TestAPickupOfAReplyPutsTheWorkingLineUnderItsThread(t *testing.T) {
 
 func TestPickupAndStepsRefuseAnAgentNameThatWouldShowAsWords(t *testing.T) {
 	l := startDaemon(t)
-	dm := loginAs(t, l, "yasyf").DMChannelID
+	dm := loginAs(t, l, "alex").DMChannelID
 	l.refused(opPickup, map[string]string{"channel_id": testChannel, "ts": "1.1", "agent": "Deploy Is Broken"}, "not a lowercase agent name")
 	l.refused(opStream, map[string]string{"channel_id": dm, "thread_ts": "1.1", "agent": "Deploy Is Broken"}, "not a lowercase agent name")
 	if n := l.slack.callCount("assistant.threads.setStatus") + l.slack.callCount("chat.startStream"); n != 0 {
@@ -173,7 +173,7 @@ func TestParseTaskKeepsPipesInDetails(t *testing.T) {
 
 func TestTheWorkingLineIsTheCurrentStepAloneNeverARotationOfEveryOpenStep(t *testing.T) {
 	l := startDaemon(t)
-	dm := loginAs(t, l, "yasyf").DMChannelID
+	dm := loginAs(t, l, "alex").DMChannelID
 	read := map[string]string{"id": "1", "status": taskInProgress, "title": "Reading the thread"}
 	logs := map[string]string{"id": "2", "status": taskInProgress, "title": "Checking the logs, then the diff"}
 	l.do(opStream, map[string]any{"channel_id": dm, "thread_ts": "1.1", "tasks": []any{read, logs}})
@@ -228,7 +228,7 @@ func TestFitWorkingLineBoundsLengthAndPreservesReadableUnicodeAndClear(t *testin
 
 func TestSetWorkingLineFitsLongStreamStepsAndPickupStates(t *testing.T) {
 	l := startDaemon(t)
-	dm := loginAs(t, l, "yasyf").DMChannelID
+	dm := loginAs(t, l, "alex").DMChannelID
 	long := "Stop the benchmark run and read a ruling record template"
 	l.do(opStream, map[string]any{
 		"channel_id": dm,

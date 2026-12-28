@@ -37,7 +37,7 @@ func TestFileDownloadsAnAttachment(t *testing.T) {
 		t.Fatalf("downloaded %q, %v", got, err)
 	}
 
-	out := filepath.Join(t.TempDir(), "nested", "josh.png")
+	out := filepath.Join(t.TempDir(), "nested", "chart.png")
 	if err := json.Unmarshal(l.do(opFile, map[string]any{"file_id": "F1", "out": out}).Body, &res); err != nil {
 		t.Fatal(err)
 	}
@@ -84,8 +84,8 @@ func TestFileRefusesWhatIsNotADownloadableFile(t *testing.T) {
 func TestFileDownloadsACanvasAsItsHTML(t *testing.T) {
 	l := startDaemon(t)
 	loggedIn(t, l)
-	canvas := slack.File{ID: "F2", Name: "durable-agents: where it stands", Mimetype: "application/vnd.slack-docs", URLPrivateDownload: "https://files.slack.com/files-pri/T1-F2/download/canvas", Size: 33315}
-	html := `<div class="quip-canvas-content"><h1>durable-agents: where it stands</h1></div>`
+	canvas := slack.File{ID: "F2", Name: "batch-runner: where it stands", Mimetype: "application/vnd.slack-docs", URLPrivateDownload: "https://files.slack.com/files-pri/T1-F2/download/canvas", Size: 33315}
+	html := `<div class="quip-canvas-content"><h1>batch-runner: where it stands</h1></div>`
 	l.slack.serveFile(canvas, []byte(html))
 
 	out := filepath.Join(t.TempDir(), "canvas.html")

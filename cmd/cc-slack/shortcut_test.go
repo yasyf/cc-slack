@@ -223,7 +223,7 @@ func TestShortcutDMOpensAWorkspaceAndRepliesInTheDMThread(t *testing.T) {
 	if first, _, _ := strings.Cut(prompt, "\n"); first != shortcutBriefMarker {
 		t.Fatalf("prompt first line = %q, want %q", first, shortcutBriefMarker)
 	}
-	for _, s := range []string{link, "slack_thread", "slack_watch", "Yasyf Mohamedali",
+	for _, s := range []string{link, "slack_thread", "slack_watch", "Alex Morgan",
 		"\nthread_ts: " + testSourceTS + "\n", "\ndm_ts: " + testDMTS + "\n", "slack_dm_status, passing thread_ts"} {
 		if !strings.Contains(prompt, s) {
 			t.Fatalf("prompt lacks %q:\n%s", s, prompt)
@@ -237,9 +237,9 @@ func TestShortcutDMOpensAWorkspaceAndRepliesInTheDMThread(t *testing.T) {
 	}
 
 	replies := f.dmReplies(testDMTS)
-	if len(replies) != 1 || replies[0].username != "yasyf (agent)" || !strings.Contains(replies[0].text, testWorktreeID) ||
+	if len(replies) != 1 || replies[0].username != "alex (agent)" || !strings.Contains(replies[0].text, testWorktreeID) ||
 		!strings.Contains(replies[0].text, testWorktreeDir) {
-		t.Fatalf("DM thread replies = %+v, want one yasyf reply naming the workspace", replies)
+		t.Fatalf("DM thread replies = %+v, want one alex reply naming the workspace", replies)
 	}
 	sent := f.responses.all()
 	if len(sent) != 1 || sent[0].url != testResponseURL || !sent[0].body.ReplaceOriginal ||

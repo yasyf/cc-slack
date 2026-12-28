@@ -205,7 +205,7 @@ api_base = "https://cursor.internal"
 
 func TestMCPStdioBridgesToDaemonWithoutHeadersHelper(t *testing.T) {
 	l := startDaemon(t, func(a *app) { a.claudeCwd = projectWith(t, false) })
-	loginAs(t, l, "yasyf")
+	loginAs(t, l, "alex")
 
 	ws := t.TempDir()
 	if err := saveSessionLease(ws, "cursor-conv-1", ""); err != nil {
@@ -256,7 +256,6 @@ func TestMCPStdioBridgesToDaemonWithoutHeadersHelper(t *testing.T) {
 		t.Fatalf("instructions = %q, want Cursor guidance without CC channel-ack", instr)
 	}
 
-	// Verify slack_send posted as "yasyf (cursor)" and did NOT append CC Monitor receive steps.
 	for _, id := range []int{3, 4} {
 		if isErr, _ := replies[id]["isError"].(bool); isErr {
 			t.Fatalf("tool call %d returned error: %+v", id, replies[id])
@@ -271,11 +270,11 @@ func TestMCPStdioBridgesToDaemonWithoutHeadersHelper(t *testing.T) {
 	if len(sent) < 2 {
 		t.Fatalf("sent %d messages, want at least 2", len(sent))
 	}
-	if sent[0].username != "yasyf (cursor)" {
-		t.Fatalf("first post username = %q, want %q", sent[0].username, "yasyf (cursor)")
+	if sent[0].username != "alex (cursor)" {
+		t.Fatalf("first post username = %q, want %q", sent[0].username, "alex (cursor)")
 	}
-	if sent[1].username != "yasyf (cursor)" {
-		t.Fatalf("dm-status username = %q, want %q", sent[1].username, "yasyf (cursor)")
+	if sent[1].username != "alex (cursor)" {
+		t.Fatalf("dm-status username = %q, want %q", sent[1].username, "alex (cursor)")
 	}
 
 	// Verify bcId binding was stored for the subject.
@@ -352,14 +351,14 @@ func TestCursorCloudSteerCallbackOnDMMessageAndCardAction(t *testing.T) {
 		ThreadTS:  testThread,
 		TS:        "1800000003.000100",
 		User:      testUser,
-		UserName:  "yasyf",
+		UserName:  "alex",
 		Text:      "pause the deploy",
 	}
 	err = l.app.poller.deliverTopLevel(context.Background(), wDM, slackDelivery{
 		base:    eventMessage,
 		origin:  "slack",
 		dedup:   "slack-dm-test-1",
-		line:    "yasyf said in DM: pause the deploy",
+		line:    "alex said in DM: pause the deploy",
 		payload: func(string) []byte { return mustJSON(msg) },
 	})
 	if err != nil {
@@ -555,11 +554,11 @@ func TestLoginPrefersEnvTokenOverSSMAndSupportsPostOnlyModes(t *testing.T) {
 		live = launchDaemon(t)
 		live.slack.setUser(&slack.User{
 			ID:      testUser,
-			Name:    "ym",
-			Profile: slack.UserProfile{Email: "ym@example.com", DisplayName: "yasyf", Image512: "https://slack.example/img.png"},
+			Name:    "am",
+			Profile: slack.UserProfile{Email: "alex@example.com", DisplayName: "alex", Image512: "https://slack.example/img.png"},
 		})
 		return nil
-	}, "--email", "ym@example.com", "--post-only=true")
+	}, "--email", "alex@example.com", "--post-only=true")
 	if err != nil {
 		t.Fatalf("post-only env-over-SSM login: %v", err)
 	}
@@ -576,7 +575,7 @@ func TestLoginPrefersEnvTokenOverSSMAndSupportsPostOnlyModes(t *testing.T) {
 
 	// With --post-only=false and CC_SLACK_SOCKET_URL set, socket_url is retained for Cloud DM steer callbacks.
 	t.Setenv(socketURLEnv, "ws://127.0.0.1:1/live")
-	out, err = runCommand(t, loginCmd, func(context.Context) error { return nil }, "--email", "ym@example.com", "--post-only=false")
+	out, err = runCommand(t, loginCmd, func(context.Context) error { return nil }, "--email", "alex@example.com", "--post-only=false")
 	if err != nil {
 		t.Fatalf("full-socket env-over-SSM login: %v", err)
 	}
@@ -590,7 +589,7 @@ func TestLoginPrefersEnvTokenOverSSMAndSupportsPostOnlyModes(t *testing.T) {
 	// Unsetting CC_SLACK_BOT_TOKEN falls back to [ssm] as before.
 	t.Setenv(botEnv, "")
 	t.Setenv(socketURLEnv, "")
-	if _, err := runCommand(t, loginCmd, func(context.Context) error { return nil }, "--email", "ym@example.com", "--post-only=true"); err == nil {
+	if _, err := runCommand(t, loginCmd, func(context.Context) error { return nil }, "--email", "alex@example.com", "--post-only=true"); err == nil {
 		t.Fatal("expected SSM failure when CC_SLACK_BOT_TOKEN is unset and AWS refresh fails")
 	}
 }
@@ -610,11 +609,11 @@ func TestLoginWithoutCaptHookRespectsPermissionsEnabled(t *testing.T) {
 		live = launchDaemon(t)
 		live.slack.setUser(&slack.User{
 			ID:      testUser,
-			Name:    "ym",
-			Profile: slack.UserProfile{Email: "ym@example.com", DisplayName: "yasyf"},
+			Name:    "am",
+			Profile: slack.UserProfile{Email: "alex@example.com", DisplayName: "alex"},
 		})
 		return nil
-	}, "--email", "ym@example.com", "--post-only=true")
+	}, "--email", "alex@example.com", "--post-only=true")
 	if err != nil {
 		t.Fatalf("login without capt-hook when permissions disabled: %v", err)
 	}
@@ -628,7 +627,7 @@ func TestLoginWithoutCaptHookRespectsPermissionsEnabled(t *testing.T) {
 
 	enabledCfg := writeConfig(t, t.TempDir(), "[permissions]\nenabled = true\n")
 	t.Setenv(configEnv, enabledCfg)
-	if _, err := runCommand(t, loginCmd, func(context.Context) error { return nil }, "--email", "ym@example.com", "--post-only=true"); err == nil || !strings.Contains(err.Error(), captHookBinary) {
+	if _, err := runCommand(t, loginCmd, func(context.Context) error { return nil }, "--email", "alex@example.com", "--post-only=true"); err == nil || !strings.Contains(err.Error(), captHookBinary) {
 		t.Fatalf("login without capt-hook when permissions enabled = %v, want error naming %s", err, captHookBinary)
 	}
 }
@@ -704,7 +703,7 @@ func TestIsCursorClientName(t *testing.T) {
 
 func TestMCPStdioAutoDetectsCursorFromClientInfo(t *testing.T) {
 	l := startDaemon(t, func(a *app) { a.claudeCwd = projectWith(t, false) })
-	loginAs(t, l, "yasyf")
+	loginAs(t, l, "alex")
 
 	runCall := func(t *testing.T, clientInfo, explicitAgent string, env map[string]string, text string) string {
 		t.Helper()
@@ -731,17 +730,17 @@ func TestMCPStdioAutoDetectsCursorFromClientInfo(t *testing.T) {
 		return ""
 	}
 
-	if got := runCall(t, "cursor-vscode", "", map[string]string{}, "from standalone cursor"); got != "yasyf (cursor)" {
-		t.Fatalf("cursor-vscode username = %q, want yasyf (cursor)", got)
+	if got := runCall(t, "cursor-vscode", "", map[string]string{}, "from standalone cursor"); got != "alex (cursor)" {
+		t.Fatalf("cursor-vscode username = %q, want alex (cursor)", got)
 	}
-	if got := runCall(t, "claude-code", "", map[string]string{}, "from non-cursor client"); got != "yasyf (agent)" {
-		t.Fatalf("claude-code username = %q, want yasyf (agent)", got)
+	if got := runCall(t, "claude-code", "", map[string]string{}, "from non-cursor client"); got != "alex (agent)" {
+		t.Fatalf("claude-code username = %q, want alex (agent)", got)
 	}
-	if got := runCall(t, "cursor-vscode", "", map[string]string{agentLabelEnv: "cursor-cloud"}, "env beats clientInfo"); got != "yasyf (cursor-cloud)" {
-		t.Fatalf("env override username = %q, want yasyf (cursor-cloud)", got)
+	if got := runCall(t, "cursor-vscode", "", map[string]string{agentLabelEnv: "cursor-cloud"}, "env beats clientInfo"); got != "alex (cursor-cloud)" {
+		t.Fatalf("env override username = %q, want alex (cursor-cloud)", got)
 	}
-	if got := runCall(t, "cursor-vscode", "codex", map[string]string{}, "flag beats clientInfo"); got != "yasyf (codex)" {
-		t.Fatalf("explicit flag username = %q, want yasyf (codex)", got)
+	if got := runCall(t, "cursor-vscode", "codex", map[string]string{}, "flag beats clientInfo"); got != "alex (codex)" {
+		t.Fatalf("explicit flag username = %q, want alex (codex)", got)
 	}
 }
 

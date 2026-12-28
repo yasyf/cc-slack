@@ -23,7 +23,7 @@ func alertRoot(ts string) slack.Message {
 
 func agentReply(id identity, threadTS, ts string) slack.Message {
 	return slack.Message{Msg: slack.Msg{
-		Timestamp: ts, ThreadTimestamp: threadTS, BotID: id.BotID, Username: "Yasyf (agent)", Text: "Investigating this alert",
+		Timestamp: ts, ThreadTimestamp: threadTS, BotID: id.BotID, Username: "Alex (agent)", Text: "Investigating this alert",
 	}}
 }
 
