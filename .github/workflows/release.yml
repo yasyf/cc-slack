@@ -40,8 +40,10 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           plugin/scripts/render-descriptor.sh dist "$version" > plugin/bin/cc-slack.binrun
           chmod +x plugin/bin/cc-slack.binrun
-          jq --arg v "$version" '.version = $v' plugin/.claude-plugin/plugin.json > plugin/.claude-plugin/plugin.json.tmp
-          mv plugin/.claude-plugin/plugin.json.tmp plugin/.claude-plugin/plugin.json
+          for manifest in plugin/.claude-plugin/plugin.json plugin/.grok-plugin/plugin.json; do
+            jq --arg v "$version" '.version = $v' "$manifest" > "$manifest.tmp"
+            mv "$manifest.tmp" "$manifest"
+          done
       - name: Validate descriptor
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -54,7 +56,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add plugin/bin/cc-slack.binrun plugin/.claude-plugin/plugin.json
+          git add plugin/bin/cc-slack.binrun plugin/.claude-plugin/plugin.json plugin/.grok-plugin/plugin.json
           if git diff --cached --quiet; then
             echo "${GITHUB_REF_NAME} already carries its descriptor and manifest"
           else
