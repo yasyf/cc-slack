@@ -260,5 +260,6 @@ func mcpStdioInstructions() string {
 	return "cc-slack posts to Slack as <display name> (<agent>) through the shared local daemon and reads/watches Slack threads. " +
 		"On Cursor Cloud Agents, prefer cursor-subscriptions (subscribe_slack_thread / subscribe_slack_channel) to wake on Slack thread replies; " +
 		"DM status/steering cards posted with slack_dm_status deliver replies and button taps via Cloud Agent steering when configured. " +
-		"Locally, run `cc-slack watch` to stream watched-thread events as NDJSON."
+		"Locally, run `cc-slack watch` to stream watched-thread events as NDJSON. " +
+		"Read the `slack` skill for permission, posting, cards, and receive rules."
 }

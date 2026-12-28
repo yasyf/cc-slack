@@ -182,11 +182,17 @@ jobs:
           jq -e '.hooks.SessionStart | length == 2' plugin/hooks/hooks.json
           test -L plugin/bin/cc-slack
           tail -n +2 plugin/descriptor/cc-slack.binrun.tmpl | sed -E 's/__SIZE_[A-Z0-9_]+__/1/g' | jq -e '.platforms | length == 4'
-      - name: Skill entry and description stay within their byte bounds
+      - name: Skill and agent listings stay within their byte bounds
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.check.outputs.mode != 'skip' && steps.check.outputs.mode != 'skew' }}
         run: |
           test "$(wc -c < plugin/skills/slack/SKILL.md)" -le 8021
-          test "$(sed -n '2,/^---$/s/^description: //p' plugin/skills/slack/SKILL.md | tr -d '\n' | wc -c)" -le 300
+          uv run --with pyyaml python3 -c '
+          import glob, pathlib, yaml
+          for p in ["plugin/skills/slack/SKILL.md", *sorted(glob.glob("plugin/agents/*.md"))]:
+              meta = yaml.safe_load(pathlib.Path(p).read_text(encoding="utf-8").split("---", 2)[1])
+              desc = meta["description"]
+              assert isinstance(desc, str) and len(desc.encode("utf-8")) <= 300, p
+          '
       - name: check-post
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.check.outputs.mode != 'skip' && steps.check.outputs.mode != 'skew' }}
         run: python3 -m unittest discover -s plugin/skills/slack/scripts -p 'check_post_test.py'
