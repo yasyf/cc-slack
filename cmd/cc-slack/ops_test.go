@@ -1066,6 +1066,7 @@ func TestChannelsNamesConversationsListWhenItFails(t *testing.T) {
 func TestAReplyUnderANoWatchPostInTheOperatorsDMGetsEyesAndReachesTheSession(t *testing.T) {
 	l := startDaemon(t)
 	loggedIn(t, l)
+	eventually(t, "login's first poll of the DM", func() bool { return l.slack.callCount(historyOf(testDM)) > 0 })
 
 	var sent postResult
 	if err := json.Unmarshal(l.do(opSend, map[string]any{"channel_id": testUser, "text": "the test lane works", "no_watch": true}).Body, &sent); err != nil {
@@ -1091,11 +1092,8 @@ func TestPostsWatchTheirThreadUnlessToldNotTo(t *testing.T) {
 	if err := json.Unmarshal(l.do(opSend, map[string]string{"channel_id": testChannel, "text": "from now on we deploy on merge"}).Body, &sent); err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal(l.do(opReply, map[string]string{"url": sent.Permalink, "text": "first one is out"}).Body, &replied); err != nil {
-		t.Fatal(err)
-	}
-	if sent.WatchID == 0 || replied.WatchID != sent.WatchID {
-		t.Fatalf("send watch %d, reply watch %d, want one watch on the post's thread", sent.WatchID, replied.WatchID)
+	if sent.WatchID == 0 {
+		t.Fatalf("send armed no watch: %+v", sent)
 	}
 	var owner, kind, channelID, threadTS, cursor string
 	if err := l.srv.DB().QueryRowContext(l.ctx, `SELECT w.owner_agent_id, w.kind, w.channel_id, w.thread_ts, c.oldest_ts FROM watches w
@@ -1105,6 +1103,12 @@ func TestPostsWatchTheirThreadUnlessToldNotTo(t *testing.T) {
 	}
 	if owner != agent.TopLevel || kind != kindThread || channelID != testChannel || threadTS != sent.TS || cursor != sent.TS {
 		t.Fatalf("watch = owner %q kind %q %s/%s cursor %s, want a top-level thread watch from the post", owner, kind, channelID, threadTS, cursor)
+	}
+	if err := json.Unmarshal(l.do(opReply, map[string]string{"url": sent.Permalink, "text": "first one is out"}).Body, &replied); err != nil {
+		t.Fatal(err)
+	}
+	if replied.WatchID != sent.WatchID {
+		t.Fatalf("send watch %d, reply watch %d, want one watch on the post's thread", sent.WatchID, replied.WatchID)
 	}
 
 	if err := json.Unmarshal(l.do(opSend, map[string]any{"channel_id": testChannel, "text": "fyi", "no_watch": true}).Body, &quiet); err != nil {
