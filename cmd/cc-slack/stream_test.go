@@ -95,17 +95,16 @@ func TestWorkAddsSeparateStepsAndKeepsTheWorkingLineUp(t *testing.T) {
 	}
 }
 
-func TestStepsInAChannelNeedARecipientAndATicket(t *testing.T) {
+func TestStepsInAChannelNeedARecipient(t *testing.T) {
 	l := startDaemon(t)
 	loginAs(t, l, "alex")
 	start := map[string]any{"channel_id": testChannel, "thread_ts": "1.1", "plan": "Looking at this"}
 	l.refused(opStream, start, "needs recipient")
-	start["recipient"] = "U0DANA"
-	l.refused(opStream, start, "no ticket covers this post")
 	if n := l.slack.callCount("chat.startStream"); n != 0 {
 		t.Fatalf("a refused start reached Slack %d times", n)
 	}
-	l.do(opStream, l.hooked(opStream, start))
+	start["recipient"] = "U0DANA"
+	l.do(opStream, start)
 	l.slack.mu.Lock()
 	defer l.slack.mu.Unlock()
 	if got := l.slack.streams[0]; got.Get("recipient_user_id") != "U0DANA" || got.Get("recipient_team_id") != l.slack.auth.TeamID {

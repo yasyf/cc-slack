@@ -29,11 +29,8 @@ import (
 )
 
 const (
-	tokenPlaceholder      = "unset"
-	captHookBinary        = "capt-hook"
-	captHookReinstallWait = 30 * time.Second
-	captHookReinstallPoll = 250 * time.Millisecond
-	pacificLayout         = "2006-01-02 15:04"
+	tokenPlaceholder = "unset"
+	pacificLayout    = "2006-01-02 15:04"
 )
 
 var pacific = func() *time.Location {
@@ -238,13 +235,6 @@ func loginCmd(d cmd.Deps) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			captHook, err := captHookPath()
-			if err != nil {
-				if cfg.Permissions.Enabled {
-					return err
-				}
-				captHook = ""
-			}
 			params, err := readParameters(ctx, &cfg, postOnly)
 			if err != nil {
 				return err
@@ -259,7 +249,7 @@ func loginCmd(d cmd.Deps) *cobra.Command {
 			return runOp(c, d, f, opLogin, map[string]any{
 				"token": params.token, "email": email, "socket_url": params.socketURL,
 				"avatar_key_id": params.avatarKeyID, "avatar_secret": params.avatarSecret,
-				"repo_root": root, "orca_path": orcaPath(), "capt_hook_path": captHook, "config": cfg,
+				"repo_root": root, "orca_path": orcaPath(), "config": cfg,
 			})
 		},
 	}
@@ -353,14 +343,6 @@ func orcaPath() string {
 		panic(err)
 	}
 	return abs
-}
-
-func captHookPath() (string, error) {
-	path, err := exec.LookPath(captHookBinary)
-	if err != nil {
-		return "", fmt.Errorf("every Slack write spends a captain-hook ticket, and %s is not on PATH: install captain-hook, then rerun login: %w", captHookBinary, err)
-	}
-	return filepath.Abs(path)
 }
 
 type parameters struct {
@@ -518,7 +500,6 @@ func postCmd(d cmd.Deps, use, short string, op daemon.Op) *cobra.Command {
 		broadcast bool
 		noWatch   bool
 		key       string
-		spend     ticketSpend
 	)
 	c := &cobra.Command{
 		Use:   use,
@@ -537,7 +518,6 @@ func postCmd(d cmd.Deps, use, short string, op daemon.Op) *cobra.Command {
 			if err := putBlocks(body, f.cwd, blocks); err != nil {
 				return err
 			}
-			spend.fill(body)
 			return runOp(c, d, f.sessionFlags, op, body)
 		},
 	}
@@ -547,7 +527,6 @@ func postCmd(d cmd.Deps, use, short string, op daemon.Op) *cobra.Command {
 	c.Flags().BoolVar(&noWatch, "no-watch", false, "post without arming a watch on the message's thread; ignored in the operator's DM")
 	bindAgent(c, &agentName)
 	bindRequestKey(c, &key)
-	bindTicket(c, &spend)
 	bindFiles(c, &files)
 	bindBlocks(c, &blocks)
 	return c
@@ -558,7 +537,6 @@ func channelCmd(d cmd.Deps, op daemon.Op, action, short string) *cobra.Command {
 		f                           sessionFlags
 		channelID, url, name, topic string
 		users                       []string
-		spend                       ticketSpend
 	)
 	c := &cobra.Command{
 		Use:   string(op),
@@ -566,7 +544,6 @@ func channelCmd(d cmd.Deps, op daemon.Op, action, short string) *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			body := map[string]any{"channel_id": channelID, "url": url, "name": name, "users": users, "topic": topic}
-			spend.fill(body)
 			return runOp(c, d, f, op, body)
 		},
 	}
@@ -583,21 +560,6 @@ func channelCmd(d cmd.Deps, op daemon.Op, action, short string) *cobra.Command {
 	case approveTopic:
 		c.Flags().StringVar(&topic, "topic", "", "the channel's new topic")
 	}
-	bindTicket(c, &spend)
-	return c
-}
-
-func revokeCmd(d cmd.Deps) *cobra.Command {
-	var f sessionFlags
-	c := &cobra.Command{
-		Use:   "revoke <ticket_id>",
-		Short: "Revoke a captain-hook ticket",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(c *cobra.Command, args []string) error {
-			return runOp(c, d, f, opRevoke, map[string]any{"ticket_id": args[0]})
-		},
-	}
-	f.bind(c)
 	return c
 }
 
@@ -605,7 +567,6 @@ func editCmd(d cmd.Deps) *cobra.Command {
 	var f messageFlags
 	var text, textFile, blocks string
 	var files []string
-	var spend ticketSpend
 	c := &cobra.Command{
 		Use:   "edit",
 		Short: "Replace the text, and with --file the files, of a message the bot posted",
@@ -619,14 +580,12 @@ func editCmd(d cmd.Deps) *cobra.Command {
 			if err := putBlocks(body, f.cwd, blocks); err != nil {
 				return err
 			}
-			spend.fill(body)
 			return runOp(c, d, f.sessionFlags, opEdit, body)
 		},
 	}
 	f.bind(c)
 	c.Flags().StringVar(&f.ts, "ts", "", "ts of the message to edit")
 	bindText(c, &text, &textFile, "new message text")
-	bindTicket(c, &spend)
 	bindFiles(c, &files)
 	bindBlocks(c, &blocks)
 	return c
@@ -634,35 +593,18 @@ func editCmd(d cmd.Deps) *cobra.Command {
 
 func deleteCmd(d cmd.Deps) *cobra.Command {
 	var f messageFlags
-	var spend ticketSpend
 	c := &cobra.Command{
 		Use:   "delete",
 		Short: "Delete a message the bot posted",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			body := f.body()
-			spend.fill(body)
 			return runOp(c, d, f.sessionFlags, opDelete, body)
 		},
 	}
 	f.bind(c)
 	c.Flags().StringVar(&f.ts, "ts", "", "ts of the message to delete")
-	bindTicket(c, &spend)
 	return c
-}
-
-func bindTicket(c *cobra.Command, s *ticketSpend) {
-	c.Flags().StringVar(&s.TicketID, "ticket", "", "id of the captain-hook ticket covering this write; the Slack permission hook sets it and the hidden --ticket-* flags")
-	for name, dest := range map[string]*string{"ticket-tree": &s.Tree, "ticket-agent": &s.Agent, "ticket-call": &s.Call, "ticket-fingerprint": &s.Fingerprint} {
-		c.Flags().StringVar(dest, name, "", "set by the Slack permission hook")
-		if err := c.Flags().MarkHidden(name); err != nil {
-			panic(err)
-		}
-	}
-}
-
-func (s ticketSpend) fill(body map[string]any) {
-	body["ticket_id"], body["ticket_tree"], body["ticket_agent"], body["ticket_call"], body["ticket_fingerprint"] = s.TicketID, s.Tree, s.Agent, s.Call, s.Fingerprint
 }
 
 func bindFiles(c *cobra.Command, files *[]string) {

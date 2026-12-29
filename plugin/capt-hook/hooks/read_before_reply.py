@@ -248,7 +248,7 @@ def thread_reads_are_recorded(evt: PostToolUseEvent) -> HookResult | None:
     tests={
         Input(tool=P + "slack_reply", tool_input=REPLY, output=POST_RESULT): Allow(),
         Input(command=f"{CLI} reply --url {THREAD_LINK} --text 'on it'", output=POST_RESULT): Allow(),
-        Input(tool=P + "slack_reply", tool_input=REPLY, output='{"ticket_id":"t1"}'): Allow(),
+        Input(tool=P + "slack_reply", tool_input=REPLY, output='{"posted": false}'): Allow(),
         Input(tool="MCP:slack_reply", tool_input=REPLY, output='{"redacted": true}'): Allow(),
     },
 )

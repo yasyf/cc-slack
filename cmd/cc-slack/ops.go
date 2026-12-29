@@ -64,7 +64,6 @@ const (
 	opCardFold      daemon.Op = "card-fold"
 	opCardReopen    daemon.Op = "card-reopen"
 	opDMRelay       daemon.Op = "dm-relay"
-	opRevoke        daemon.Op = "revoke"
 	opAgentSubject  daemon.Op = "agent-subject"
 
 	opChannelCreate  daemon.Op = "channel-create"
@@ -104,7 +103,6 @@ type opBody struct {
 	SocketURL string            `json:"socket_url"`
 	RepoRoot  string            `json:"repo_root"`
 	OrcaPath  string            `json:"orca_path"`
-	CaptHook  string            `json:"capt_hook_path"`
 	AvatarKey string            `json:"avatar_key_id"`
 	AvatarSec string            `json:"avatar_secret"`
 	Config    config            `json:"config"`
@@ -163,11 +161,6 @@ type opBody struct {
 	Room          string   `json:"room"`
 	Channels      []string `json:"channels"`
 	Tag           string   `json:"tag"`
-	ticketSpend
-}
-
-type ticketResult struct {
-	TicketID string `json:"ticket_id"`
 }
 
 type postResult struct {
@@ -176,11 +169,9 @@ type postResult struct {
 	ThreadTS      string              `json:"thread_ts"`
 	Permalink     string              `json:"permalink"`
 	WatchID       int64               `json:"watch_id,omitempty"`
-	TicketID      string              `json:"ticket_id,omitempty"`
 	Posted        bool                `json:"posted"`
 	Watched       bool                `json:"watched"`
 	WatchError    string              `json:"watch_error,omitempty"`
-	Replayed      bool                `json:"replayed,omitempty"`
 	Warning       string              `json:"warning,omitempty"`
 	Channel       daemon.ChannelState `json:"channel,omitempty"`
 	CardTS        string              `json:"card_ts,omitempty"`
@@ -189,22 +180,9 @@ type postResult struct {
 	AsUser        bool                `json:"as_user,omitempty"`
 }
 
-func (r receipt) result(replayed bool) postResult {
-	return postResult{
-		ChannelID: r.ChannelID, TS: r.TS, Permalink: r.Permalink, WatchID: r.WatchID, TicketID: r.TicketID,
-		Posted: true, Watched: r.WatchID != 0, WatchError: r.WatchError, Replayed: replayed,
-	}
-}
-
 type channelResult struct {
 	ChannelID string `json:"channel_id"`
 	Permalink string `json:"permalink"`
-	TicketID  string `json:"ticket_id,omitempty"`
-	Replayed  bool   `json:"replayed,omitempty"`
-}
-
-func (r receipt) channelResult(replayed bool) channelResult {
-	return channelResult{ChannelID: r.ChannelID, Permalink: r.Permalink, TicketID: r.TicketID, Replayed: replayed}
 }
 
 type readMessage struct {
@@ -376,7 +354,6 @@ func (a *app) register(s *daemon.Server) {
 	register(opDMRelay, a.handleDMRelay)
 	register(opWithdrawPRCard, a.handleWithdrawPRCard)
 	register(opMoveCard, a.handleMoveCard)
-	register(opRevoke, a.handleRevoke)
 	register(opAgentSubject, a.handleAgentSubject)
 	register(opChannelCreate, a.handleChannel(approveCreate, createChannel))
 	register(opChannelArchive, a.handleChannel(approveArchive, a.archiveChannel))
@@ -404,11 +381,10 @@ var sinceTSPattern = regexp.MustCompile(`^\d{10}(\.\d{1,6})?$`)
 
 var bodyFields = sync.OnceValue(func() []string {
 	var names []string
-	for _, t := range []reflect.Type{reflect.TypeFor[opBody](), reflect.TypeFor[ticketSpend]()} {
-		for i := range t.NumField() {
-			if name, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ","); name != "" {
-				names = append(names, name)
-			}
+	t := reflect.TypeFor[opBody]()
+	for i := range t.NumField() {
+		if name, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ","); name != "" {
+			names = append(names, name)
 		}
 	}
 	return names
@@ -638,7 +614,7 @@ func (a *app) handleLogin(hc daemon.HandlerCtx) daemon.Reply {
 	if err != nil {
 		return fail(fmt.Sprintf("login: %s", errorCode(err)))
 	}
-	id.SocketURL, id.RepoRoot, id.OrcaPath, id.CaptHookPath = b.SocketURL, b.RepoRoot, b.OrcaPath, b.CaptHook
+	id.SocketURL, id.RepoRoot, id.OrcaPath = b.SocketURL, b.RepoRoot, b.OrcaPath
 	id.AvatarKeyID, id.AvatarSecret, id.Config = b.AvatarKey, b.AvatarSec, b.Config
 	if id.AvatarURL, err = a.avatar(hc.Ctx, id); err != nil {
 		return fail(fmt.Sprintf("login: agent avatar: %v", err))
@@ -729,25 +705,14 @@ func (a *app) handlePost(requireThread bool) daemon.HandlerFunc {
 		if err := cmp.Or(a.refuseWaitsWithoutCard(id, channelID, b), a.refuseCardCopies(id, channelID, b), crowded); err != nil {
 			return fail(err.Error())
 		}
-		w := write{action: approvePost, named: b.ChannelID, channelID: channelID, threadTS: b.ThreadTS, text: b.Text}
-		ticket, replay, err := a.authorize(hc, api, id, b.ticketSpend, w)
-		if err != nil {
-			return fail(err.Error())
-		}
-		if replay != nil {
-			return a.replayedPost(hc, sub.ID, *replay)
-		}
 		blocks, render, err := postBlocks(b)
 		if err != nil {
-			return fail(a.handBack(hc.Ctx, hc.DB, id, b.ticketSpend, ticket, false, err.Error()))
-		}
-		if err := a.claimReceipt(hc.Ctx, hc.DB, ticket, w); err != nil {
-			return fail(err.Error())
+			return fail(err.Error() + "; nothing was sent")
 		}
 		pages, linked := a.linkedPages(hc.Ctx, id, hc.Env.Scope, channelID, b, texts, blocks)
 		tap, err := a.tapCardsFirst(hc.Ctx, id, hc.Env.Scope, channelID, b.ThreadTS, b, linked)
 		if err != nil {
-			return fail(a.handBack(hc.Ctx, hc.DB, id, b.ticketSpend, ticket, true, err.Error()))
+			return fail(err.Error() + "; nothing was sent")
 		}
 		pages[0] = a.laidOut(id, channelID, b.ThreadTS, pages[0], b.Files, render)
 		first := pages[0]
@@ -757,19 +722,12 @@ func (a *app) handlePost(requireThread bool) daemon.HandlerFunc {
 			return err
 		})
 		if err != nil {
-			return a.failedPost(hc, sub.ID, id, b, ticket, channelID, pages, a.outsideDM(hc.Ctx, id, channelID, err))
+			return a.failedPost(hc, sub.ID, id, b, channelID, pages, a.outsideDM(hc.Ctx, id, channelID, err))
 		}
 		res.Posted = true
 		res.ThreadTS = cmp.Or(b.ThreadTS, res.TS)
 		a.wrote(hc.Ctx, res.ChannelID, res.ThreadTS)
 		a.drewLinks(hc.Ctx, hc.DB, id, first.draw, res)
-		res.TicketID = ticket.ID
-		r := receipt{TicketID: ticket.ID, ChannelID: res.ChannelID, TS: res.TS, Permalink: res.Permalink}
-		if ticket.once() {
-			if err := a.saveReceipt(hc.Ctx, hc.DB, r); err != nil {
-				return fail(fmt.Sprintf("posted %s but could not record its receipt, so do not resend: %v", res.Permalink, err))
-			}
-		}
 		shown, err := a.sendLinkPages(hc, sub.ID, id, res, b, pages, render)
 		if err != nil {
 			return fail(fmt.Sprintf("posted %s, so do not post it again, but its next page failed: %v", res.Permalink, err))
@@ -784,22 +742,17 @@ func (a *app) handlePost(requireThread bool) daemon.HandlerFunc {
 		if b.skipsWatch(id, res.ChannelID) {
 			return ok(res)
 		}
-		if r.WatchID, err = a.watchPostThread(hc.Ctx, hc.DB, sub.ID, res.ChannelID, res.ThreadTS, res.TS); err != nil {
-			r.WatchError = err.Error()
+		if res.WatchID, err = a.watchPostThread(hc.Ctx, hc.DB, sub.ID, res.ChannelID, res.ThreadTS, res.TS); err != nil {
+			res.WatchError = err.Error()
 		}
-		res.WatchID, res.Watched, res.WatchError = r.WatchID, r.WatchID != 0, r.WatchError
-		if ticket.once() {
-			if err := a.attachWatchReceipt(hc.Ctx, hc.DB, r); err != nil {
-				res.WatchError = err.Error()
-			}
-		}
+		res.Watched = res.WatchID != 0
 		return ok(a.reportChannel(hc, sub.ID, res))
 	}
 }
 
-func (a *app) failedPost(hc daemon.HandlerCtx, subjectID string, id identity, b opBody, ticket hookTicket, channelID string, pages []linkedPage, botErr error) daemon.Reply {
+func (a *app) failedPost(hc daemon.HandlerCtx, subjectID string, id identity, b opBody, channelID string, pages []linkedPage, botErr error) daemon.Reply {
 	if !resendsAsUser(botErr) || len(b.Files) > 0 || len(pages) > 1 || len(pages[0].more) > 0 {
-		return fail(a.slackFailed(hc, id, b.ticketSpend, ticket, actionWrite, botErr))
+		return fail(slackFailed(actionWrite, botErr))
 	}
 	text, blocks := fitText(withoutHidden(pages[0].text), pages[0].blocks)
 	tool := cmp.Or(id.Agent, defaultAgent)
@@ -817,17 +770,12 @@ func (a *app) failedPost(hc daemon.HandlerCtx, subjectID string, id identity, b 
 		return err
 	})
 	if err != nil {
-		return fail(a.slackFailed(hc, id, b.ticketSpend, ticket, actionWrite, err))
+		return fail(slackFailed(actionWrite, err))
 	}
 	postRecorder(hc.Ctx, hc.DB, a.poller.log)(ch, ts)
-	res := postResult{ChannelID: ch, TS: ts, ThreadTS: cmp.Or(b.ThreadTS, ts), Permalink: id.permalink(ch, ts, b.ThreadTS), TicketID: ticket.ID, Posted: true, AsUser: true}
+	res := postResult{ChannelID: ch, TS: ts, ThreadTS: cmp.Or(b.ThreadTS, ts), Permalink: id.permalink(ch, ts, b.ThreadTS), Posted: true, AsUser: true}
 	a.wrote(hc.Ctx, res.ChannelID, res.ThreadTS)
 	a.answered(hc.Ctx, id, ch, b.ThreadTS, ts)
-	if ticket.once() {
-		if err := a.saveReceipt(hc.Ctx, hc.DB, receipt{TicketID: ticket.ID, ChannelID: ch, TS: ts, Permalink: res.Permalink}); err != nil {
-			return fail(fmt.Sprintf("posted %s as you but could not record its receipt, so do not resend: %v", res.Permalink, err))
-		}
-	}
 	return ok(a.reportChannel(hc, subjectID, res))
 }
 
@@ -892,16 +840,6 @@ func (a *app) sendLinkPages(hc daemon.HandlerCtx, subjectID string, id identity,
 		shown = append(shown, res.Permalink)
 	}
 	return shown, nil
-}
-
-func (a *app) replayedPost(hc daemon.HandlerCtx, subjectID string, replay receipt) daemon.Reply {
-	res := replay.result(true)
-	posted, err := parsePermalink(res.Permalink)
-	if err != nil {
-		return fail(err.Error())
-	}
-	res.ThreadTS = posted.threadTS
-	return ok(a.reportChannel(hc, subjectID, res))
 }
 
 func checkPost(b opBody, op daemon.Op, requireThread bool) ([]slack.MsgOption, error) {
@@ -1168,7 +1106,7 @@ func (a *app) handleEdit(hc daemon.HandlerCtx) daemon.Reply {
 	if err := cmp.Or(a.refuseBlanking(id, b), refuseEditPastFive(id, b, a.cards.drawsIn(id.DMChannelID, cmp.Or(b.messageThread(), b.TS), b.TS)), a.refuseCardCopies(id, b.ChannelID, b)); err != nil {
 		return fail(err.Error())
 	}
-	return a.changeOwnMessage(hc, b, approveEdit, actionEdit, func(ctx context.Context, api slackAPI, id identity, channelID, thread string) error {
+	return a.changeOwnMessage(hc, b, actionEdit, func(ctx context.Context, api slackAPI, id identity, channelID, thread string) error {
 		var fileIDs []string
 		if len(b.Files) > 0 {
 			files, err := uploadFiles(ctx, api, b.Files)
@@ -1221,7 +1159,7 @@ func (a *app) handleDelete(hc daemon.HandlerCtx) daemon.Reply {
 	if b.ChannelID == "" || b.TS == "" || b.Text != "" || len(b.Blocks) > 0 {
 		return fail("delete needs channel_id and ts (or a Slack url), and no text or blocks")
 	}
-	return a.changeOwnMessage(hc, b, approveDelete, actionDelete, func(ctx context.Context, api slackAPI, _ identity, channelID, _ string) error {
+	return a.changeOwnMessage(hc, b, actionDelete, func(ctx context.Context, api slackAPI, _ identity, channelID, _ string) error {
 		if _, _, err := api.DeleteMessageContext(ctx, channelID, b.TS); err != nil {
 			return err
 		}
@@ -1229,7 +1167,7 @@ func (a *app) handleDelete(hc daemon.HandlerCtx) daemon.Reply {
 	})
 }
 
-func (a *app) changeOwnMessage(hc daemon.HandlerCtx, b opBody, verb string, act action, change func(ctx context.Context, api slackAPI, id identity, channelID, thread string) error) daemon.Reply {
+func (a *app) changeOwnMessage(hc daemon.HandlerCtx, b opBody, act action, change func(ctx context.Context, api slackAPI, id identity, channelID, thread string) error) daemon.Reply {
 	id, err := loadIdentity(hc.Ctx, hc.DB)
 	if err != nil {
 		return fail(fallback(act, err))
@@ -1243,46 +1181,28 @@ func (a *app) changeOwnMessage(hc daemon.HandlerCtx, b opBody, verb string, act 
 	if err != nil {
 		return fail(fallback(act, err))
 	}
-	w := write{action: verb, named: b.ChannelID, channelID: channelID, threadTS: thread, text: b.Text}
-	ticket, replay, err := a.authorize(hc, api, id, b.ticketSpend, w)
-	if err != nil {
-		return fail(err.Error())
-	}
-	if replay != nil {
-		return ok(replay.result(true))
-	}
-	if err := a.claimReceipt(hc.Ctx, hc.DB, ticket, w); err != nil {
-		return fail(err.Error())
-	}
 	err = a.writeAndRetry(hc.Ctx, api, id, channelID, func() error {
 		return change(hc.Ctx, api, id, channelID, thread)
 	})
 	if err != nil {
-		return fail(a.slackFailed(hc, id, b.ticketSpend, ticket, act, err))
+		return fail(slackFailed(act, err))
 	}
 	touched := thread
 	if touched == "" {
 		touched = b.TS
 	}
 	a.wrote(hc.Ctx, channelID, touched)
-	r := receipt{TicketID: ticket.ID, ChannelID: channelID, TS: b.TS, Permalink: id.permalink(channelID, b.TS, thread)}
-	if !ticket.once() {
-		return ok(r.result(false))
-	}
-	if err := a.saveReceipt(hc.Ctx, hc.DB, r); err != nil {
-		return fail(fmt.Sprintf("made %s of %s but could not record its receipt, so do not resend: %v", w.target(), r.Permalink, err))
-	}
-	return ok(r.result(false))
+	return ok(postResult{ChannelID: channelID, TS: b.TS, Permalink: id.permalink(channelID, b.TS, thread), Posted: true})
 }
 
 func channelWrite(action string, b opBody) (write, error) {
-	w := write{action: action, named: b.ChannelID}
+	var w write
 	switch action {
 	case approveCreate:
 		if b.Name == "" {
 			return w, errors.New("channel-create needs name")
 		}
-		w.named, w.text = b.Name, b.Name
+		w.text = b.Name
 		return w, nil
 	case approveInvite:
 		if len(b.Users) == 0 {
@@ -1299,6 +1219,21 @@ func channelWrite(action string, b opBody) (write, error) {
 		return w, fmt.Errorf("channel-%s needs channel_id (or a Slack url)", action)
 	}
 	return w, nil
+}
+
+const (
+	approveCreate  = "create"
+	approveArchive = "archive"
+	approveInvite  = "invite"
+	approveTopic   = "topic"
+	approveJoin    = "join"
+)
+
+type write struct {
+	channelID string
+	text      string
+	users     []string
+	private   bool
 }
 
 type channelCall func(ctx context.Context, api slackAPI, id identity, w write) (string, error)
@@ -1321,28 +1256,11 @@ func (a *app) handleChannel(action string, call channelCall) daemon.HandlerFunc 
 		if w.channelID, err = conversationID(hc.Ctx, api, id, b.ChannelID); err != nil {
 			return fail(fallback(actionChannel, err))
 		}
-		ticket, replay, err := a.authorize(hc, api, id, b.ticketSpend, w)
-		if err != nil {
-			return fail(err.Error())
-		}
-		if replay != nil {
-			return ok(replay.channelResult(true))
-		}
-		if err := a.claimReceipt(hc.Ctx, hc.DB, ticket, w); err != nil {
-			return fail(err.Error())
-		}
 		channelID, err := call(hc.Ctx, api, id, w)
 		if err != nil {
-			return fail(a.slackFailed(hc, id, b.ticketSpend, ticket, actionChannel, err))
+			return fail(slackFailed(actionChannel, err))
 		}
-		r := receipt{TicketID: ticket.ID, ChannelID: channelID, TS: formatTS(a.now()), Permalink: id.channelLink(channelID)}
-		if !ticket.once() {
-			return ok(r.channelResult(false))
-		}
-		if err := a.saveReceipt(hc.Ctx, hc.DB, r); err != nil {
-			return fail(fmt.Sprintf("made %s but could not record its receipt, so do not resend: %v", w.target(), err))
-		}
-		return ok(r.channelResult(false))
+		return ok(channelResult{ChannelID: channelID, Permalink: id.channelLink(channelID)})
 	}
 }
 
@@ -1397,27 +1315,6 @@ func (a *app) joinChannel(ctx context.Context, api slackAPI, id identity, w writ
 	}
 	a.poller.log.Printf("invited the bot to %s as %s", w.channelID, id.UserID)
 	return w.channelID, nil
-}
-
-func (a *app) handleRevoke(hc daemon.HandlerCtx) daemon.Reply {
-	b, err := decodeBody(hc)
-	if err != nil {
-		return fail(err.Error())
-	}
-	if b.TicketID == "" {
-		return fail("revoke needs ticket_id")
-	}
-	id, err := loadIdentity(hc.Ctx, hc.DB)
-	if err != nil {
-		return fail(fallback(actionWrite, err))
-	}
-	if id.CaptHookPath == "" {
-		return fail("capt-hook is not configured on this login; install capt-hook and rerun `cc-slack login`")
-	}
-	if _, err := a.captHook(hc.Ctx, id.CaptHookPath, "ticket", "revoke", b.TicketID); err != nil {
-		return fail(fmt.Sprintf("revoke ticket %s: %v", b.TicketID, err))
-	}
-	return ok(ticketResult{TicketID: b.TicketID})
 }
 
 func updateMessage(ctx context.Context, api slackAPI, channelID, ts, text string, blocks []slack.Block, extra ...slack.MsgOption) error {

@@ -221,10 +221,10 @@ func TestAnEditDrawsAnOpenCardItsThreadHasNotShown(t *testing.T) {
 	plain := lastPost(l)
 	l.do(opDMStatus, map[string]any{"thread_ts": first.ts, "text": "a reply"})
 	reply := lastPost(l)
-	l.post(opEdit, map[string]string{"channel_id": testDM, "ts": first.ts, "text": "now see " + link})
-	l.post(opEdit, map[string]string{"channel_id": testDM, "ts": first.ts, "text": "now see " + link + ", still"})
-	l.post(opEdit, map[string]string{"channel_id": testDM, "ts": plain.ts, "text": "see https://example.slack.com/archives/C1/p1793818357021259"})
-	l.post(opEdit, map[string]string{"channel_id": testDM, "ts": reply.ts, "thread_ts": first.ts, "text": "edited: " + link})
+	l.do(opEdit, map[string]string{"channel_id": testDM, "ts": first.ts, "text": "now see " + link})
+	l.do(opEdit, map[string]string{"channel_id": testDM, "ts": first.ts, "text": "now see " + link + ", still"})
+	l.do(opEdit, map[string]string{"channel_id": testDM, "ts": plain.ts, "text": "see https://example.slack.com/archives/C1/p1793818357021259"})
+	l.do(opEdit, map[string]string{"channel_id": testDM, "ts": reply.ts, "thread_ts": first.ts, "text": "edited: " + link})
 	edits := l.slack.edited()
 	if len(edits) != 4 || edits[0].unfurlLinks != "true" || edits[1].unfurlLinks != "true" || edits[2].unfurlLinks == "true" || edits[3].unfurlLinks == "true" {
 		t.Fatalf("edits = %+v, want the card drawn by the message that links it each time it is edited, and plain in a thread that shows it and under a link to another message", edits)
@@ -238,7 +238,7 @@ func TestAnEditThatDropsACardLinkDeletesTheCardItsPostDrew(t *testing.T) {
 	link := "<" + card.url() + "|the merge card>"
 	other := "https://example.slack.com/archives/C1/p1793818357021259"
 	var first postResult
-	if err := json.Unmarshal(l.post(opSend, map[string]string{"channel_id": testChannel, "text": "see " + link + " and " + other}).Body, &first); err != nil {
+	if err := json.Unmarshal(l.do(opSend, map[string]string{"channel_id": testChannel, "text": "see " + link + " and " + other}).Body, &first); err != nil {
 		t.Fatal(err)
 	}
 	sent := l.slack.sent()
@@ -246,11 +246,11 @@ func TestAnEditThatDropsACardLinkDeletesTheCardItsPostDrew(t *testing.T) {
 	if drawn.threadTS != first.TS || drawn.text != cardCopyLead {
 		t.Fatalf("last post %+v, want the merge card copied under %s", drawn, first.TS)
 	}
-	l.post(opEdit, map[string]string{"channel_id": testChannel, "ts": first.TS, "text": "see " + link + " and " + other + ", still"})
+	l.do(opEdit, map[string]string{"channel_id": testChannel, "ts": first.TS, "text": "see " + link + " and " + other + ", still"})
 	if deleted := l.slack.deleted(); len(deleted) != 0 {
 		t.Fatalf("an edit keeping the card's link deleted %+v, want nothing deleted", deleted)
 	}
-	l.post(opEdit, map[string]string{"channel_id": testChannel, "ts": first.TS, "text": "see " + other})
+	l.do(opEdit, map[string]string{"channel_id": testChannel, "ts": first.TS, "text": "see " + other})
 	if deleted := l.slack.deleted(); len(deleted) != 1 || deleted[0].ts != drawn.ts {
 		t.Fatalf("an edit dropping the card's link deleted %+v, want the card it drew at %s deleted", deleted, drawn.ts)
 	}

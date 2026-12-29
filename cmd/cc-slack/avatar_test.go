@@ -153,7 +153,7 @@ func TestLoginRefusesWithoutAnAgentAvatar(t *testing.T) {
 	l.slack.setUser(&slack.User{ID: testUser, Name: "am", Profile: slack.UserProfile{Email: "alex@example.com", Image512: "https://avatars/alex.png"}})
 	l.refused(opLogin, map[string]string{
 		"token": "xoxb-test", "email": "alex@example.com", "socket_url": "ws://127.0.0.1:1/live", "repo_root": "/repo",
-		"capt_hook_path": testCaptHook, "avatar_key_id": "r2-key", "avatar_secret": "r2-secret",
+		"avatar_key_id": "r2-key", "avatar_secret": "r2-secret",
 	}, "agent avatar: r2 is down")
 	l.refused(opWhoami, map[string]string{}, "no Slack identity")
 	l.refused(opWhoami, map[string]string{}, "cc-slack "+appVersion+" read no identity from "+statePath())

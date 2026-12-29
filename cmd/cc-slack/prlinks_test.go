@@ -165,7 +165,7 @@ func prLinksDaemon(t *testing.T, prLinks map[string]any, held ...string) (*liveD
 		Email: "alex@example.com", Image512: "https://avatars/alex.png", DisplayName: "alex",
 	}})
 	l.do(opLogin, map[string]any{
-		"token": "xoxb-test", "email": "alex@example.com", "socket_url": "ws://127.0.0.1:1/live", "repo_root": "/repo", "capt_hook_path": testCaptHook,
+		"token": "xoxb-test", "email": "alex@example.com", "socket_url": "ws://127.0.0.1:1/live", "repo_root": "/repo",
 		"avatar_key_id": "r2-key", "avatar_secret": "r2-secret",
 		"config": map[string]any{"github": map[string]string{"token": "ghp-test"}, "pr_links": prLinks},
 	})
@@ -534,7 +534,7 @@ func TestPostLinksEachPRReferenceForm(t *testing.T) {
 		{"inside a word or entity", "issue#41 &#41;", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			l.post(opSend, map[string]any{"channel_id": testChannel, "text": tc.text})
+			l.do(opSend, map[string]any{"channel_id": testChannel, "text": tc.text})
 			want := tc.want
 			if want == "" {
 				want = tc.text
@@ -568,14 +568,14 @@ func TestReplyEditAndDMStatusLinkPRs(t *testing.T) {
 	l, _ := linkingDaemon(t, "acme/app#41")
 	const linked = "<https://github.com/acme/app/pull/41|#41> is green"
 	var sent postResult
-	if err := json.Unmarshal(l.post(opSend, map[string]any{"channel_id": testChannel, "text": "CI"}).Body, &sent); err != nil {
+	if err := json.Unmarshal(l.do(opSend, map[string]any{"channel_id": testChannel, "text": "CI"}).Body, &sent); err != nil {
 		t.Fatal(err)
 	}
-	l.post(opReply, map[string]any{"channel_id": testChannel, "thread_ts": sent.TS, "text": "#41 is green"})
+	l.do(opReply, map[string]any{"channel_id": testChannel, "thread_ts": sent.TS, "text": "#41 is green"})
 	if got := lastText(l); got != linked {
 		t.Fatalf("reply posted %q, want %q", got, linked)
 	}
-	l.post(opEdit, map[string]any{"channel_id": testChannel, "ts": sent.TS, "text": "#41 is green"})
+	l.do(opEdit, map[string]any{"channel_id": testChannel, "ts": sent.TS, "text": "#41 is green"})
 	if edits := l.slack.edited(); len(edits) != 1 || edits[0].text != linked {
 		t.Fatalf("edits = %+v, want one with %q", edits, linked)
 	}
@@ -591,7 +591,7 @@ func TestAPostLinksEachReferenceNamingOnePRWhenGitHubFails(t *testing.T) {
 	gh.down = true
 	gh.mu.Unlock()
 	var res postResult
-	if err := json.Unmarshal(l.post(opSend, map[string]any{"channel_id": testChannel, "text": "#41 and acme/app#41 are green"}).Body, &res); err != nil {
+	if err := json.Unmarshal(l.do(opSend, map[string]any{"channel_id": testChannel, "text": "#41 and acme/app#41 are green"}).Body, &res); err != nil {
 		t.Fatal(err)
 	}
 	if want := "#41 and <https://github.com/acme/app/pull/41|#41> are green"; !res.Posted || lastText(l) != want {
@@ -623,11 +623,11 @@ func TestATapPRGitHubDoesNotReadDrawsTheCardCommandsCard(t *testing.T) {
 
 func TestAPostLinksAPRFromItsLastReadWhileGitHubFails(t *testing.T) {
 	l, gh := linkingDaemon(t, "acme/app#41")
-	l.post(opSend, map[string]any{"channel_id": testChannel, "text": "#41 is green"})
+	l.do(opSend, map[string]any{"channel_id": testChannel, "text": "#41 is green"})
 	gh.mu.Lock()
 	gh.down = true
 	gh.mu.Unlock()
-	l.post(opSend, map[string]any{"channel_id": testChannel, "text": "#41 is still green"})
+	l.do(opSend, map[string]any{"channel_id": testChannel, "text": "#41 is still green"})
 	if got, want := lastText(l), "<https://github.com/acme/app/pull/41|#41> is still green"; got != want {
 		t.Fatalf("posted %q while GitHub failed, want %q from the PR's last read", got, want)
 	}
@@ -642,7 +642,7 @@ func TestPostReadsGitHubOncePerRepoHoweverManyPRs(t *testing.T) {
 				refs = append(refs, fmt.Sprintf("#%d", 100+i))
 			}
 			l, gh := linkingDaemon(t, held...)
-			l.post(opSend, map[string]any{"channel_id": testChannel, "text": strings.Join(refs, " ")})
+			l.do(opSend, map[string]any{"channel_id": testChannel, "text": strings.Join(refs, " ")})
 			if reads := gh.readCount(); reads != 2 {
 				t.Fatalf("%d PRs took %d GitHub reads, want 2, one for each repo a bare number may name", n, reads)
 			}
@@ -1304,20 +1304,20 @@ func TestPRCardsOnlyInTheDMAndListedChannels(t *testing.T) {
 	cmd := fakeCardCommand(t, []string{"acme/app#41"}, mergeRowCard())
 	l, _ := cardingDaemon(t, cmd.argv, "acme/app#41")
 	unlisted := "drew no card for tap_prs " + tapPR41[0] + ": PR cards draw only in a DM, an operator channel or a [pr_links] card_channels channel, and " + testChannel + " is none of them"
-	l.refused(opSend, l.hooked(opSend, map[string]any{"channel_id": testChannel, "text": "#41 is green", "tap_prs": tapPR41}), unlisted)
+	l.refused(opSend, map[string]any{"channel_id": testChannel, "text": "#41 is green", "tap_prs": tapPR41}, unlisted)
 	if sent := l.slack.sentTo(testChannel); len(sent) != 0 {
 		t.Fatalf("unlisted channel got %+v, want nothing posted", sent)
 	}
 	var top postResult
-	if err := json.Unmarshal(l.post(opSend, map[string]any{"channel_id": testChannel, "text": "#41 is green"}).Body, &top); err != nil {
+	if err := json.Unmarshal(l.do(opSend, map[string]any{"channel_id": testChannel, "text": "#41 is green"}).Body, &top); err != nil {
 		t.Fatal(err)
 	}
-	l.refused(opReply, l.hooked(opReply, map[string]any{"channel_id": testChannel, "thread_ts": top.TS, "text": "#41 is green", "tap_prs": tapPR41}), unlisted)
+	l.refused(opReply, map[string]any{"channel_id": testChannel, "thread_ts": top.TS, "text": "#41 is green", "tap_prs": tapPR41}, unlisted)
 	if got := l.slack.sentTo(testChannel); len(got) != 1 || len(cmd.requests(t)) != 0 {
 		t.Fatalf("unlisted channel got %+v after %d asks, want the one plain post, no card and no ask, even in a thread we posted", got, len(cmd.requests(t)))
 	}
 	var room postResult
-	if err := json.Unmarshal(l.post(opSend, map[string]any{"channel_id": testRoom, "text": "#41 is green", "tap_prs": tapPR41}).Body, &room); err != nil {
+	if err := json.Unmarshal(l.do(opSend, map[string]any{"channel_id": testRoom, "text": "#41 is green", "tap_prs": tapPR41}).Body, &room); err != nil {
 		t.Fatal(err)
 	}
 	if cards := awaitPRCards(t, l, testRoom); len(cards) != 1 || cards[0].threadTS != room.TS {
@@ -1904,7 +1904,7 @@ func TestALinkInAPostDrawsItsTapCardAndKeepsItsLink(t *testing.T) {
 		t.Fatalf("cards = %+v, want #41's tap card", cards)
 	}
 	var room postResult
-	if err := json.Unmarshal(l.post(opSend, map[string]any{"channel_id": testRoom, "text": "#41 again"}).Body, &room); err != nil {
+	if err := json.Unmarshal(l.do(opSend, map[string]any{"channel_id": testRoom, "text": "#41 again"}).Body, &room); err != nil {
 		t.Fatal(err)
 	}
 	if cards := prCards(l, testRoom); len(cards) != 1 || cards[0].threadTS != room.TS {

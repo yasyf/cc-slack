@@ -1,11 +1,9 @@
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import json
 import os
 import re
-import shlex
 import sqlite3
 import subprocess
 import time
@@ -22,7 +20,7 @@ from cc_transcript.models import AttachmentEvent, QueuedCommand, UserEvent
 from loguru import logger
 from spawnllm import DecideError, DecideKeyMissing, Label, LabelAnswer, Provider, Refused
 
-from captain_hook import Allow, Ask, Block, Event, HookResult, Input, PreToolUseEvent, Rewrite, T, on
+from captain_hook import Allow, Ask, Block, Event, HookResult, Input, PreToolUseEvent, T, Warn, on
 from captain_hook.cmd import Cmd
 from captain_hook.conditions import UserSaid
 from captain_hook.context import VERDICT_TIMEOUT_SECONDS, record_decide_failure
@@ -49,7 +47,6 @@ from .writes import (
     DRIVE_SAY,
     FIELDS,
     MESSAGE_VERBS,
-    SHELL_TOOLS,
     STREAM_VERBS,
     TOOL_VERBS,
     USER_TOOLS,
@@ -59,7 +56,6 @@ from .writes import (
     Write,
     canonical_tool_name,
     capture,
-    cli_calls,
     is_drive_say,
     parsed as parsed_config,
     pending,
@@ -79,8 +75,6 @@ SHOWN = 300
 LATEST_SHOWN = 3
 SHORTCUT_BRIEF = "[cc-slack shortcut brief]"
 CHECK_SECONDS = 8
-KEPT_SECONDS = 600
-FILED_TOOLS = {DRIVE_SAY}
 DEADLINE_MARGIN = 5
 DRIVE_WRITE = "a drive session's Slack write, which the drive checks itself"
 CHECK_FAILURES = (OSError, LookupError, ValueError, RuntimeError, TypeError, AttributeError, subprocess.SubprocessError, sqlite3.Error, DecideError)
@@ -144,10 +138,9 @@ OWNER_ROW = re.compile(r"\bowner:(m\d+(?:\.\d+)?)\b")
 LEDGER_ROW = re.compile(r"^\| (m\d+(?:\.\d+)?) \| [^|]* \| (.*) \| [^|]* \| (?:open|responded|addressed|no-order|due [^|]*) \|$", re.MULTILINE)
 DRIVES = Path("long-running") / "drives"
 LEDGER = Path("owner-relay") / "owner-ledger.md"
-TICKET_FLAGS = {"ticket_id": "ticket", "ticket_tree": "ticket-tree", "ticket_agent": "ticket-agent", "ticket_call": "ticket-call", "ticket_fingerprint": "ticket-fingerprint"}
 UNREAD = (
     "A Slack write is checked on its literal values, one write per command. Run one `cc-slack` call per Bash command"
-    " with literal `--text`, `--file`, and `--blocks` values and no `--ticket` flags."
+    " with literal `--text`, `--file`, and `--blocks` values."
 )
 UNADDRESSED = "This Slack write names no conversation. Pass `channel_id` (not `channel`) or `url`."
 DRAFTED = (
@@ -1198,45 +1191,14 @@ def bounded(work: Callable[[], HookResult | None]) -> HookResult | None:
         pool.shutdown(wait=False)
 
 
-def named_ticket(evt: PreToolUseEvent, ctx: Context, ticket: Ticket) -> HookResult | None:
-    fields = {"ticket_id": ticket.id, "ticket_tree": ticket.tree, "ticket_agent": ctx.agent, "ticket_call": ctx.call, "ticket_fingerprint": ctx.action.fingerprint}
-    if evt.tool_name not in SHELL_TOOLS:
-        kept_ticket(evt, fields)
-        return None if (evt.tool_name in FILED_TOOLS or is_drive_say(evt.tool_name)) else evt.rewrite(dict(evt.input.raw) | fields)
-    call = cli_calls(evt)[0][0]
-    head, _, tail = evt.input.raw["command"].partition(call.command.raw)
-    flags = " ".join(f"--{TICKET_FLAGS[name]} {shlex.quote(value)}" for name, value in fields.items())
-    return evt.rewrite_command(f"{head}{call.command.raw} {flags}{tail}")
-
-
-def tickets_dir() -> Path:
-    return Path(reqenv.getenv("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "cc-slack" / "tickets"
-
-
-def kept_ticket(evt: PreToolUseEvent, fields: dict[str, str]) -> None:
-    if not (use := evt._raw.get("tool_use_id") or evt._raw.get("tool_call_id")):
-        return
-    folder = tickets_dir()
-    folder.mkdir(parents=True, exist_ok=True)
-    written = folder / f".{use}.tmp"
-    for stale in folder.glob("*.json"):
-        with contextlib.suppress(FileNotFoundError):
-            if time.time() - stale.stat().st_mtime > KEPT_SECONDS:
-                stale.unlink()
-    written.write_text(json.dumps(fields | {"session": session_id_of(evt)}))
-    written.replace(folder / f"{use}.json")
-
-
 def unchecked(evt: PreToolUseEvent, write: Write, conv: Conversation, exc: Exception) -> HookResult:
     cause = f"{type(exc).__name__}: {str(exc).partition(chr(10))[0]}"[:SHOWN]
     logger.bind(hook=GATE, cause=cause).opt(exception=True).warning("slack write check failed; the write goes ahead unchecked")
     note = UNFINISHED.format(gate=GATE, cause=cause)
     if not write.daemon:
         return evt.allow(system_message=note)
-    ctx = context_of(evt, write, conv)
-    if (named := named_ticket(evt, ctx, SLACK.unchecked(ctx, cause))) is None:
-        return evt.allow(system_message=note)
-    return replace(named, system_message=note)
+    SLACK.unchecked(context_of(evt, write, conv), cause)
+    return evt.allow(system_message=note) if is_drive_say(evt.tool_name) else evt.context(system_message=note)
 
 
 def written_files(evt: PreToolUseEvent) -> set[str]:
@@ -1297,7 +1259,8 @@ def drive_write(evt: PreToolUseEvent, write: Write, resolved: list[Conversation]
     resolved[0] = conversation(write)
     ctx = context_of(evt, write, resolved[0])
     logger.bind(hook=GATE, agent=evt.agent_id or "main", tool=evt.tool_name, allowed=True, detail=DRIVE_WRITE).info("slack write checked")
-    return named_ticket(evt, ctx, SLACK.unchecked(ctx, DRIVE_WRITE))
+    SLACK.unchecked(ctx, DRIVE_WRITE)
+    return None
 
 
 def judged(evt: PreToolUseEvent, write: Write, resolved: list[Conversation]) -> HookResult | None:
@@ -1322,9 +1285,7 @@ def judged(evt: PreToolUseEvent, write: Write, resolved: list[Conversation]) -> 
     logger.bind(hook=GATE, agent=evt.agent_id or "main", tool=evt.tool_name, allowed=isinstance(verdict, Ticket), detail=verdict.detail if isinstance(verdict, Deny) else f"{verdict.id} ({verdict.rule})").info("slack write checked")
     if isinstance(verdict, Deny):
         return evt.block(refused(write, ctx), system_message=f"{GATE}: {verdict.detail}" if verdict.detail else None)
-    if not write.daemon:
-        return evt.allow()
-    return named_ticket(evt, ctx, verdict)
+    return None if write.daemon else evt.allow()
 
 
 class WritesSlack:
@@ -1675,7 +1636,7 @@ class Case:
     env: dict[str, str] | None = None
     session_id: str | None = None
 
-    def __rshift__(self, expected: Allow | Ask | Block | Rewrite) -> tuple[Input, Allow | Ask | Block | Rewrite]:
+    def __rshift__(self, expected: Allow | Ask | Block | Warn) -> tuple[Input, Allow | Ask | Block | Warn]:
         tool = None if self.command else (self.tool if ("__" in self.tool or ":" in self.tool) else P + self.tool)
         env = ENABLED if self.env is None else self.env
         commands = NOT_DM if self.commands is None else self.commands
@@ -1943,7 +1904,8 @@ def relayed(text: str) -> list[dict[str, Any]]:
 
 
 SUBMITTED_BOARD = {"since": "last-submit", "through": 4222, "interactions": [{"seq": 4214, "type": "triage.decided", "blockId": "merge-prs", "at": "2026-10-30T15:24:19-07:00", "payload": {"verdicts": {"45401": {"verdict": "approved", "head": "e34ab03"}}}}]}
-ALLOW = Rewrite(ticket_agent="main")
+ALLOW = Ask()
+WENT_UNCHECKED = Warn(system_message="goes ahead unchecked")
 DENY = Block(pattern="No permission covers this Slack write")
 
 
@@ -1957,7 +1919,7 @@ on(
             case(tool="MCP:slack_reply", **said(f"respond to this asap {DANA_URL}")) >> ALLOW,
             case(tool="MCP:cc-slack:slack_reply", transcript=LINKED_LONG_AGO_BY_OTHERS) >> DENY,
             case(**said(f"respond to this asap {DANA_URL}.", "status?", "and the release?")) >> ALLOW,
-            case(**said(f"respond to this asap {DANA_URL}", agent_id="a-lane")) >> Rewrite(ticket_agent="a-lane"),
+            case(**said(f"respond to this asap {DANA_URL}", agent_id="a-lane")) >> Ask(),
             case(tool=DRIVE_SAY, **said(f"respond to this asap {DANA_URL}")) >> Allow(),
             case(tool=DRIVE_SAY, transcript=LINKED_LONG_AGO_BY_OTHERS) >> DENY,
             case(PRIYA_FIXED, tool=DRIVE_SAY, **said(PRIYA_REPORTED), commands=PRIYA_GROUP_DM) >> Allow(),
@@ -1981,13 +1943,13 @@ on(
             case(transcript=card_tapped(DANA_CARD, "Yes")) >> ALLOW,
             case(transcript=card_tapped(DANA_CARD, "Yes", source="cc-slack")) >> ALLOW,
             case(transcript=card_tapped(DANA_CARD, "No", source="cc-slack")) >> DENY,
-            case(transcript=[T.user("status?")], root_transcript=card_tapped(DANA_CARD, "Yes", source="cc-slack"), agent_id="a-lane") >> Rewrite(ticket_agent="a-lane"),
+            case(transcript=[T.user("status?")], root_transcript=card_tapped(DANA_CARD, "Yes", source="cc-slack"), agent_id="a-lane") >> Ask(),
             case(transcript=card_tapped(DANA_CARD, "Yes", source="cc-slack"), root_transcript=[T.user("status?")], agent_id="a-lane") >> DENY,
             case(transcript=card_tapped(DANA_CARD, "No")) >> DENY,
             case(transcript=card_tapped(DANA_CARD, "No", options=("No", "Yes"))) >> DENY,
             case(transcript=card_tapped(f"Post this in {PETS}?", "Yes")) >> DENY,
             case(DANA | {"text": "x" * 3000}) >> Block(pattern=r"x\\n… \d+ more characters"),
-            case(transcript=[T.user("status?")], root_transcript=card_tapped(DANA_CARD, "Yes"), agent_id="a-lane") >> Rewrite(ticket_agent="a-lane"),
+            case(transcript=[T.user("status?")], root_transcript=card_tapped(DANA_CARD, "Yes"), agent_id="a-lane") >> Ask(),
             case(transcript=card_tapped(DANA_CARD, "Yes"), root_transcript=[T.user("status?")], agent_id="a-lane") >> DENY,
             case() >> Block(
                 pattern=re.escape(f'"title": "{DANA_CARD}",\n  "body": "Where: the #app-followers thread Dana started at ')
@@ -2034,12 +1996,12 @@ on(
             case(**said("let dana know the fix landed, in her thread"), decide={"permits": LabelAnswer(said_evidence("let dana know the fix landed, in her thread", PROMPTED_AT, "prompt").id, {said_evidence("let dana know the fix landed, in her thread", PROMPTED_AT, "prompt").id: 0.55, "other": 0.35, UNPERMITTED: 0.10}, 0.2)}) >> ALLOW,
             case(**said("let dana know the fix landed, in her thread"), decide={"permits": LabelAnswer(said_evidence("let dana know the fix landed, in her thread", PROMPTED_AT, "prompt").id, {said_evidence("let dana know the fix landed, in her thread", PROMPTED_AT, "prompt").id: 0.75, UNPERMITTED: 0.25}, 0.5)}) >> ALLOW,
             case(**said("let dana know the fix landed, in her thread"), decide={"permits": Refused()}) >> ALLOW,
-            case(**said("let dana know the fix landed, in her thread"), decide={"error": TimeoutError("jev down")}) >> ALLOW,
-            case(**said("let dana know the fix landed, in her thread"), decide={"error": DecideError(503, "unavailable")}) >> ALLOW,
-            case(**said("let dana know the fix landed, in her thread"), decide={"error": DecideKeyMissing("no key")}) >> ALLOW,
+            case(**said("let dana know the fix landed, in her thread"), decide={"error": TimeoutError("jev down")}) >> WENT_UNCHECKED,
+            case(**said("let dana know the fix landed, in her thread"), decide={"error": DecideError(503, "unavailable")}) >> WENT_UNCHECKED,
+            case(**said("let dana know the fix landed, in her thread"), decide={"error": DecideKeyMissing("no key")}) >> WENT_UNCHECKED,
             case(DANA | {"text": f"_(Alex's Claude)_ {DANA_TEXT}"}, tool="mcp__claude_ai_Slack__slack_send_message", **said("let dana know the fix landed, in her thread"), decide={"error": TimeoutError("jev down")}) >> Allow(explicit=True, system_message="goes ahead unchecked"),
             case(**said("status?")) >> DENY,
-            case(tickets=[retrying(DANA | {"text": DANA_TEXT})]) >> Rewrite(ticket_id="0123456789ab"),
+            case(tickets=[retrying(DANA | {"text": DANA_TEXT})]) >> Ask(),
             case(NEW_ASK, tickets=[posted_once()]) >> DENY,
             case(NEW_ASK, **said(f"respond to this asap {DANA_URL}"), tickets=[posted_once(evidence=(LINKED_WORDS,))]) >> DENY,
             case(NEW_ASK, transcript=owner_answered(DANA_ASKED, ["Yes", "No"], "Yes", id="dana"), tickets=[posted_once(evidence=(TAPPED,))]) >> DENY,
@@ -2091,24 +2053,24 @@ on(
             case(DANA | {"text": "fix is out"}, **said("status?"), commands=ruled(EVERY_THREAD_GRANT) | thread_read(DANA_OPENED), decide={"error": TimeoutError("jev down")}) >> ALLOW,
             case(PRIYA_THREAD, **said("status?"), commands=PRIYA_DM | {f"{CC_SLACK} grants": json.dumps({"answers": [LABELED_GRANT | {"tags": [f"slack-grant:{PRIYA_USER}"]}]})}, decide=LABELED_GRANT_PERMITS) >> ALLOW,
             case(PRIYA_THREAD, **said("status?"), commands=PRIYA_DM | {f"{CC_SLACK} grants": json.dumps({"answers": [LABELED_GRANT | {"tags": [f"slack-grant:{PRIYA_USER}"]}]})}) >> DENY,
-            case(NEW_ASK, transcript=owner_answered(DANA_ASKED, ["Yes", "No"], "Yes", id="dana"), tickets=[posted_once(evidence=(TAPPED,))], decide={"error": TimeoutError("jev down")}) >> ALLOW,
-            case(NEW_ASK, **said("status?"), commands=NOT_DM | {f"{CC_SLACK} dm-peer": (1, "ratelimited")}, tickets=[posted_once()]) >> ALLOW,
+            case(NEW_ASK, transcript=owner_answered(DANA_ASKED, ["Yes", "No"], "Yes", id="dana"), tickets=[posted_once(evidence=(TAPPED,))], decide={"error": TimeoutError("jev down")}) >> WENT_UNCHECKED,
+            case(NEW_ASK, **said("status?"), commands=NOT_DM | {f"{CC_SLACK} dm-peer": (1, "ratelimited")}, tickets=[posted_once()]) >> WENT_UNCHECKED,
             case(tickets=[covering({"channel": FOLLOWERS, "thread": "1791866612.381629"})]) >> DENY,
             case(tickets=[covering({"channel": FOLLOWERS, "thread": ""})]) >> DENY,
             case(tickets=[covering(revoked=datetime(2026, 10, 14, tzinfo=UTC))]) >> DENY,
             case(tickets=[covering(tree="another-tree")]) >> DENY,
-            case(TOP_LEVEL, tool="slack_send", tickets=[retrying(TOP_LEVEL)]) >> Rewrite(ticket_id="0123456789ab"),
+            case(TOP_LEVEL, tool="slack_send", tickets=[retrying(TOP_LEVEL)]) >> Ask(),
             case(TOP_LEVEL | {"text": "another top-level post"}, tool="slack_send", tickets=[retrying(TOP_LEVEL)]) >> DENY,
-            case(PRIYA_THREAD, commands=PRIYA_DM, tickets=[retrying(PRIYA_THREAD, place={"channel": PRIYA_USER, "thread": ""})]) >> Rewrite(ticket_id="0123456789ab"),
+            case(PRIYA_THREAD, commands=PRIYA_DM, tickets=[retrying(PRIYA_THREAD, place={"channel": PRIYA_USER, "thread": ""})]) >> Ask(),
             case(PRIYA_THREAD | {"text": "and a new ask"}, commands=PRIYA_DM, tickets=[retrying(PRIYA_THREAD, place={"channel": PRIYA_USER, "thread": ""})]) >> DENY,
             case(PRIYA_THREAD | {"thread_ts": "1791900000.000500"}, commands=PRIYA_DM, tickets=[retrying(PRIYA_THREAD, place={"channel": PRIYA_USER, "thread": ""})]) >> DENY,
             case({"channel_id": PRIYA_USER, "text": PRIYA_THREAD["text"]}, tool="slack_send", commands=PRIYA_DM, tickets=[retrying(PRIYA_THREAD, place={"channel": PRIYA_USER, "thread": ""})]) >> DENY,
-            case(command=f"{CLI} reply --user {PRIYA_USER} --thread {PRIYA_THREAD['thread_ts']} --text '{PRIYA_THREAD['text']}'", commands=PRIYA_DM, tickets=[retrying(PRIYA_THREAD, place={"channel": PRIYA_USER, "thread": ""})]) >> Rewrite(pattern="--ticket 0123456789ab"),
+            case(command=f"{CLI} reply --user {PRIYA_USER} --thread {PRIYA_THREAD['thread_ts']} --text '{PRIYA_THREAD['text']}'", commands=PRIYA_DM, tickets=[retrying(PRIYA_THREAD, place={"channel": PRIYA_USER, "thread": ""})]) >> Ask(),
             case(command=f"{CLI} reply --user {PRIYA_USER} --thread 1791900000.000500 --text '{PRIYA_THREAD['text']}'", commands=PRIYA_DM, tickets=[retrying(PRIYA_THREAD, place={"channel": PRIYA_USER, "thread": ""})]) >> DENY,
-            case(command=f"{CLI} reply --channel {FOLLOWERS} --thread {DANA_THREAD} --text 'any reply'", tickets=[retrying({"channel_id": FOLLOWERS, "thread_ts": DANA_THREAD, "text": "any reply"})]) >> Rewrite(pattern="--ticket 0123456789ab --ticket-tree fixture --ticket-agent main"),
+            case(command=f"{CLI} reply --channel {FOLLOWERS} --thread {DANA_THREAD} --text 'any reply'", tickets=[retrying({"channel_id": FOLLOWERS, "thread_ts": DANA_THREAD, "text": "any reply"})]) >> Ask(),
             case(command=f"{CLI} reply --channel {FOLLOWERS} --thread {DANA_THREAD} --text 'any reply'") >> DENY,
-            case(command=f"{CLI} reply --agent claude --channel {FOLLOWERS} --thread {DANA_THREAD} --text 'any reply'", tickets=[retrying({"channel_id": FOLLOWERS, "thread_ts": DANA_THREAD, "text": "any reply"})]) >> Rewrite(pattern="--ticket 0123456789ab"),
-            case(command=f"{CLI} send --channel {FOLLOWERS} --text 'a post' --ticket 0123456789ab") >> Block(pattern="literal values"),
+            case(command=f"{CLI} reply --agent claude --channel {FOLLOWERS} --thread {DANA_THREAD} --text 'any reply'", tickets=[retrying({"channel_id": FOLLOWERS, "thread_ts": DANA_THREAD, "text": "any reply"})]) >> Ask(),
+            case(command=f"{CLI} send --channel {FOLLOWERS} --text 'a post' --colour blue") >> Block(pattern="literal values"),
             case(command=f'{CLI} send --channel {FOLLOWERS} --text "$(cat reply.txt)"') >> Block(pattern="literal values"),
             case(command=f"{CLI} send --channel {FOLLOWERS} --text a && {CLI} reply --channel {FOLLOWERS} --thread 1 --text b") >> Block(pattern="one write per command"),
             case(command=f"{CLI} apply --plan {FIXTURES / 'plan_dm.json'}") >> Allow(explicit=True),
@@ -2127,12 +2089,12 @@ on(
             case(command=f"{SLACK_POST} send --channel {FOLLOWERS} --thread {DANA_THREAD} --text '{DANA_TEXT}'") >> DENY,
             case(DANA | {"text": f"_(Alex's Claude)_ {DANA_TEXT}"}, tool="mcp__claude_ai_Slack__slack_send_message", tickets=[retrying(DANA | {"text": f"_(Alex's Claude)_ {DANA_TEXT}"})]) >> Allow(explicit=True),
             case(DANA | {"text": DANA_TEXT}, tool="mcp__claude_ai_Slack__slack_send_message") >> DENY,
-            case({"url": DANA_URL}, tool="slack_delete", tickets=[retrying({"url": DANA_URL}, verb="delete", place={"channel": FOLLOWERS, "thread": ""})]) >> Rewrite(ticket_id="0123456789ab"),
+            case({"url": DANA_URL}, tool="slack_delete", tickets=[retrying({"url": DANA_URL}, verb="delete", place={"channel": FOLLOWERS, "thread": ""})]) >> Ask(),
             case({"url": DANA_URL}, tool="slack_delete") >> Block(pattern="Delete the bot's Slack message"),
-            case({"channel_id": FOLLOWERS, "ts": BOT_ANSWERED["ts"]}, tool="slack_delete", tickets=[retrying({"channel_id": FOLLOWERS, "ts": BOT_ANSWERED["ts"]}, verb="delete", place={"channel": FOLLOWERS, "thread": DANA_THREAD})], commands=NOT_DM | thread_read(DANA_OPENED, BOT_ANSWERED | {"thread_ts": DANA_THREAD})) >> Rewrite(ticket_id="0123456789ab"),
+            case({"channel_id": FOLLOWERS, "ts": BOT_ANSWERED["ts"]}, tool="slack_delete", tickets=[retrying({"channel_id": FOLLOWERS, "ts": BOT_ANSWERED["ts"]}, verb="delete", place={"channel": FOLLOWERS, "thread": DANA_THREAD})], commands=NOT_DM | thread_read(DANA_OPENED, BOT_ANSWERED | {"thread_ts": DANA_THREAD})) >> Ask(),
             case({"channel_id": FOLLOWERS, "ts": BOT_ANSWERED["ts"]}, tool="slack_delete", tickets=[posted_once({"channel": FOLLOWERS, "thread": ""})], commands=NOT_DM | thread_read(DANA_OPENED, BOT_ANSWERED | {"thread_ts": DANA_THREAD})) >> Block(pattern="Delete the bot's Slack message"),
-            case({"channel_id": FOLLOWERS, "ts": BOT_ANSWERED["ts"]}, tool="slack_delete", tickets=[retrying({"channel_id": FOLLOWERS, "ts": BOT_ANSWERED["ts"]}, verb="delete", place={"channel": FOLLOWERS, "thread": ""})], commands=NOT_DM | {f"{CC_SLACK} thread --json": ""}) >> Rewrite(ticket_id="0123456789ab"),
-            case(PRIYA_EDIT, tool="slack_edit", tickets=[retrying(PRIYA_EDIT, verb="edit", place={"channel": PRIYA_USER, "thread": ""})], commands=PRIYA_DM | {f"{CC_SLACK} thread --json": (1, "thread_not_found")}) >> Rewrite(ticket_id="0123456789ab"),
+            case({"channel_id": FOLLOWERS, "ts": BOT_ANSWERED["ts"]}, tool="slack_delete", tickets=[retrying({"channel_id": FOLLOWERS, "ts": BOT_ANSWERED["ts"]}, verb="delete", place={"channel": FOLLOWERS, "thread": ""})], commands=NOT_DM | {f"{CC_SLACK} thread --json": ""}) >> Ask(),
+            case(PRIYA_EDIT, tool="slack_edit", tickets=[retrying(PRIYA_EDIT, verb="edit", place={"channel": PRIYA_USER, "thread": ""})], commands=PRIYA_DM | {f"{CC_SLACK} thread --json": (1, "thread_not_found")}) >> Ask(),
             case(PRIYA_EDIT, tool="slack_edit", commands=PRIYA_DM | {f"{CC_SLACK} thread --json": (1, "thread_not_found")}) >> Block(pattern="Edit the bot's message to this"),
             case({"channel_id": FOLLOWERS, "ts": BOT_ANSWERED["ts"], "text": "fix is out, edited"}, tool="slack_edit", tickets=[posted_once()], commands=NOT_DM | thread_read(DANA_OPENED, BOT_ANSWERED | {"thread_ts": DANA_THREAD})) >> ALLOW,
             case({"channel_id": FOLLOWERS, "ts": BOT_ANSWERED["ts"]}, tool="slack_delete", tickets=[posted_once()], commands=NOT_DM | thread_read(DANA_OPENED, BOT_ANSWERED | {"thread_ts": DANA_THREAD})) >> ALLOW,
@@ -2147,10 +2109,10 @@ on(
             case({"edit": SAY_EDIT_URL, "text": "edited"}, tool=DRIVE_SAY, commands=NOT_DM | thread_read(DANA_OPENED, BOT_ANSWERED | {"thread_ts": DANA_THREAD})) >> Block(pattern="Edit the bot's message to this"),
             case({"edit": f"https://acme.slack.com/archives/{OWN_DM_EDIT['channel_id']}/p{BOT_ANSWERED['ts'].replace('.', '')}", "text": OWN_DM_EDIT["text"]}, tool=DRIVE_SAY, commands=OWN_DM | thread_read(BOT_ANSWERED)) >> Allow(explicit=True),
             case({"edit": f"https://acme.slack.com/archives/{OWN_DM_EDIT['channel_id']}/p{BOT_ANSWERED['ts'].replace('.', '')}?thread_ts={DANA_THREAD}&cid={OWN_DM_EDIT['channel_id']}", "text": OWN_DM_EDIT["text"]}, tool=DRIVE_SAY, commands=OWN_DM | {f"{CC_SLACK} thread --json": (1, "ratelimited")}) >> Allow(explicit=True),
-            case(PRIYA_EDIT, tool="slack_edit", commands=NOT_DM | {f"{CC_SLACK} dm-peer": (1, "ratelimited")}) >> ALLOW,
-            case(command=f"{CLI} reply --channel {FOLLOWERS} --thread {DANA_THREAD} --text 'any reply'", commands=NOT_DM | {f"{CC_SLACK} dm-peer": (1, "ratelimited")}) >> Rewrite(pattern="--ticket-agent main"),
+            case(PRIYA_EDIT, tool="slack_edit", commands=NOT_DM | {f"{CC_SLACK} dm-peer": (1, "ratelimited")}) >> WENT_UNCHECKED,
+            case(command=f"{CLI} reply --channel {FOLLOWERS} --thread {DANA_THREAD} --text 'any reply'", commands=NOT_DM | {f"{CC_SLACK} dm-peer": (1, "ratelimited")}) >> WENT_UNCHECKED,
             case(DANA | {"text": f"_(Alex's Claude)_ {DANA_TEXT}"}, tool="mcp__claude_ai_Slack__slack_send_message", commands=NOT_DM | {f"{CC_SLACK} dm-peer": (1, "ratelimited")}) >> Allow(explicit=True, system_message="goes ahead unchecked"),
-            case(command=f"{CLI} send --user {PRIYA_USER} --text '{PRIYA_DM_TEXT}'", transcript=owner_answered(PRIYA_ASKED, ["DM priya and ask her to try posting it", "I'll paste it myself"], "DM priya and ask her to try posting it", id="doc-link"), commands=PRIYA_BY_USER) >> Rewrite(pattern="--ticket-agent main"),
+            case(command=f"{CLI} send --user {PRIYA_USER} --text '{PRIYA_DM_TEXT}'", transcript=owner_answered(PRIYA_ASKED, ["DM priya and ask her to try posting it", "I'll paste it myself"], "DM priya and ask her to try posting it", id="doc-link"), commands=PRIYA_BY_USER) >> Ask(),
             case(command=f"{CLI} send --user {PRIYA_USER} --text '{PRIYA_DM_TEXT}'", commands=PRIYA_BY_USER) >> DENY,
             case({"channel_id": FOLLOWERS}, tool="slack_channel_archive", transcript=owner_answered(f"Archive {FOLLOWERS}, the stale incident channel?", ["Yes", "No"], "Yes", id="archive")) >> ALLOW,
             case({"channel_id": FOLLOWERS}, tool="slack_channel_archive") >> Block(pattern="Archive the Slack channel"),
@@ -2163,15 +2125,14 @@ on(
             case({"text": "status", "thread_ts": DANA_THREAD}, tool=DRIVE_SAY) >> Allow(),
             case(DANA | {"text": DANA_TEXT, "dry_run": True}, tool=DRIVE_SAY) >> Allow(),
             case({"query": "release"}, tool="mcp__claude_ai_Slack__slack_search_messages") >> Allow(),
-            case({"ticket_id": "0123456789ab"}, tool="slack_revoke") >> Allow(),
-            case(commands=NOT_DM | {f"{CC_SLACK} dm-peer": "cc-slack can't reach the daemon"}) >> ALLOW,
+            case(commands=NOT_DM | {f"{CC_SLACK} dm-peer": "cc-slack can't reach the daemon"}) >> WENT_UNCHECKED,
             case(LANDED, tool="slack_send", **said("status?"), commands=ruled(KEPT_POSTING)) >> DENY,
             case(LANDED, tool="slack_send", **said("status?"), commands=ruled(KEPT_POSTING), decide=jev(ruling_evidence(KEPT_POSTING).id)) >> ALLOW,
             case(LANDED, tool="slack_send", **said("status?"), commands=ruled(LABELED_GRANT), decide=LABELED_GRANT_PERMITS) >> ALLOW,
             case(LANDED, tool="slack_send", **said("status?"), commands=ruled(LABELED_GRANT)) >> DENY,
             case(LANDED, tool="slack_send", **said("status?"), commands=ruled(PAGE_GRANT)) >> DENY,
             case(DANA | {"text": "fix is out"}, **said("status?"), commands=ruled(LABELED_GRANT) | PAGE_REPLY_READ, decide=LABELED_GRANT_PERMITS) >> ALLOW,
-            case(command=PAGE_REPLY, **said("status?"), commands=ruled(PAGE_GRANT) | PAGE_REPLY_READ | {f"{CC_SLACK} channel-info --channel {FOLLOWERS}": (1, "timed out")}, decide=PAGE_GRANT_PERMITS) >> Rewrite(pattern="--ticket-agent main"),
+            case(command=PAGE_REPLY, **said("status?"), commands=ruled(PAGE_GRANT) | PAGE_REPLY_READ | {f"{CC_SLACK} channel-info --channel {FOLLOWERS}": (1, "timed out")}, decide=PAGE_GRANT_PERMITS) >> Ask(),
             case(LANDED, tool="slack_send", **said("status?"), commands=ruled(LABELED_GRANT, REVOKED)) >> DENY,
             case(ROOM_POST, tool="slack_send", **said("status?"), commands=ruled(LABELED_GRANT) | room_announced(FOLLOWERS, FOLLOWERS)) >> ALLOW,
             case(ROOM_POST, tool="slack_send", **said("status?"), commands=ruled(LABELED_GRANT) | room_announced("", FOLLOWERS)) >> DENY,
@@ -2187,7 +2148,7 @@ on(
             case({"channel_id": "C0GROUPDM01", "thread_ts": PRIYA_THREAD["thread_ts"], "text": PRIYA_THREAD["text"]}, **said("status?"), commands=PRIYA_DM | {f"{CC_SLACK} rooms announced": (1, "a DM write never queries rooms")}) >> DENY,
             case(DANA | {"text": "fix is out"}, tool="slack_reply", **said("status?"), commands=ruled(LABELED_GRANT) | thread_read(DANA_OPENED)) >> DENY,
             case(DANA | {"channel_id": ROOM, "text": "fix is out"}, **said("status?"), commands=ruled(LABELED_GRANT) | PAGE_REPLY_READ | {f"{CC_SLACK} rooms announced": (1, "a thread write never queries rooms")}) >> DENY,
-            case(command=PAGE_REPLY, **said("status?"), commands=ruled(PAGE_GRANT) | PAGE_REPLY_READ, decide=PAGE_GRANT_PERMITS) >> Rewrite(pattern="--ticket-agent main"),
+            case(command=PAGE_REPLY, **said("status?"), commands=ruled(PAGE_GRANT) | PAGE_REPLY_READ, decide=PAGE_GRANT_PERMITS) >> Ask(),
             case(command=PAGE_REPLY, **said("status?"), commands=ruled(PAGE_GRANT) | PAGE_REPLY_READ) >> DENY,
             case(DANA | {"channel_id": ROOM, "text": "fix is out"}, **said("status?"), commands=ruled(PAGE_GRANT) | PAGE_REPLY_READ, decide=PAGE_GRANT_PERMITS) >> DENY,
             case(command=PAGE_REPLY, **said("status?"), commands=ruled(PAGE_GRANT | {"superseded_by": "0a0a0a0a"}) | PAGE_REPLY_READ, decide=PAGE_GRANT_PERMITS) >> DENY,
@@ -2196,7 +2157,7 @@ on(
             case(DANA | {"text": "fix is out"}, **said("status?"), commands=ruled(OWNER_ORDER | {"superseded_by": "0a0a0a0a"}) | PAGE_REPLY_READ, decide=OWNER_ORDER_PERMITS) >> DENY,
             case(DANA | {"text": "fix is out"}, **said("status?"), commands=ruled(OWNER_ORDER | {"body": OWNER_ORDER["body"].replace(FOLLOWERS, PETS)}) | PAGE_REPLY_READ, decide=OWNER_ORDER_PERMITS) >> DENY,
             case(DANA | {"text": "fix is out"}, **said("status?"), commands=ruled(OWNER_ORDER | {"tags": ["scope:durable", "slack"]}) | PAGE_REPLY_READ, decide=OWNER_ORDER_PERMITS) >> ALLOW,
-            case(DANA | {"text": "fix is out"}, **said("status?"), commands=NOT_DM | PAGE_REPLY_READ | {f"{CC_SLACK} answers": (1, "database is locked")}) >> ALLOW,
+            case(DANA | {"text": "fix is out"}, **said("status?"), commands=NOT_DM | PAGE_REPLY_READ | {f"{CC_SLACK} answers": (1, "database is locked")}) >> WENT_UNCHECKED,
             case(DANA | {"text": "fix is out"}, **said("status?"), commands=NOT_DM | PAGE_REPLY_READ | {f"{CC_SLACK} answers": json.dumps({"answers": []})}) >> DENY,
             case(DANA | {"text": "fix is out"}, tool="slack_reply", **said("status?"), commands=ruled(LABELED_GRANT, THREAD_GRANT) | thread_read(DANA_OPENED), decide=THREAD_GRANT_PERMITS) >> ALLOW,
             case(DANA | {"text": "fix is out"}, tool="slack_reply", **said("status?"), commands=ruled(THREAD_GRANT) | thread_read(DANA_OPENED), decide=THREAD_GRANT_PERMITS) >> ALLOW,
@@ -2222,7 +2183,7 @@ on(
             case(WARNING, **said(str(GRANT_BRIEF)), commands=grant_shown(), decide=CITED_PERMITS) >> ALLOW,
             case(WARNING, **briefed_long_ago(GRANT_BRIEF), commands=grant_shown(), decide=CITED_PERMITS) >> ALLOW,
             case(WARNING, tool=DRIVE_SAY, **said(str(GRANT_BRIEF)), commands=grant_shown(), decide=CITED_PERMITS) >> Allow(),
-            case(WARNING, **briefed_path(GRANT_BRIEF), commands=grant_shown(), decide=CITED_PERMITS) >> Rewrite(ticket_agent="a-lane"),
+            case(WARNING, **briefed_path(GRANT_BRIEF), commands=grant_shown(), decide=CITED_PERMITS) >> Ask(),
             case(WARNING, **said(str(GRANT_BRIEF)), commands=grant_shown(INCIDENT_GRANT | {"tags": ["scope:durable"]}), decide=CITED_PERMITS) >> DENY,
             case(WARNING, **said(str(GRANT_BRIEF)), commands=grant_shown(INCIDENT_GRANT | {"superseded_by": ["0a0a0a0a0a0a0a0a"]}), decide=CITED_PERMITS) >> DENY,
             case(WARNING, **said(LANE_BRIEF_PATH), commands=grant_shown(), decide=CITED_PERMITS) >> DENY,
@@ -2233,7 +2194,7 @@ on(
             case(LANDED, tool="slack_send", **said("status?"), commands=ruled(KEPT_IN_CHANNEL, REVOKED), decide=jev(ruling_evidence(KEPT_IN_CHANNEL).id)) >> DENY,
             case(DANA | {"text": "fix is out"}, tool="slack_reply", **said("status?"), commands=ruled(KEPT_IN_CHANNEL) | thread_read(DANA_OPENED)) >> DENY,
             case(DANA | {"text": "fix is out"}, tool="slack_reply", **said("status?"), commands=ruled(KEPT_IN_CHANNEL) | thread_read(DANA_OPENED), decide=jev(ruling_evidence(KEPT_IN_CHANNEL).id)) >> ALLOW,
-            case(**said("post it i already told u to"), commands=NOT_DM | {"cc-present outcomes": json.dumps(SUBMITTED_BOARD)}) >> ALLOW,
+            case(**said("post it i already told u to"), commands=NOT_DM | {"cc-present outcomes": json.dumps(SUBMITTED_BOARD)}) >> WENT_UNCHECKED,
             case(**said("status?"), commands=board_tapped("yes")) >> ALLOW,
             case(**said("status?"), commands=board_tapped("no")) >> DENY,
             case(DANA | {"text": "another reply"}, **said("status?"), commands=board_tapped("yes")) >> DENY,
@@ -2242,15 +2203,15 @@ on(
             case(**said("status?"), commands=board_tapped("yes", yes="No")) >> DENY,
             case(DANA | {"text": "a later reply"}, **said("status?"), commands=ruled(BOARD_GRANT, BOARD_GRANT | {"id": "b1b1b1b1", "updated_at": "2026-11-03T06:10:00Z", "tags": [*BOARD_ROW["tags"], f"slack-revoke:{FOLLOWERS}/{DANA_THREAD}"]}) | thread_read(DANA_OPENED)) >> DENY,
             case(tickets=[retrying(DANA | {"text": DANA_TEXT})], commands=ruled(THREAD_REVOKED)) >> DENY,
-            case(tickets=[retrying(DANA | {"text": DANA_TEXT})], commands=ruled(THREAD_REVOKED | {"updated_at": "2026-10-01T00:00:00Z"})) >> Rewrite(ticket_id="0123456789ab"),
+            case(tickets=[retrying(DANA | {"text": DANA_TEXT})], commands=ruled(THREAD_REVOKED | {"updated_at": "2026-10-01T00:00:00Z"})) >> Ask(),
             case(DANA | {"text": "a later reply"}, **said("status?"), commands=ruled(BOARD_GRANT) | thread_read(DANA_OPENED), decide=jev(ruling_evidence(BOARD_GRANT).id)) >> ALLOW,
             case(DANA | {"text": "a later reply"}, **said("status?"), commands=ruled(BOARD_GRANT | {"title": f"Post this in {PETS}?"}) | thread_read(DANA_OPENED)) >> DENY,
             case(**said("status?"), commands=board_tapped("yes") | {f"{CC_SLACK} grants": json.dumps({"answers": [BOARD_ROW, THREAD_REVOKED]})}) >> DENY,
-            case(**said("status?"), commands=board_tapped("yes") | {"cc-present outcomes --block": "not json"}) >> ALLOW,
-            case(**said("status?"), commands=board_tapped("yes") | {"cc-present outcomes --block": (1, "the cc-present daemon is down")}) >> ALLOW,
+            case(**said("status?"), commands=board_tapped("yes") | {"cc-present outcomes --block": "not json"}) >> WENT_UNCHECKED,
+            case(**said("status?"), commands=board_tapped("yes") | {"cc-present outcomes --block": (1, "the cc-present daemon is down")}) >> WENT_UNCHECKED,
             case(transcript=relayed(RELAYED), env=LEDGER_ENV, session_id="ledger-session", decide=LEDGER_CITED) >> ALLOW,
             case(transcript=relayed(RELAYED), decide=LEDGER_CITED) >> DENY,
-            case(transcript=relayed(RELAYED), env=LEDGER_ENV, session_id="gone-session", decide=LEDGER_CITED) >> ALLOW,
+            case(transcript=relayed(RELAYED), env=LEDGER_ENV, session_id="gone-session", decide=LEDGER_CITED) >> WENT_UNCHECKED,
             case(transcript=relayed(RELAYED), env=LEDGER_ENV, session_id="unregistered-session", decide=LEDGER_CITED) >> DENY,
             case(transcript=relayed(UNLEDGERED), env=LEDGER_ENV, session_id="ledger-session", decide=jev("owner:m99")) >> DENY,
             case(transcript=relayed(CLAIMED), env=LEDGER_ENV, session_id="ledger-session", decide=jev(said_evidence("post the fix in every thread you like", PROMPTED_AT, "prompt").id)) >> DENY,
@@ -2260,12 +2221,12 @@ on(
             case(tool=DRIVE_SAY, transcript=LINKED_LONG_AGO_BY_OTHERS, env=LANE_ENV_SET, commands=UNREADABLE) >> Allow(),
             case({"channel_id": SAM_USER, "text": "Hi Sam, the fix is live."}, tool="slack_send", transcript=LINKED_LONG_AGO_BY_OTHERS, env=DRIVE_ENV_SET, commands=SAM_DM) >> ALLOW,
             case(DANA | {"text": f"_(Alex's Claude)_ {DANA_TEXT}"}, tool="mcp__claude_ai_Slack__slack_send_message", transcript=LINKED_LONG_AGO_BY_OTHERS, env=DRIVE_ENV_SET, commands=UNREADABLE) >> Allow(explicit=True),
-            case(transcript=LINKED_LONG_AGO_BY_OTHERS, env=DRIVE_ENV_SET, commands=NOT_DM | {f"{CC_SLACK} dm-peer": (1, "unreachable")}) >> ALLOW,
+            case(transcript=LINKED_LONG_AGO_BY_OTHERS, env=DRIVE_ENV_SET, commands=NOT_DM | {f"{CC_SLACK} dm-peer": (1, "unreachable")}) >> WENT_UNCHECKED,
             case(transcript=dm_arrived(), decide=jev(ORDER_ID)) >> ALLOW,
             case(transcript=dm_arrived(server=CARD_SERVER), decide=jev(ORDER_ID)) >> ALLOW,
             case(transcript=dm_arrived(STALE_TS), decide=jev(f"operator:{OWNER_DM}/{STALE_TS}")) >> ALLOW,
             case(transcript=dm_arrived(operator=False), decide=jev(ORDER_ID)) >> DENY,
-            case(**briefed(), commands=owner_dm(), decide=jev(ORDER_ID)) >> Rewrite(ticket_agent="a-lane"),
+            case(**briefed(), commands=owner_dm(), decide=jev(ORDER_ID)) >> Ask(),
             case(
                 **briefed(),
                 commands=NOT_DM
@@ -2276,7 +2237,7 @@ on(
                 },
                 decide=jev(ORDER_ID),
             )
-            >> Rewrite(ticket_agent="a-lane"),
+            >> Ask(),
             case(
                 **briefed(),
                 commands=NOT_DM
@@ -2291,17 +2252,17 @@ on(
             case(**briefed(), commands=owner_dm(ts="1700000000.000100"), decide=jev(ORDER_ID)) >> DENY,
             case(**briefed(), commands=owner_dm(own=False), decide=jev(ORDER_ID)) >> DENY,
             case(**briefed(), commands=owner_dm(from_user=False), decide=jev(ORDER_ID)) >> DENY,
-            case(**briefed(STALE_TS), commands=owner_dm(ts=STALE_TS), decide=jev(f"operator:{OWNER_DM}/{STALE_TS}")) >> Rewrite(ticket_agent="a-lane"),
+            case(**briefed(STALE_TS), commands=owner_dm(ts=STALE_TS), decide=jev(f"operator:{OWNER_DM}/{STALE_TS}")) >> Ask(),
             case(SAM_TOLD, tool=DRIVE_SAY, **said(CARD_BRIEF), commands=card_answered(), decide=jev(CARD_ID)) >> Allow(),
             case(SAM_TOLD, tool=DRIVE_SAY, **said(CARD_BRIEF), commands=card_answered(""), decide=jev(CARD_ID)) >> DENY,
             case(SAM_TOLD, tool=DRIVE_SAY, **said(CARD_BRIEF), commands=card_answered(own=False), decide=jev(CARD_ID)) >> DENY,
             case(SAM_TOLD | {"asked": [CARD_URL]}, tool=DRIVE_SAY, **said("status?"), commands=card_answered(), decide=jev(CARD_ID)) >> Allow(),
             case(SAM_TOLD, tool=DRIVE_SAY, **said("status?"), commands=card_answered(), decide=jev(CARD_ID)) >> DENY,
             case(transcript=dm_arrived(), tickets=[posted_once(evidence=(ORDER,))], decide=jev(ORDER_ID)) >> ALLOW,
-            case(SHIPPED, transcript=[T.user("status?")], root_transcript=dm_arrived(), agent_id="a-lane", tickets=[posted_once(evidence=(ORDER,))], commands=ruled(SOLVED_GRANT) | thread_read(DANA_OPENED, BOT_ANSWERED), decide=jev(ORDER_ID)) >> Rewrite(ticket_agent="a-lane"),
+            case(SHIPPED, transcript=[T.user("status?")], root_transcript=dm_arrived(), agent_id="a-lane", tickets=[posted_once(evidence=(ORDER,))], commands=ruled(SOLVED_GRANT) | thread_read(DANA_OPENED, BOT_ANSWERED), decide=jev(ORDER_ID)) >> Ask(),
             case(transcript=dm_arrived()) >> DENY,
             case(transcript=dm_arrived(text=f"tell her here {DANA_URL}"), decide=jev(ORDER_ID)) >> ALLOW,
-            case(SHIPPED, **said("status?", agent_id="a-lane"), commands=ruled(SOLVED_GRANT) | thread_read(DANA_OPENED, HIS_QUESTION, BOT_ANSWERED), decide=jev(ASKED_ID)) >> Rewrite(ticket_agent="a-lane"),
+            case(SHIPPED, **said("status?", agent_id="a-lane"), commands=ruled(SOLVED_GRANT) | thread_read(DANA_OPENED, HIS_QUESTION, BOT_ANSWERED), decide=jev(ASKED_ID)) >> Ask(),
             case(SHIPPED, **said("status?", agent_id="a-lane"), commands=ruled(SOLVED_GRANT) | thread_read(DANA_OPENED, HIS_QUESTION | {"from_user": False}, BOT_ANSWERED), decide=jev(ASKED_ID)) >> DENY,
             case(SHIPPED, **said("status?"), commands=ruled(SOLVED_GRANT) | thread_read(DANA_OPENED, BOT_ANSWERED)) >> Block(pattern=f"Why: {JEV_UNSETTLED}"),
             case({"channel_id": PRIYA_USER, "text": PRIYA_DM_TEXT}, tool="slack_send", commands=PRIYA_DM) >> Block(pattern=r'"waits": "slack:U0PRIYA0001::[0-9a-f]{12}"'),

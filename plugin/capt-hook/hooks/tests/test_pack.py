@@ -378,7 +378,7 @@ class PackTest(unittest.TestCase):
         session = Path(self.tmp.name) / "session"
         posted = json.dumps(THREAD | {"ts": "1790210350.000001", "posted": True})
         self.read_guard.own_replies_are_recorded(mock_tool_event(TOOLS + "slack_reply", event=Event.PostToolUse, tool_input=THREAD | {"text": "On it."}, output=posted, agent_id="a1", session_dir=session))
-        self.read_guard.own_replies_are_recorded(mock_tool_event(TOOLS + "slack_reply", event=Event.PostToolUse, tool_input=THREAD | {"text": "On it."}, output='{"ticket_id":"t1"}', session_dir=session))
+        self.read_guard.own_replies_are_recorded(mock_tool_event(TOOLS + "slack_reply", event=Event.PostToolUse, tool_input=THREAD | {"text": "On it."}, output='{"posted": false}', session_dir=session))
         self.assertEqual(list(SessionStore(session)[self.read_guard.ThreadReads].get().posted), [f"a1/{THREAD['channel_id']}/1790210350.000001"])
 
     def test_a_truncated_read_keeps_the_whole_read_before_it(self) -> None:
@@ -878,13 +878,11 @@ class PackTest(unittest.TestCase):
         for tool, extra in (("slack_send", {}), ("slack_reply", {"thread_ts": THREAD["thread_ts"]})):
             with self.subTest(tool):
                 evt = mock_tool_event(TOOLS + tool, tool_input={"channel": "D0DANA0001", "text": "hello"} | extra)
-                evt._raw |= {"session_id": "fixture", "tool_use_id": "toolu_fixture"}
+                evt._raw |= {"session_id": "fixture"}
                 with (
                     mock.patch.object(self.permission, "cc_slack", return_value=parts) as read,
                     mock.patch.object(self.permission, "drive_session", return_value=False),
                     mock.patch.object(self.permission, "unchecked", wraps=self.permission.unchecked) as unchecked_call,
-                    mock.patch.object(self.permission, "named_ticket", wraps=self.permission.named_ticket) as named,
-                    mock.patch.object(self.permission, "kept_ticket") as kept,
                 ):
                     result = self.permission.slack_writes_need_permission(evt)
                 self.assertEqual(result.action, Action.block)
@@ -893,8 +891,6 @@ class PackTest(unittest.TestCase):
                 self.assertLessEqual(len(result.message.encode("utf-8")), 120)
                 read.assert_not_called()
                 unchecked_call.assert_not_called()
-                named.assert_not_called()
-                kept.assert_not_called()
 
 
 if __name__ == "__main__":

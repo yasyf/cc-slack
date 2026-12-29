@@ -2,7 +2,7 @@
 
 ## React before you reply
 
-When you pick up a message to act on, call `slack_pickup(channel_id, ts)` to swap the daemon's `eyes` for `construction` and show Slack's working line. When the work ends, or you decide not to act, call `slack_pickup` with `done: true`, which puts on `white_check_mark`. Once real work starts, call `slack_stream` with `recipient` set to the requester; its first call posts in the thread and needs a ticket like a reply.
+When you pick up a message to act on, call `slack_pickup(channel_id, ts)` to swap the daemon's `eyes` for `construction` and show Slack's working line. When the work ends, or you decide not to act, call `slack_pickup` with `done: true`, which puts on `white_check_mark`. Once real work starts, call `slack_stream` with `recipient` set to the requester; its first call posts in the thread and the permission hook checks it like a reply.
 
 A message shows where it stands by one reaction: `eyes` once the daemon has
 read it, `construction` once a session has it and is working, and
@@ -26,7 +26,7 @@ shows in two steps, in every channel and DM:
 2. Only once you decide to do actual work, call `slack_stream` with
    `recipient` set to the person who asked. It adds each step as its own line
    with a spinner and keeps the working line up. Its first call posts in the
-   thread, so it needs a ticket like a reply. Update it as each step starts and
+   thread, so the permission hook checks it like a reply. Update it as each step starts and
    ends, and stop it when the work ends. Slack ended an unfinished stream by
    itself 6 to 11 minutes after it started, seen once: when an update fails
    because the stream has ended, start a new one with the remaining steps.

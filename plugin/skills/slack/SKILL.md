@@ -9,7 +9,7 @@ Prefer `cc-slack` for every post and reaction so the agent acts visibly. The bot
 
 ## Get permission before writing
 
-Read [reference/permission.md](reference/permission.md) for which writes need a ticket and how an approval mints one. Never pass ticket fields yourself; the hook attaches them.
+Read [reference/permission.md](reference/permission.md) for which writes the permission hook checks and how the user approves one. A write takes no permission fields; the hook decides it before it reaches cc-slack.
 
 A user instruction stating what to post and who gets it, typed in the session, sent in their DM with the app, or tapped on a card, approves that one post where it names, for example "tell them ..." or "reply there". Send it in the same turn with no approval card, and never ask again. A hook refusal of it is a hook defect: report it, draw no card, and tell the user only that the post goes out once the fix is installed. Permission to respond to someone in a thread covers later answers to them there.
 

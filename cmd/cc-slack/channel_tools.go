@@ -222,13 +222,6 @@ var (
 			},
 		},
 		{
-			name:        "slack_revoke",
-			description: "Revoke a captain-hook ticket.",
-			op:          opRevoke, failure: actionWrite,
-			properties: map[string]any{"ticket_id": map[string]any{"type": "string"}},
-			required:   []string{"ticket_id"},
-		},
-		{
 			name:        "slack_react",
 			description: "Add an emoji reaction to a message.",
 			op:          opReact, failure: actionReact,

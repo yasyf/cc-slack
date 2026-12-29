@@ -35,8 +35,7 @@ cc-slack login
 cc-slack whoami
 ```
 
-`login` resolves your Slack user from `git config user.email` and needs
-[captain-hook](https://github.com/yasyf/captain-hook) on `PATH`.
+`login` resolves your Slack user from `git config user.email`.
 
 Driving with an agent? Paste this:
 

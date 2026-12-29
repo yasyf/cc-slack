@@ -206,7 +206,7 @@ func incidentDraft(fixes ...string) string {
 func TestSendDrawsADraftsTableAsATableAndKeepsEachListWhole(t *testing.T) {
 	l := startDaemon(t)
 	loggedIn(t, l)
-	l.refused(opSend, l.hooked(opSend, map[string]any{"channel_id": testChannel, "text": incidentDraft("{pr:12|Progress-timed uploads}", "{pr:13|Seek each id}")}), "{pr:12|Progress-timed uploads} is the drive's say syntax, which only say turns into a link")
+	l.refused(opSend, map[string]any{"channel_id": testChannel, "text": incidentDraft("{pr:12|Progress-timed uploads}", "{pr:13|Seek each id}")}, "{pr:12|Progress-timed uploads} is the drive's say syntax, which only say turns into a link")
 	if sent := l.slack.sent(); len(sent) != 0 {
 		t.Fatalf("sent %+v, want the draft holding say syntax refused before it posts", sent)
 	}
@@ -215,7 +215,7 @@ func TestSendDrawsADraftsTableAsATableAndKeepsEachListWhole(t *testing.T) {
 	if runes(draft) <= cardMaxSectionLen {
 		t.Fatalf("draft is %d characters, want it past one section so the old cut falls inside it", runes(draft))
 	}
-	l.post(opSend, map[string]any{"channel_id": testChannel, "text": draft})
+	l.do(opSend, map[string]any{"channel_id": testChannel, "text": draft})
 	sent := l.slack.sent()
 	if len(sent) != 1 || runes(sent[0].text) > cardMaxSectionLen || strings.Contains(sent[0].text, "| Run |") {
 		t.Fatalf("sent %d posts, text %d characters, want one post whose notification text leaves the table out", len(sent), runes(sent[0].text))
@@ -243,14 +243,14 @@ func TestSendReplyAndEditRefuseTheDrivesSaySyntaxOutsideCode(t *testing.T) {
 	loggedIn(t, l)
 	for _, token := range []string{"{pr:54900}", "{card:w-3f2a|the card}", "{order:o785}", "{record:678975}"} {
 		text := "Landed " + token + " this morning."
-		l.refused(opSend, l.hooked(opSend, map[string]any{"channel_id": testChannel, "text": text}), token+" is the drive's say syntax")
-		l.refused(opReply, l.hooked(opReply, map[string]any{"channel_id": testChannel, "thread_ts": testThread, "text": text}), "post it through say")
+		l.refused(opSend, map[string]any{"channel_id": testChannel, "text": text}, token+" is the drive's say syntax")
+		l.refused(opReply, map[string]any{"channel_id": testChannel, "thread_ts": testThread, "text": text}, "post it through say")
 		l.refused(opEdit, map[string]any{"channel_id": testChannel, "ts": testThread, "text": text}, "post it through say")
 	}
 	if sent, edits := l.slack.sent(), l.slack.edited(); len(sent) != 0 || len(edits) != 0 {
 		t.Fatalf("sent %+v, edited %+v, want every say token refused before Slack", sent, edits)
 	}
-	l.post(opSend, map[string]any{"channel_id": testChannel, "text": "say links a PR as `{pr:12|words}`, and an id like {run} stays as written"})
+	l.do(opSend, map[string]any{"channel_id": testChannel, "text": "say links a PR as `{pr:12|words}`, and an id like {run} stays as written"})
 	if sent := l.slack.sent(); len(sent) != 1 {
 		t.Fatalf("sent %d posts, want a say token in a code span and other braces posted", len(sent))
 	}
@@ -264,7 +264,7 @@ func TestSendPastOnePageGoesOnInItsThreadAndAnEditKeepsOneMessage(t *testing.T) 
 		paras = append(paras, fmt.Sprintf("Paragraph %d: %s", i+1, strings.TrimSpace(strings.Repeat("the journal grew past what the upload could carry. ", 5))))
 	}
 	text := strings.Join(paras, "\n\n")
-	l.post(opReply, map[string]any{"channel_id": testChannel, "thread_ts": testThread, "text": text})
+	l.do(opReply, map[string]any{"channel_id": testChannel, "thread_ts": testThread, "text": text})
 	sent := l.slack.sent()
 	if len(sent) < 2 || slices.ContainsFunc(sent, func(p fakePost) bool { return p.threadTS != testThread }) {
 		t.Fatalf("sent %+v, want the reply past one page carried on in its own thread", sent)
@@ -281,7 +281,7 @@ func TestSendPastOnePageGoesOnInItsThreadAndAnEditKeepsOneMessage(t *testing.T) 
 		t.Fatalf("pages read back %d words, want all %d in order", len(got), len(want))
 	}
 
-	l.post(opEdit, map[string]any{"channel_id": testChannel, "thread_ts": testThread, "ts": sent[0].ts, "text": "Where each run stands.\n\n| Run | State |\n|---|---|\n| run_1 | died |\n| run_2 | retrying |"})
+	l.do(opEdit, map[string]any{"channel_id": testChannel, "thread_ts": testThread, "ts": sent[0].ts, "text": "Where each run stands.\n\n| Run | State |\n|---|---|\n| run_1 | died |\n| run_2 | retrying |"})
 	edits := l.slack.edited()
 	if len(edits) != 1 || !strings.Contains(edits[0].blocks, `"type":"table"`) || strings.Contains(edits[0].text, "| run_1 |") {
 		t.Fatalf("edits %+v, want one chat.update drawing the table as a table block", edits)
@@ -292,7 +292,7 @@ func TestATextSharedBesideAFileThatIsNotAnImageStaysAsWritten(t *testing.T) {
 	l := startDaemon(t)
 	loggedIn(t, l)
 	text := "The runs:\n\n| Run | State |\n|---|---|\n| run_1 | died |"
-	l.post(opReply, map[string]any{"channel_id": testChannel, "thread_ts": testThread, "text": text, "files": []string{writeFile(t, "notes.md", "# runs\n")}})
+	l.do(opReply, map[string]any{"channel_id": testChannel, "thread_ts": testThread, "text": text, "files": []string{writeFile(t, "notes.md", "# runs\n")}})
 	if sent := l.slack.sent(); len(sent) != 1 || sent[0].text != text {
 		t.Fatalf("sent %+v, want the share to carry the text as written, since a file share takes plain text only", sent)
 	}

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/slack-go/slack"
@@ -26,6 +27,8 @@ const (
 	actionUsers
 	actionChannels
 )
+
+var maybeApplied = []string{"fatal_error", "internal_error", "request_timeout", "service_unavailable"}
 
 type slackCallError struct {
 	method string
@@ -109,6 +112,24 @@ func fallback(a action, err error) string {
 	default:
 		return fmt.Sprintf("cc-slack can't read this conversation (%s)", code)
 	}
+}
+
+func refusedBySlack(err error) bool {
+	if as, ok := errors.AsType[asUserError](err); ok {
+		return !as.called || refusedBySlack(as.userErr)
+	}
+	if errors.As(err, new(inviteNeededError)) || errors.As(err, new(*slack.RateLimitedError)) {
+		return true
+	}
+	var resp slack.SlackErrorResponse
+	return errors.As(err, &resp) && !slices.Contains(maybeApplied, resp.Err)
+}
+
+func slackFailed(act action, err error) string {
+	if !refusedBySlack(err) {
+		return fallback(act, err)
+	}
+	return fallback(act, err) + "; nothing was sent"
 }
 
 func explained(err error) bool {

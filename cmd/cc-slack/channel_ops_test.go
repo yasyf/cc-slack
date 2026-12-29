@@ -19,25 +19,19 @@ func decodeChange(t *testing.T, reply daemon.Reply) channelResult {
 	return res
 }
 
-func TestChannelChangesRunUnderTheirOwnTicket(t *testing.T) {
+func TestChannelChangesRunWithNoTicket(t *testing.T) {
 	l := startDaemon(t)
 	loggedIn(t, l)
 
-	create := map[string]any{"name": "incident-2026-10-03"}
-	l.refused(opChannelCreate, create, "no ticket covers this create")
-	approved := l.hooked(opChannelCreate, create)
-	made := decodeChange(t, l.do(opChannelCreate, approved))
-	if made.ChannelID != "CNEW1" || made.Permalink != "https://acme.slack.com/archives/CNEW1" || made.TicketID == "" || made.Replayed {
-		t.Fatalf("create = %+v, want CNEW1 created under its ticket", made)
-	}
-	if again := decodeChange(t, l.do(opChannelCreate, approved)); !again.Replayed || again.ChannelID != made.ChannelID {
-		t.Fatalf("repeated create = %+v, want the receipt replayed", again)
+	made := decodeChange(t, l.do(opChannelCreate, map[string]any{"name": "incident-2026-10-03"}))
+	if made.ChannelID != "CNEW1" || made.Permalink != "https://acme.slack.com/archives/CNEW1" {
+		t.Fatalf("create = %+v, want CNEW1 created", made)
 	}
 
-	invited := decodeChange(t, l.post(opChannelInvite, map[string]any{"channel_id": made.ChannelID, "users": []string{"U0SECOND", "U0FIRST"}}))
+	invited := decodeChange(t, l.do(opChannelInvite, map[string]any{"channel_id": made.ChannelID, "users": []string{"U0SECOND", "U0FIRST"}}))
 	topic := "Live doc: https://docs.example.com/incidents/2026-10-03"
-	l.post(opChannelTopic, map[string]any{"channel_id": made.ChannelID, "topic": topic})
-	l.post(opChannelArchive, map[string]any{"url": made.Permalink})
+	l.do(opChannelTopic, map[string]any{"channel_id": made.ChannelID, "topic": topic})
+	l.do(opChannelArchive, map[string]any{"url": made.Permalink})
 
 	created, archived, invites, topics := l.slack.channelChanges()
 	if !slices.Equal(created, []string{"incident-2026-10-03"}) || len(l.slack.createdPrivate()) != 0 || !slices.Equal(archived, []string{made.ChannelID}) {
@@ -53,8 +47,7 @@ func TestChannelJoinAddsTheBotToPublicAndPrivateChannels(t *testing.T) {
 	loggedIn(t, l)
 	user := l.user.as(testUser)
 
-	l.refused(opChannelJoin, map[string]any{"channel_id": testChannel}, "no ticket covers this join")
-	public := decodeChange(t, l.post(opChannelJoin, map[string]any{"channel_id": testChannel}))
+	public := decodeChange(t, l.do(opChannelJoin, map[string]any{"channel_id": testChannel}))
 	if public.ChannelID != testChannel || !slices.Equal(l.slack.joinedChannels(), []string{testChannel}) {
 		t.Fatalf("join = %+v, joined %v, want the bot to join %s itself", public, l.slack.joinedChannels(), testChannel)
 	}
@@ -64,7 +57,7 @@ func TestChannelJoinAddsTheBotToPublicAndPrivateChannels(t *testing.T) {
 
 	const private = "C0PRIVATE1"
 	l.slack.fail("conversations.join", slack.SlackErrorResponse{Err: "method_not_supported_for_channel_type"})
-	added := decodeChange(t, l.post(opChannelJoin, map[string]any{"channel_id": private}))
+	added := decodeChange(t, l.do(opChannelJoin, map[string]any{"channel_id": private}))
 	if _, _, invites, _ := user.channelChanges(); added.ChannelID != private || !slices.Equal(invites[private], []string{"UBOT"}) {
 		t.Fatalf("join = %+v, invites as the user %v, want the bot invited to %s", added, invites, private)
 	}

@@ -105,11 +105,6 @@ func withRequest(ctx context.Context, b opBody) (context.Context, error) {
 	return context.WithValue(ctx, requestCtxKey{}, request{key: b.RequestKey, resend: b.RequestResend, minted: time.UnixMilli(minted)}), nil
 }
 
-func resent(ctx context.Context) bool {
-	r, ok := ctx.Value(requestCtxKey{}).(request)
-	return ok && r.resend
-}
-
 func atStep(ctx context.Context, step string) context.Context {
 	return context.WithValue(ctx, stepCtxKey{}, step)
 }

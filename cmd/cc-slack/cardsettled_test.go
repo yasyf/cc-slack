@@ -516,7 +516,7 @@ func TestPlainWritesDrawNoHiddenComment(t *testing.T) {
 	if strings.Contains(post.text, "442236") || strings.Contains(post.blocks, "442236") {
 		t.Fatalf("a paged status post drew its comment: %+v", post)
 	}
-	l.post(opEdit, map[string]string{"channel_id": testChannel, "ts": "1800000000.000100", "text": "fixed <!-- cci 442236 -->"})
+	l.do(opEdit, map[string]string{"channel_id": testChannel, "ts": "1800000000.000100", "text": "fixed <!-- cci 442236 -->"})
 	if edits := l.slack.edited(); len(edits) != 1 || edits[0].text != "fixed" {
 		t.Fatalf("edits = %+v, want the comment gone", edits)
 	}

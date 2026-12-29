@@ -2,20 +2,20 @@
 
 ## Get permission before writing
 
-When `.cursor/cc-slack.toml` or `.claude/cc-slack.toml` sets `[permissions] enabled = true`, any post, reply, edit, delete, or channel create, archive, invite, topic change, or join requires a captain-hook ticket from the plugin's permission hook. An explicit approval mints it at once: a Yes the user tapped or answered, their words linking the thread, a standing grant for the place, or your own post to edit. Without one, Jev judges the write against the user's own words, their Slack messages included, and their recorded rules, and a refusal names Jev's reason. Reactions, reads, `slack_revoke`, `slack_dm_status` and an edit of your own post in the user's DM or one of their operator channels need no ticket, while `slack_send` and `slack_reply` to the user's DM do. The long-running drive's `say` naming a `channel_id` is judged as `slack_reply` is, and hands the ticket the hook attaches to `cc-slack reply`.
+When `.cursor/cc-slack.toml` or `.claude/cc-slack.toml` sets `[permissions] enabled = true`, the plugin's permission hook checks any post, reply, edit, delete, or channel create, archive, invite, topic change, or join before it reaches cc-slack. An explicit approval allows it at once: a Yes the user tapped or answered, their words linking the thread, a standing grant for the place, or your own post to edit. Without one, Jev judges the write against the user's own words, their Slack messages included, and their recorded rules, and a refusal names Jev's reason. Reactions, reads, `slack_dm_status` and an edit of your own post in the user's DM or one of their operator channels pass unchecked, while `slack_send` and `slack_reply` to the user's DM are checked. The long-running drive's `say` naming a `channel_id` is judged as `slack_reply` is.
 
 A post, reply, edit, delete, or channel create, archive, invite, topic, or
-join goes ahead only when a captain-hook ticket covers its place. This
+join goes ahead only when the hook allows it at its place. This
 plugin's permission hook checks every such write on the cc-slack tools,
 the `cc-slack` CLI, any posting CLI the project's config names, and the
-write tools of any Slack MCP server. An explicit approval mints the
-ticket at once: a Yes the user tapped or answered for this post, their typed
+write tools of any Slack MCP server. An explicit approval allows the
+write at once: a Yes the user tapped or answered for this post, their typed
 words linking this thread, a standing grant for this place, or the agent's
 own post to edit or delete. Without one, Jev judges the write against the
 user's own words, their Slack messages included, and their recorded rules,
-and mints the ticket when they permit it. No other check refuses it.
+and allows it when they permit it. No other check refuses it.
 Reactions, `slack_dm_status`, an edit of the bot's own post in the user's
-DM with the app or one of their operator channels, reads, `slack_revoke`, and `cc-slack apply` need no ticket. Sessions in any other project write without a ticket.
+DM with the app or one of their operator channels, reads, and `cc-slack apply` pass unchecked. Sessions in any other project write unchecked.
 
 ### Opt a project in
 
@@ -38,14 +38,13 @@ flags = ["broadcast"]
 |---|---|
 | `enabled` | Turns on the permission hook and the plain-words warning on posts. Missing or `false` lets every write through. |
 | `proof_channels` | Name patterns of the channels where a post may not ask a person for logs, versions or screenshots and may not tell them their problem is fixed without proof, such as customer channels and an outage channel. A channel shared with another Slack workspace is checked too, so a new customer channel is not missed. A DM, any other channel no pattern names, and a thread we posted are never checked. Missing runs neither check. |
-| `clis` | Other posting CLIs the hook checks, one table each. They spend no ticket, so an approved write goes ahead as written. |
+| `clis` | Other posting CLIs the hook checks, one table each. An approved write goes ahead as written. |
 | `clis.program` | The executable name, as typed in a Bash command. |
 | `clis.verbs` | Each subcommand that writes, mapped to `post`, `edit`, `delete`, `create`, `archive`, `invite`, `topic`, or `join`. |
 | `clis.options` | The long options that take a value, such as `channel`, `thread`, `ts`, `url`, and `text`. |
 | `clis.flags` | The long options that take no value, such as `broadcast`. |
 
-The hook reads the file on every event, and the daemon reads it from the
-writing session's directory on every write, so an edit applies at once.
+The hook reads the file on every event, so an edit applies at once.
 
 When the hook denies a write, it tells you to ask the user and prints the
 question twice: as a cc-present board card to pipe into `cc-present ask -`
@@ -70,12 +69,12 @@ the tap arrives. The card is only for a post the user did not order: a
 denied write they ordered is a hook defect, as the instruction rule below
 says, and draws no card.
 
-A ticket covers one write and its exact retry, for seven days unless revoked;
-permission for one post does not cover the next thing in that thread or DM.
+The hook records each approval in capt-hook, where it covers one write and
+its exact retry for seven days; permission for one post does not cover the next thing in that thread or DM.
 Each later write goes to Jev again, with the same words and rules, unless a
 standing grant names its thread: a post with no question or ask, in a thread an
 answer labelled `slack-grant:<channel>/<thread ts>` or
-`slack-grant:<channel>/threads` grants, mints its ticket at once. A follow-up
+`slack-grant:<channel>/threads` grants, passes at once. A follow-up
 that carries out what they asked and a correction they asked for pass, as does
 an edit or delete of your own post. An ask in a granted thread is judged
 against the grant's words: a question about what was reported there passes,
@@ -88,11 +87,10 @@ back each write Jev judges there. When Jev refuses, the refusal's card opens wit
 A new ask of a person, or any post a lane or root requests that is neither
 their words nor a standing grant's, goes to them as a card first, never to the
 person.
-The hook fails open: a hook error, a missing grant file, an unreadable ticket
-or a timeout warns and lets the write through, and never refuses it. A hook
-that did not run at all, as when capt-hook cannot load it, names no ticket, so
-cc-slack refuses the write, a `slack_*` tool call included, saying the
-permission hook did not run.
+The hook fails open: a hook error, a missing grant file, an unreadable
+record or a timeout warns and lets the write through, and never refuses it. A
+hook that did not run at all, as when capt-hook cannot load it, checks
+nothing, and cc-slack sends the write.
 
 A test post a lane makes in the test channel a user's standing grant names, and
 deletes right after, needs no ask once that user has said so; such a grant is an
@@ -136,11 +134,9 @@ Never ask the user to repeat their words. Permission to respond is permission
 to keep talking: after "you can respond to Priya in that thread", answer her
 first question and every later one there without asking.
 
-Never pass ticket fields on a write. The hook attaches the ticket,
-`ticket_id` on the MCP tools and `--ticket` on the CLI, and the daemon
-spends it with `capt-hook ticket spend` before calling Slack. When Slack
-refuses the write, the daemon releases the ticket, so it covers the retry.
-`slack_revoke(ticket_id)` or `cc-slack revoke <ticket_id>` revokes one;
+A write carries nothing for permission: the hook decides it before the call
+reaches cc-slack, and neither the MCP tools nor the CLI take a permission
+field. The hook keeps its decisions in capt-hook, and
 `capt-hook ticket list --kind slack.write` and `capt-hook ticket show <id>`
 inspect them.
 
@@ -168,7 +164,7 @@ Slack for each write there. A Slack link inside an order names the place it
 means, and Jev reads it so.
 
 Never reply to a `from_claude` message without fresh human direction for
-that response, even under a live ticket. Every engineer's agent uses the
+that response, even when the hook would allow it. Every engineer's agent uses the
 same bot, so two agents could otherwise ping-pong. The daemon never routes
 its own posts back as `from_claude` messages, so a lane's consecutive
 replies need no human turn between them.

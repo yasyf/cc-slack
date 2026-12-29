@@ -428,7 +428,7 @@ func TestAPostInAThreadAnswersEveryReplyAboveItThereAndAPostAsTheHolderAnswersNo
 		t.Fatalf("owed %v, want the answer to clear only the reply above it in its own thread", got)
 	}
 
-	l.post(opReply, map[string]any{"channel_id": testUser, "thread_ts": other, "text": "B is applied."})
+	l.do(opReply, map[string]any{"channel_id": testUser, "thread_ts": other, "text": "B is applied."})
 	if got := owed(); !slices.Equal(got, []string{later}) {
 		t.Fatalf("owed %v, want a reply in the other thread to answer B and the reply written after every post still owed", got)
 	}
