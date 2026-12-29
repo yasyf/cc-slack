@@ -334,7 +334,7 @@ func (c statusCard) checkMirrored(now time.Time, rootOnly bool, tailnet string) 
 }
 
 func (c statusCard) checkOptionRefs() error {
-	if len(c.Options) == 0 || isPiPermissionAsk(c.Waits) {
+	if len(c.Options) == 0 {
 		return nil
 	}
 	shown := []struct{ where, text string }{{"title", c.Title}, {"body", c.Body}}
@@ -460,9 +460,6 @@ func (c statusCard) pictureLines() []cardImage {
 }
 
 func (c statusCard) checkPictureLines(tailnet string) error {
-	if isPiPermissionAsk(c.Waits) {
-		return nil
-	}
 	for _, line := range c.pictureLines() {
 		switch {
 		case line.Title == "":
@@ -475,9 +472,6 @@ func (c statusCard) checkPictureLines(tailnet string) error {
 }
 
 func (c statusCard) checkCharts() error {
-	if isPiPermissionAsk(c.Waits) {
-		return nil
-	}
 	prs := c.allPRs()
 	bodies := make([]string, 0, 1+len(prs))
 	bodies = append(bodies, c.Body)

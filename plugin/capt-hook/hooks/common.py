@@ -112,10 +112,10 @@ def recorded_artifact() -> str | None:
     return target if os.access(target, os.X_OK) else None
 
 
-def call_bin(evt: BaseHookEvent, sub: str, *, timeout: int = 10, payload: dict[str, object] | None = None) -> str | None:
+def call_bin(evt: BaseHookEvent, sub: str, *, timeout: int = 10) -> str | None:
     if daemon_is_down() or not BIN.exists():
         return None
-    raw = json.dumps(evt._raw if payload is None else payload)
+    raw = json.dumps(evt._raw)
     try:
         if artifact := recorded_artifact():
             try:

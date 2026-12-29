@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-const sourceLineBudget = 36139
+const sourceLineBudget = 34911
 
 func TestSourceStaysWithinLineBudget(t *testing.T) {
 	t.Parallel()

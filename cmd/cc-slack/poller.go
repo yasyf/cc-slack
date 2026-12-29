@@ -79,18 +79,17 @@ type poller struct {
 	resweptAt     map[cursorKey]time.Time
 	log           *log.Logger
 
-	mu          sync.Mutex
-	marks       uint64
-	pending     map[cursorKey]uint64
-	since       map[cursorKey]string
-	compact     map[string]transcriptMark
-	swept       time.Time
-	sweepOpen   bool
-	pushed      []pushedMessage
-	taken       map[string]bool
-	edits       map[string]bool
-	left        []string
-	permWaiters map[string]chan waitsAnswer
+	mu        sync.Mutex
+	marks     uint64
+	pending   map[cursorKey]uint64
+	since     map[cursorKey]string
+	compact   map[string]transcriptMark
+	swept     time.Time
+	sweepOpen bool
+	pushed    []pushedMessage
+	taken     map[string]bool
+	edits     map[string]bool
+	left      []string
 }
 
 type messageNudge struct {
