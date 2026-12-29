@@ -19,10 +19,8 @@ import (
 	"github.com/yasyf/cc-interact/cmd"
 	"github.com/yasyf/cc-interact/consume"
 	"github.com/yasyf/cc-interact/daemon"
-	"github.com/yasyf/cc-interact/delivery"
 	"github.com/yasyf/cc-interact/event"
 	"github.com/yasyf/cc-interact/store"
-	"github.com/yasyf/cc-interact/toolserver"
 )
 
 const sentinelType = "test.sentinel"
@@ -52,8 +50,6 @@ func shortHome(t *testing.T) {
 	}
 	t.Setenv("HOME", resolved)
 	t.Setenv("DAEMONKIT_HOME", resolved)
-	t.Setenv(toolserver.ToolsDirEnv, filepath.Join(resolved, "tools"))
-	t.Setenv(delivery.AgentCoreSessionsDirEnv, filepath.Join(resolved, "sessions"))
 }
 
 func startDaemon(t *testing.T, setup ...func(*app)) *liveDaemon {
