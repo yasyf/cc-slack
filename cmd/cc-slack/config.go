@@ -36,6 +36,7 @@ type config struct {
 	Buildkite   *tokenSource    `toml:"buildkite" json:"buildkite,omitempty"`
 	PRLinks     prLinksConfig   `toml:"pr_links" json:"pr_links"`
 	Lanes       lanesConfig     `toml:"lanes" json:"lanes"`
+	Shortcut    shortcutConfig  `toml:"shortcut" json:"shortcut"`
 	Transport   transportConfig `toml:"transport" json:"transport"`
 	OAuth       oauthConfig     `toml:"oauth" json:"oauth"`
 	Cursor      cursorConfig    `toml:"cursor" json:"cursor,omitempty"`
@@ -69,6 +70,10 @@ type prLinksConfig struct {
 	CardChannels   []string `toml:"card_channels" json:"card_channels,omitempty"`
 	CardCommand    []string `toml:"card_command" json:"card_command,omitempty"`
 	PreviewCommand []string `toml:"preview_command" json:"preview_command,omitempty"`
+}
+
+type shortcutConfig struct {
+	Command []string `toml:"command" json:"command,omitempty"`
 }
 
 type permissions struct {
@@ -224,17 +229,20 @@ func (c *config) resolveTokens() error {
 		return err
 	}
 	var err error
-	if c.PRLinks.CardCommand, err = resolveCommand("card_command", c.PRLinks.CardCommand); err != nil {
+	if c.PRLinks.CardCommand, err = resolveCommand("pr_links", "card_command", c.PRLinks.CardCommand); err != nil {
 		return err
 	}
-	if c.PRLinks.PreviewCommand, err = resolveCommand("preview_command", c.PRLinks.PreviewCommand); err != nil {
+	if c.PRLinks.PreviewCommand, err = resolveCommand("pr_links", "preview_command", c.PRLinks.PreviewCommand); err != nil {
 		return err
 	}
-	c.Lanes.HeardCommand, err = resolveCommand("heard_command", c.Lanes.HeardCommand)
+	if c.Lanes.HeardCommand, err = resolveCommand("lanes", "heard_command", c.Lanes.HeardCommand); err != nil {
+		return err
+	}
+	c.Shortcut.Command, err = resolveCommand("shortcut", "command", c.Shortcut.Command)
 	return err
 }
 
-func resolveCommand(name string, command []string) ([]string, error) {
+func resolveCommand(section, name string, command []string) ([]string, error) {
 	if len(command) == 0 {
 		return nil, nil
 	}
@@ -243,7 +251,7 @@ func resolveCommand(name string, command []string) ([]string, error) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("[pr_links] %s: %w", name, err)
+		return nil, fmt.Errorf("[%s] %s: %w", section, name, err)
 	}
 	command[0] = bin
 	return command, nil

@@ -60,14 +60,10 @@ func newApp(newAPI func(token string) slackAPI, alive func(pid int) bool, cache 
 	shortcuts := &shortcutHandler{
 		newAPI:        newAPI,
 		avatar:        avatars.publish,
-		orca:          execOrca,
+		launch:        execShortcutLauncher,
 		http:          &http.Client{Timeout: 10 * time.Second},
 		now:           time.Now,
-		readyWait:     orcaReadyWait,
-		readyPoll:     orcaReadyPoll,
-		createTimeout: orcaCreateTimeout,
-		settleWait:    orcaSettleWait,
-		settlePoll:    orcaSettlePoll,
+		launchTimeout: shortcutLaunchTimeout,
 		log:           log.New(os.Stderr, "["+binaryName+" shortcut] ", log.LstdFlags),
 		inflight:      map[shortcutKey]bool{},
 	}

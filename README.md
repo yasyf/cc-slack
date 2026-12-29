@@ -68,8 +68,9 @@ as steering, the same as a prompt.
 
 ### Open a Slack thread in a fresh workspace
 
-The app's "Open in Claude" message shortcut opens an orca
-workspace on your laptop with Claude already reading the thread.
+The app's "Open in Claude" message shortcut runs the launcher configured under
+`[shortcut] command` to open a workspace on your laptop with an agent already
+reading the thread.
 
 ## Configure it
 
@@ -120,6 +121,12 @@ repos = ["acme/app", "acme/lib"]
 card_channels = ["C0TEAMROOM"]
 card_command = ["lr", "board", "card", "--lane", "pr-cards"]
 preview_command = ["lr", "board", "rows", "--drive", "my-drive", "--all", "--json"]
+
+# Launch a workspace for the "Open in Claude" message shortcut.
+# Reads JSON on stdin ({repo, name, prompt, channel, ts, thread_ts, dm_ts, permalink})
+# and prints JSON on stdout ({id, path, reused?, note?}).
+[shortcut]
+command = ["my-workspace-launcher"]
 ```
 
 Your pick on a question card goes to `card_command` before it reaches the session that posted the card,
