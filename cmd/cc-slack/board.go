@@ -59,7 +59,7 @@ func presentSync(ctx context.Context, from origin, session, event string, payloa
 	}
 	c := exec.CommandContext(ctx, bin, "slack-sync", event, "--session", session) //nolint:gosec // G204: argv to the cc-present binary on PATH, never a shell
 	c.Stdin = bytes.NewReader(mustJSON(payload))
-	c.Env, c.Dir = append(slices.Clip(from.env), "CLAUDE_CODE_SESSION_ID="+session), from.dir
+	c.Env, c.Dir = from.env, from.dir
 	if out, err := c.CombinedOutput(); err != nil {
 		return fmt.Errorf("%s slack-sync %s: %w: %s", presentBinary, event, err, clip(string(out)))
 	}

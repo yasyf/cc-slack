@@ -12,17 +12,17 @@ func TestALineThatWaitsOnYouLinksItsCardOrIsRefused(t *testing.T) {
 	c := postWaiting(t, l, mergeCard())
 	posts := len(l.slack.sent())
 
-	_, err := invoke(l.ctx, l.deps, testSession, "/any", opDMStatus, mustJSON(map[string]any{"text": "The Hima fix waits on your pick."}))
-	if err == nil || !strings.Contains(err.Error(), `"The Hima fix waits on your pick"`) || !strings.Contains(err.Error(), "cc-slack drive-cards") {
+	_, err := invoke(l.ctx, l.deps, testSession, "/any", opDMStatus, mustJSON(map[string]any{"text": "The cache fix waits on your pick."}))
+	if err == nil || !strings.Contains(err.Error(), `"The cache fix waits on your pick"`) || !strings.Contains(err.Error(), "cc-slack drive-cards") {
 		t.Fatalf("a line that waits on him with no card: %v, want it refused naming the sentence and the card to add", err)
 	}
 	if len(l.slack.sent()) != posts {
 		t.Fatalf("a refused line posted %d messages", len(l.slack.sent())-posts)
 	}
 
-	l.refused(opDMStatus, map[string]any{"text": "The Hima fix waits on your pick: " + c.url()}, cardLinkNamed)
-	l.refused(opDMStatus, map[string]any{"text": "The Hima fix waits on your pick: <" + c.url() + "|" + c.url() + ">"}, cardLinkNamed)
-	l.do(opDMStatus, map[string]any{"text": "The Hima fix waits on your pick: <" + c.url() + "|the card>"})
+	l.refused(opDMStatus, map[string]any{"text": "The cache fix waits on your pick: " + c.url()}, cardLinkNamed)
+	l.refused(opDMStatus, map[string]any{"text": "The cache fix waits on your pick: <" + c.url() + "|" + c.url() + ">"}, cardLinkNamed)
+	l.do(opDMStatus, map[string]any{"text": "The cache fix waits on your pick: <" + c.url() + "|the card>"})
 	sent := l.slack.sent()[posts:]
 	if len(sent) != 1 || sent[0].unfurlLinks != "true" || sent[0].blocks != "" {
 		t.Fatalf("posts = %+v, want the line alone, unfurling the card it links", sent)
@@ -51,7 +51,7 @@ func TestADrivesSayPostLeavesItsWaitsLineToTheDrivesJudge(t *testing.T) {
 
 func TestWaitsOnYouReadsPlainVariantsAndLeavesOtherLines(t *testing.T) {
 	cases := map[string]bool{
-		"The Hima fix waits on your pick.":           true,
+		"The cache fix waits on your pick.":          true,
 		"Still waiting on you to pick a route.":      true,
 		"This one needs your tap before it lands.":   true,
 		"Blocked on your approval.":                  true,
@@ -129,7 +129,7 @@ func TestWaitsAtGateMatchesEachGatePhraseAndAllowsClearedOrCardedLines(t *testin
 		{"passed clears gate", "The eng approval gate passed for build 22900", false, false},
 		{"unblocked clears gate", "The approval step is unblocked for build 22900.", false, false},
 		{"done clears gate", "Security sign-off is done.", false, false},
-		{"open card allows gate line", "Its build waits at the eng approval gate: <https://acme.slack.com/archives/D0C4HQWPLCC/p1794277125284779|the deploy card>", false, false},
+		{"open card allows gate line", "Its build waits at the eng approval gate: <https://acme.slack.com/archives/D0123ABCDE/p1794277125284779|the deploy card>", false, false},
 		{"PR URL alone does not exempt gate", "Its build waits at the eng approval gate: <https://github.com/acme/app/pull/41|#41>", true, true},
 		{"phrase waits at", "The deploy waits at prod.", false, true},
 		{"phrase blocked at", "The deploy is blocked at staging.", false, true},

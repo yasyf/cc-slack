@@ -39,7 +39,7 @@ func claimPostedThread(ctx context.Context, from origin, session string, op daem
 	ctx, cancel := context.WithTimeout(ctx, cciClaimTimeout)
 	defer cancel()
 	c := exec.CommandContext(ctx, bin, "claim", "--thread", thread, "--rel", "posted") //nolint:gosec // G204: argv to the cci binary on PATH, never a shell
-	c.Env, c.Dir = append(slices.Clip(from.env), "CLAUDE_CODE_SESSION_ID="+session), from.dir
+	c.Env, c.Dir = append(slices.Clip(from.env), "CCI_SESSION_ID="+session), from.dir
 	c.WaitDelay = time.Second
 	if out, err := c.CombinedOutput(); err != nil {
 		return fmt.Errorf("cci claim --thread %s: %w: %s", thread, err, clip(string(out)))

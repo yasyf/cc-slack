@@ -193,16 +193,16 @@ func TestAnswerCacheWatchRefreshesChangedStoreInBackground(t *testing.T) {
 		calls.Add(1)
 		if version.Load() == 1 {
 			return json.Marshal([]map[string]any{
-				{"id": "a1", "title": "v1", "body": "C0CQ9RV3JKV", "updated_at": "2026-10-16T20:16:11Z", "tags": []string{"from:owner"}},
+				{"id": "a1", "title": "v1", "body": "C0123ABCDE", "updated_at": "2026-10-16T20:16:11Z", "tags": []string{"from:owner"}},
 			})
 		}
 		return json.Marshal([]map[string]any{
-			{"id": "a1", "title": "v1", "body": "C0CQ9RV3JKV", "updated_at": "2026-10-16T20:16:11Z", "tags": []string{"from:owner"}},
-			{"id": "a2", "title": "v2", "body": "C0CQ9RV3JKV", "updated_at": "2026-10-16T20:16:12Z", "tags": []string{"from:owner"}},
+			{"id": "a1", "title": "v1", "body": "C0123ABCDE", "updated_at": "2026-10-16T20:16:11Z", "tags": []string{"from:owner"}},
+			{"id": "a2", "title": "v2", "body": "C0123ABCDE", "updated_at": "2026-10-16T20:16:12Z", "tags": []string{"from:owner"}},
 		})
 	}
 
-	if got, err := c.forChannel(t.Context(), repo, "C0CQ9RV3JKV"); err != nil || len(got) != 1 {
+	if got, err := c.forChannel(t.Context(), repo, "C0123ABCDE"); err != nil || len(got) != 1 {
 		t.Fatalf("initial forChannel = %d, err=%v; want 1", len(got), err)
 	}
 
@@ -230,7 +230,7 @@ func TestAnswerCacheWatchRefreshesChangedStoreInBackground(t *testing.T) {
 		t.Fatalf("watcher did not refresh changed store (calls = %d)", calls.Load())
 	}
 	before := calls.Load()
-	got, err := c.forChannel(t.Context(), repo, "C0CQ9RV3JKV")
+	got, err := c.forChannel(t.Context(), repo, "C0123ABCDE")
 	if err != nil {
 		t.Fatal(err)
 	}

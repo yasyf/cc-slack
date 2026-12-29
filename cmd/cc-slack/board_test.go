@@ -24,7 +24,7 @@ func fakePresent(t *testing.T) string {
 	t.Helper()
 	bin := t.TempDir()
 	calls := filepath.Join(bin, "calls")
-	body := "#!/bin/sh\n{ echo \"$CLAUDE_CODE_SESSION_ID $*\"; cat; echo; } >> '" + calls + "'\n"
+	body := "#!/bin/sh\n{ echo \"$*\"; cat; echo; } >> '" + calls + "'\n"
 	if err := os.WriteFile(filepath.Join(bin, presentBinary), []byte(body), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -552,7 +552,7 @@ func TestWaitingCardsTellTheBoardOnPostAndOnASlackAnswer(t *testing.T) {
 	c := postWaiting(t, l, card)
 	got := presentCalls(t, calls)
 	for _, part := range []string{
-		testSession + " slack-sync posted --session " + testSession, `"waits":"step-4:deploy"`, `"options":["Hold","Merge"]`,
+		"slack-sync posted --session " + testSession, `"waits":"step-4:deploy"`, `"options":["Hold","Merge"]`,
 		`"prs":[{"repo":"acme/app","number":41}]`,
 		`"recommended":"Hold"`, `"permalink":` + string(mustJSON(c.id.permalink(c.id.DMChannelID, c.ts, c.thread))),
 	} {
@@ -566,7 +566,7 @@ func TestWaitingCardsTellTheBoardOnPostAndOnASlackAnswer(t *testing.T) {
 		ActionTS: fmt.Sprintf("%d.000100", time.Now().Unix()), Seq: "001800000100000-abcd0400"}
 	l.tap(c.id, push)
 	got = strings.TrimPrefix(presentCalls(t, calls), got)
-	if !strings.Contains(got, testSession+" slack-sync answered --session "+testSession) || !strings.Contains(got, `"waits":"step-4:deploy"`) || !strings.Contains(got, `"label":"Hold"`) {
+	if !strings.Contains(got, "slack-sync answered --session "+testSession) || !strings.Contains(got, `"waits":"step-4:deploy"`) || !strings.Contains(got, `"label":"Hold"`) {
 		t.Fatalf("cc-present calls after the tap %q, want the answer sent to the board", got)
 	}
 	card.Waits, card.Refs = "step-5:release", nil
@@ -1395,7 +1395,7 @@ func TestUndoInsideWindowRedrawsCardOpenAndTellsTheBoard(t *testing.T) {
 			t.Fatalf("card edits after tap = %v, want collapsed card with Undo", editsAfterTap)
 		}
 		beforeUndo := presentCalls(t, calls)
-		if !strings.Contains(beforeUndo, testSession+" slack-sync answered --session "+testSession) {
+		if !strings.Contains(beforeUndo, "slack-sync answered --session "+testSession) {
 			t.Fatalf("cc-present calls after tap = %q, want answered", beforeUndo)
 		}
 
@@ -1421,7 +1421,7 @@ func TestUndoInsideWindowRedrawsCardOpenAndTellsTheBoard(t *testing.T) {
 		}
 		got := strings.TrimPrefix(presentCalls(t, calls), beforeUndo)
 		for _, part := range []string{
-			testSession + " slack-sync undone --session " + testSession,
+			"slack-sync undone --session " + testSession,
 			`"waits":"` + card.Waits + `"`,
 			`"label":"Hold"`,
 			`"permalink":` + string(mustJSON(c.url())),
@@ -1458,7 +1458,7 @@ func TestUndoInsideWindowRedrawsCardOpenAndTellsTheBoard(t *testing.T) {
 			Value:    card.Waits,
 			ActionTS: fmt.Sprintf("%d.000400", clock.now().Unix()), Seq: "001800000100000-abcf1004",
 		})
-		if after := strings.TrimPrefix(presentCalls(t, calls), beforeUndo); !strings.Contains(after, testSession+" slack-sync undone --session "+testSession) || !strings.Contains(after, `"waits":"`+card.Waits+`"`) {
+		if after := strings.TrimPrefix(presentCalls(t, calls), beforeUndo); !strings.Contains(after, "slack-sync undone --session "+testSession) || !strings.Contains(after, `"waits":"`+card.Waits+`"`) {
 			t.Fatalf("ended-session Undo calls = %q, want undone sent to posting session", after)
 		}
 	})

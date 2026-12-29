@@ -465,8 +465,8 @@ func TestPermissionCardSpeaksInWords(t *testing.T) {
 	plain := statusCard{
 		Status: "needs_you", Title: "Post this in the #alerts thread the alert bot started?", Waits: "slack-e11b7b897370",
 		Body: "Why: the alert bot's thread still says investigating, and the likely cause is in.\n" +
-			"Where: the #alerts thread the alert bot started at 6:42pm: runners refusing runs on the GOVERNANCE cluster\n\n" +
-			"Thanks <@U0DANA00001>, the cause is in <https://acme.slack.com/archives/C0C5SEUJK5L/p1793760152086369|the alert thread>.",
+			"Where: the #alerts thread the alert bot started at 6:42pm: runners refusing runs on the PRIMARY cluster\n\n" +
+			"Thanks <@U0DANA00001>, the cause is in <https://acme.slack.com/archives/C0123ABCDE/p1793760152086369|the alert thread>.",
 		Options: []string{"Yes", "No"}, Recommended: "Yes",
 	}
 	if err := plain.check(time.Now(), false, ""); err != nil {
@@ -476,12 +476,12 @@ func TestPermissionCardSpeaksInWords(t *testing.T) {
 		title, body string
 		fix         string
 	}{
-		"channel id":   {"Post this in C0C5SEUJK5L?", plain.Body, "name the channel as #name"},
+		"channel id":   {"Post this in C0123ABCDE?", plain.Body, "name the channel as #name"},
 		"thread ts":    {"Post this in #alerts, thread 1793760152.086369?", plain.Body, "who started the thread"},
 		"session hash": {plain.Title, "Why: session 144ffadb3d797d00 asked for it.", "say what it stands for"},
-		"lane name":    {plain.Title, "Why: bugs-comms-2 owes the thread an update.", "what that agent is doing"},
+		"lane name":    {plain.Title, "Why: alpha-worker-2 owes the thread an update.", "what that agent is doing"},
 	} {
-		for _, waits := range []string{plain.Waits, "slack:C0C5SEUJK5L:1793760152.086369:e11b7b897370"} {
+		for _, waits := range []string{plain.Waits, "slack:C0123ABCDE:1793760152.086369:e11b7b897370"} {
 			card := plain
 			card.Title, card.Body, card.Waits = tc.title, tc.body, waits
 			if err := card.check(time.Now(), false, ""); err == nil || !strings.Contains(err.Error(), tc.fix) {
@@ -490,7 +490,7 @@ func TestPermissionCardSpeaksInWords(t *testing.T) {
 		}
 	}
 	other := plain
-	other.Title, other.Waits = "Post this in C0C5SEUJK5L, thread 1793760152.086369?", "step-3:merge"
+	other.Title, other.Waits = "Post this in C0123ABCDE, thread 1793760152.086369?", "step-3:merge"
 	if err := other.check(time.Now(), false, ""); err != nil {
 		t.Fatalf("only a permission card is held to plain words: %v", err)
 	}
@@ -550,11 +550,11 @@ func TestACardNamesEachOptionInWordsNeverByNumberOrPosition(t *testing.T) {
 }
 
 func TestACardListsLongOptionsOnceEachBesideItsOwnButton(t *testing.T) {
-	long := []string{"Cap the run search at 200 sessions and drop the rest", "Run the whole search tonight on the pass box", "Skip the search and ship the fix as is"}
+	long := []string{"Cap the run search at 200 sessions and drop the rest", "Run the whole search tonight on the build box", "Skip the search and ship the fix as is"}
 	card := statusCard{Status: "needs_you", Title: "How should the run search pay for itself?", Options: long, Recommended: long[1], Waits: "cost-pick"}
 	at := time.Date(2026, 11, 4, 5, 30, 0, 0, time.UTC)
 	blocks := card.replyBlocks(cardView{at: at, now: at})
-	for _, want := range []string{"*1. Run the whole search tonight on the pass box* _(Recommended)_", "*2. Cap the run search at 200 sessions and drop the rest*", "*3. Skip the search and ship the fix as is*"} {
+	for _, want := range []string{"*1. Run the whole search tonight on the build box* _(Recommended)_", "*2. Cap the run search at 200 sessions and drop the rest*", "*3. Skip the search and ship the fix as is*"} {
 		if got := blocksJSON(t, blocks); !strings.Contains(got, want) {
 			t.Fatalf("blocks %s, want every option in full, numbered in button order, the recommendation marked", got)
 		}
