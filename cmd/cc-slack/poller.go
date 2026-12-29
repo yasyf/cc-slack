@@ -266,9 +266,11 @@ func (p *poller) isPending(key cursorKey) bool {
 	return ok
 }
 
-func (p *poller) settle(key cursorKey) {
+func (p *poller) settle(key cursorKey, mark uint64) {
 	p.mu.Lock()
-	delete(p.pending, key)
+	if p.pending[key] == mark {
+		delete(p.pending, key)
+	}
 	p.mu.Unlock()
 }
 
@@ -418,6 +420,26 @@ func (p *poller) run(ctx context.Context) {
 	}
 }
 
+func (p *poller) reconcileIfDue(ctx context.Context, db *sql.DB, api slackAPI, id identity) error {
+	if now := p.now(); now.Sub(p.resweepAt) >= resweepEvery {
+		p.resweepAt = now
+		p.reconcile.Store(true)
+	}
+	if !p.reconcile.Swap(false) {
+		return nil
+	}
+	full := p.reconcileFull.Swap(false)
+	watches, _, err := p.liveWatches(ctx, db, id)
+	if err == nil {
+		err = p.reconcileOperators(ctx, db, api, id, watches, full)
+	}
+	if err != nil {
+		p.reconcile.Store(true)
+		p.reconcileFull.Store(full)
+	}
+	return err
+}
+
 func (p *poller) tick(ctx context.Context) (time.Time, error) {
 	db := p.plane.DB()
 	id, err := loadIdentity(ctx, db)
@@ -427,6 +449,11 @@ func (p *poller) tick(ctx context.Context) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, err
 	}
+	api := p.newAPI(id.Token)
+	if err := p.reconcileIfDue(ctx, db, api, id); err != nil {
+		return time.Time{}, err
+	}
+	seen, since := p.pendingMarks()
 	watches, takeDue, err := p.liveWatches(ctx, db, id)
 	if err != nil {
 		return time.Time{}, err
@@ -436,20 +463,6 @@ func (p *poller) tick(ctx context.Context) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, err
 	}
-	api := p.newAPI(id.Token)
-	if now := p.now(); now.Sub(p.resweepAt) >= resweepEvery {
-		p.resweepAt = now
-		p.reconcile.Store(true)
-	}
-	if p.reconcile.Swap(false) {
-		full := p.reconcileFull.Swap(false)
-		if err := p.reconcileOperators(ctx, db, api, id, watches, full); err != nil {
-			p.reconcile.Store(true)
-			p.reconcileFull.Store(full)
-			return time.Time{}, err
-		}
-	}
-	seen, since := p.pendingMarks()
 	bound, err := p.threads.bound(ctx, id.DMChannelID, dmThreadKeys(id.DMChannelID, seen))
 	if err != nil {
 		return time.Time{}, err
@@ -459,7 +472,7 @@ func (p *poller) tick(ctx context.Context) (time.Time, error) {
 	settled, done := drainable(ctx, drainGrace)
 	defer done()
 	p.takeAllPushed(settled, db, api, id, groups)
-	next, err := p.pollGroups(ctx, settled, db, api, id, groups)
+	next, err := p.pollGroups(ctx, settled, db, api, id, groups, seen)
 	if err != nil {
 		return next, err
 	}
@@ -1106,14 +1119,15 @@ func (g cursorGroup) toChannelHolder(watching []watch) []watch {
 	return slices.DeleteFunc(slices.Clone(watching), func(w watch) bool { return w.Kind == kindChannel && w.ID != g.owner.ID })
 }
 
-func (p *poller) pollGroups(ctx, settled context.Context, db *sql.DB, api slackAPI, id identity, groups []cursorGroup) (time.Time, error) {
+func (p *poller) pollGroups(ctx, settled context.Context, db *sql.DB, api slackAPI, id identity, groups []cursorGroup, seen map[cursorKey]uint64) (time.Time, error) {
 	now := p.now()
 	var next time.Time
 	for _, g := range groups {
 		if err := ctx.Err(); err != nil {
 			return next, err
 		}
-		if !p.isPending(g.key) {
+		mark, ok := seen[g.key]
+		if !ok {
 			continue
 		}
 		c, err := groupCursor(ctx, db, g)
@@ -1124,7 +1138,7 @@ func (p *poller) pollGroups(ctx, settled context.Context, db *sql.DB, api slackA
 			next = earliest(next, due)
 			continue
 		}
-		p.settle(g.key)
+		p.settle(g.key, mark)
 		c, err = p.poll(settled, db, api, id.at(g.key.channelID), g, c)
 		if err != nil {
 			p.mark(g.key)

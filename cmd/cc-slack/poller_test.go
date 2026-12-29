@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1421,5 +1423,62 @@ func TestASweepRereadsAnActiveWatchAtMostEveryTenMinutesAndNeverAnIdleOne(t *tes
 	f.tick()
 	if r := f.slack.callCount(methodReplies) - calls; r != 0 {
 		t.Fatalf("replies calls = %d on a thread idle over a day, want none", r)
+	}
+}
+
+type midPassHistory struct {
+	slackAPI
+	once    sync.Once
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (m *midPassHistory) GetConversationHistoryContext(ctx context.Context, params *slack.GetConversationHistoryParameters) (*slack.GetConversationHistoryResponse, error) {
+	m.once.Do(func() {
+		close(m.entered)
+		<-m.release
+	})
+	return m.slackAPI.GetConversationHistoryContext(ctx, params)
+}
+
+func TestReplyUnderADMThreadWatchedMidPassReachesTheSession(t *testing.T) {
+	f := newFixture(t)
+	dm := f.id.DMChannelID
+	prior := "1800000001.000000"
+	if _, _, err := insertWatch(f.ctx, f.db(), testSubject, agent.TopLevel, kindThread, dm, prior, prior, f.now); err != nil {
+		t.Fatal(err)
+	}
+	hook := &midPassHistory{slackAPI: f.poller.newAPI(f.id.Token), entered: make(chan struct{}), release: make(chan struct{})}
+	f.poller.newAPI = func(string) slackAPI { return hook }
+
+	tickDone := make(chan error, 1)
+	go func() {
+		_, err := f.poller.tick(f.ctx)
+		tickDone <- err
+	}()
+	<-hook.entered
+
+	thread, replyTS := "1800000002.000000", "1800000002.000001"
+	_, watchErr := f.app.watchPostThread(f.ctx, f.db(), testSubject, dm, thread, thread)
+	if watchErr == nil {
+		f.slack.add(dm, slack.Message{Msg: slack.Msg{Timestamp: replyTS, ThreadTimestamp: thread, User: testUser, Text: "which model was that?"}})
+		f.poller.nudged(messageNudge{Channel: dm, TS: replyTS, ThreadTS: thread})
+	}
+	close(hook.release)
+
+	tickErr := <-tickDone
+	if watchErr != nil {
+		t.Fatal(watchErr)
+	}
+	if tickErr != nil {
+		t.Fatal(tickErr)
+	}
+	f.tick()
+
+	if len(f.plane.directives) != 1 || !strings.Contains(f.plane.directives[0].text, "which model was that?") {
+		t.Fatalf("directives = %+v, want the reply under the thread watched mid-pass", f.plane.directives)
+	}
+	if got := f.slack.reactedTo(replyTS); !slices.Contains(got, pickupReaction) {
+		t.Fatalf("reactions on %s = %v, want %s", replyTS, got, pickupReaction)
 	}
 }
