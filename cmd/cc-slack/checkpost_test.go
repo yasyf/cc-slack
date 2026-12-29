@@ -56,22 +56,22 @@ func TestCheckPostFlagsABadPostAndPassesACleanOneWithTheScriptsExitStatus(t *tes
 	}{
 		"bad":                 {"Hi Sam, I rolled restate to 06ca99cdcd.", 1, []string{"plain-name 'Hi Sam'", "commit-sha '06ca99cdcd'"}},
 		"clean":               {"The release is live, and every chat opens again.", 0, nil},
-		"waits with no card":  {"The Hima fix waits on your pick.", 1, []string{`waits-without-card "The Hima fix waits on your pick"`}},
-		"waits with its card": {"The Hima fix waits on your pick: <https://acme.slack.com/archives/D0C4HQWPLCC/p1794277125284779|the Hima card>", 0, nil},
-		"tap with its PR":     {"The Hima fix waits on your tap: <https://github.com/acme/app/pull/41|the Hima fix>", 0, nil},
-		"pick with only a PR": {"The Hima fix waits on your pick: <https://github.com/acme/app/pull/41|the Hima fix>", 1, []string{`waits-without-card "The Hima fix waits on your pick: the Hima fix"`}},
-		"pick not made yet":   {"The Hima fix is a recommendation you have not picked yet.", 1, []string{`waits-without-card "The Hima fix is a recommendation you have not picked yet"`}},
+		"waits with no card":  {"The cache fix waits on your pick.", 1, []string{`waits-without-card "The cache fix waits on your pick"`}},
+		"waits with its card": {"The cache fix waits on your pick: <https://acme.slack.com/archives/D0123ABCDE/p1794277125284779|the cache card>", 0, nil},
+		"tap with its PR":     {"The cache fix waits on your tap: <https://github.com/acme/app/pull/41|the cache fix>", 0, nil},
+		"pick with only a PR": {"The cache fix waits on your pick: <https://github.com/acme/app/pull/41|the cache fix>", 1, []string{`waits-without-card "The cache fix waits on your pick: the cache fix"`}},
+		"pick not made yet":   {"The cache fix is a recommendation you have not picked yet.", 1, []string{`waits-without-card "The cache fix is a recommendation you have not picked yet"`}},
 		"gate with no card":   {"Its build waits at the eng approval gate: <build 22900>", 1, []string{`waits-without-card "Its build waits at the eng approval gate:"`, "done, passed or unblocked"}},
-		"gate with its card":  {"Its build waits at the eng approval gate: <https://acme.slack.com/archives/D0C4HQWPLCC/p1794277125284779|the deploy card>", 0, nil},
-		"gate with only a PR": {"Its build waits at the eng approval gate: <https://github.com/acme/app/pull/41|the Hima fix>", 1, []string{`waits-without-card "Its build waits at the eng approval gate: the Hima fix"`, "done, passed or unblocked"}},
+		"gate with its card":  {"Its build waits at the eng approval gate: <https://acme.slack.com/archives/D0123ABCDE/p1794277125284779|the deploy card>", 0, nil},
+		"gate with only a PR": {"Its build waits at the eng approval gate: <https://github.com/acme/app/pull/41|the cache fix>", 1, []string{`waits-without-card "Its build waits at the eng approval gate: the cache fix"`, "done, passed or unblocked"}},
 		"gate passed":         {"The eng approval gate passed for <https://buildkite.com/acme/app/builds/22900|the deploy build>.", 0, nil},
 		"gate unblocked":      {"The approval step is unblocked.", 0, nil},
 		"gate done":           {"Security sign-off is done.", 0, nil},
 		"waits on CI":         {"The deploy waits on CI.", 0, nil},
-		"bare card link": {"The Hima fix waits on your pick: <https://acme.slack.com/archives/D0C4HQWPLCC/p1794277125284779>", 1,
-			[]string{`raw-card-link "https://acme.slack.com/archives/D0C4HQWPLCC/p1794277125284779"`}},
-		"card link as its own label": {"The Hima fix waits on your pick: <https://acme.slack.com/archives/D0C4HQWPLCC/p1794277125284779|acme.slack.com/archives/D0C4HQWPLCC/p1794277125284779>", 1,
-			[]string{`raw-card-link "https://acme.slack.com/archives/D0C4HQWPLCC/p1794277125284779"`}},
+		"bare card link": {"The cache fix waits on your pick: <https://acme.slack.com/archives/D0123ABCDE/p1794277125284779>", 1,
+			[]string{`raw-card-link "https://acme.slack.com/archives/D0123ABCDE/p1794277125284779"`}},
+		"card link as its own label": {"The cache fix waits on your pick: <https://acme.slack.com/archives/D0123ABCDE/p1794277125284779|acme.slack.com/archives/D0123ABCDE/p1794277125284779>", 1,
+			[]string{`raw-card-link "https://acme.slack.com/archives/D0123ABCDE/p1794277125284779"`}},
 		"six cards on one line":       {"Tonight: " + strings.Join(dmCardLinks(6), ", "), 1, []string{"1:1 links-past-five: line 1 links 6 Slack messages"}},
 		"six cards a line each":       {strings.Join(dmCardLinks(6), "\n"), 0, nil},
 		"six cards in a table row":    {"| When | Cards |\n|---|---|\n| tonight | " + strings.Join(dmCardLinks(6), " ") + " |", 0, nil},
@@ -199,7 +199,7 @@ func TestWallsCountSentencesOnlyInProseAsCCSlackDrawsIt(t *testing.T) {
 func dmCardLinks(n int) []string {
 	links := make([]string, n)
 	for i := range links {
-		links[i] = fmt.Sprintf("<https://acme.slack.com/archives/D0C4HQWPLCC/p17942771252847%02d|card %d>", i, i+1)
+		links[i] = fmt.Sprintf("<https://acme.slack.com/archives/D0123ABCDE/p17942771252847%02d|card %d>", i, i+1)
 	}
 	return links
 }

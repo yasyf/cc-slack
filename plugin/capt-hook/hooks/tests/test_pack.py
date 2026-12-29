@@ -512,10 +512,10 @@ class PackTest(unittest.TestCase):
 
     def test_judge_allows_when_sure_refuses_when_sure_and_fails_open_otherwise(self) -> None:
         item = Evidence(id="words:a1", source="prompt", quote="post the update")
-        evt = slack_send({"channel_id": "C0CQ9RV3JKV", "text": "Update ready."})
+        evt = slack_send({"channel_id": "C0123ABCDE", "text": "Update ready."})
         write = sys.modules[f"{self.package}.writes"].pending(evt)[0]
-        ctx = self.permission.context_of(evt, write, self.permission.Conversation("C0CQ9RV3JKV", ""))
-        ctx.facts[self.permission.ChannelRead] = self.permission.ChannelRead({"id": "C0CQ9RV3JKV", "name": "storage-v2-planning"})
+        ctx = self.permission.context_of(evt, write, self.permission.Conversation("C0123ABCDE", ""))
+        ctx.facts[self.permission.ChannelRead] = self.permission.ChannelRead({"id": "C0123ABCDE", "name": "project-planning"})
         rule = self.permission.Judged(over=())
 
         def judged(answer: LabelAnswer | Refused) -> Verdict:
@@ -538,11 +538,11 @@ class PackTest(unittest.TestCase):
                 judged(answer)
 
     def test_judge_context_builds_named_fields_and_permits_question(self) -> None:
-        evt = slack_send({"channel_id": "C0CQ9RV3JKV", "text": "Update ready.", "no_watch": True})
+        evt = slack_send({"channel_id": "C0123ABCDE", "text": "Update ready.", "no_watch": True})
         write = sys.modules[f"{self.package}.writes"].pending(evt)[0]
-        conv = self.permission.Conversation("C0CQ9RV3JKV", "")
+        conv = self.permission.Conversation("C0123ABCDE", "")
         ctx = self.permission.context_of(evt, write, conv)
-        ctx.facts[self.permission.ChannelRead] = self.permission.ChannelRead({"id": "C0CQ9RV3JKV", "name": "storage-v2-planning"})
+        ctx.facts[self.permission.ChannelRead] = self.permission.ChannelRead({"id": "C0123ABCDE", "name": "project-planning"})
         said_at = datetime(2026, 12, 9, 17, 15, tzinfo=UTC)
         items = [
             Evidence(id="words:a1", source="prompt", quote="post the update", said_at=said_at),
@@ -552,7 +552,7 @@ class PackTest(unittest.TestCase):
         self.assertEqual(set(state), {"rules", "write", "evidence"})
         self.assertEqual(
             state["write"],
-            {"destination": "#storage-v2-planning (C0CQ9RV3JKV)", "verb": "post", "channel": "C0CQ9RV3JKV", "text": "Update ready."},
+            {"destination": "#project-planning (C0123ABCDE)", "verb": "post", "channel": "C0123ABCDE", "text": "Update ready."},
         )
         self.assertEqual(
             state["evidence"],
@@ -566,11 +566,11 @@ class PackTest(unittest.TestCase):
 
     def test_decide_calls_jev_and_fails_open_on_timeout_or_error(self) -> None:
         item = Evidence(id="words:a1", source="prompt", quote="post the update")
-        evt = slack_send({"channel_id": "C0CQ9RV3JKV", "text": "Update ready."})
+        evt = slack_send({"channel_id": "C0123ABCDE", "text": "Update ready."})
         write = sys.modules[f"{self.package}.writes"].pending(evt)[0]
-        conv = self.permission.Conversation("C0CQ9RV3JKV", "")
+        conv = self.permission.Conversation("C0123ABCDE", "")
         ctx = self.permission.context_of(evt, write, conv)
-        ctx.facts[self.permission.ChannelRead] = self.permission.ChannelRead({"id": "C0CQ9RV3JKV", "name": "storage-v2-planning"})
+        ctx.facts[self.permission.ChannelRead] = self.permission.ChannelRead({"id": "C0123ABCDE", "name": "project-planning"})
         rule = self.permission.Judged(over=())
         for exc in (TimeoutError("no jev decision within 5s"), DecideError(503, "unavailable")):
             with self.subTest(type(exc).__name__):

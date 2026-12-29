@@ -28,7 +28,7 @@ func TestVoiceFormat(t *testing.T) {
 		{"few words stay beside number", "<https://github.com/acme/app/pull/7|reads old journals> is up", "<https://github.com/acme/app/pull/7|#7 reads old journals> is up"},
 		{"number label kept", "<https://github.com/acme/app/pull/7|#7 the fix>", "<https://github.com/acme/app/pull/7|#7 the fix>"},
 		{"bare link gets a label", "see https://github.com/acme/app/pull/12 now", "see <https://github.com/acme/app/pull/12|#12> now"},
-		{"the writer's own words after the number stay", "<https://github.com/acme/app/pull/57746|#57746 staging's SandDB reads its own bucket>", "<https://github.com/acme/app/pull/57746|#57746 staging's SandDB reads its own bucket>"},
+		{"the writer's own words after the number stay", "<https://github.com/acme/app/pull/57746|#57746 staging's appdb reads its own bucket>", "<https://github.com/acme/app/pull/57746|#57746 staging's appdb reads its own bucket>"},
 		{"a bare Slack link reads as its time", "Your card asks: https://acme.slack.com/archives/C0X/p1794869182955989?thread_ts=1794817747.843259&cid=C0X .", "Your card asks: <https://acme.slack.com/archives/C0X/p1794869182955989?thread_ts=1794817747.843259&cid=C0X|2:46 PM message>."},
 		{"other links untouched", "<https://example.com/a|a long page title with many words>", "<https://example.com/a|a long page title with many words>"},
 	}
@@ -375,7 +375,7 @@ func TestVoiceRefusesAPostThatOverwhelmsTheScreenByJudgementNotCount(t *testing.
 func TestVoiceRefusesALinkInsideALinksLabel(t *testing.T) {
 	v := &voiceSender{decide: stubDecide{}.decide}
 	for _, text := range []string{
-		"<https://github.com/o/r/pull/57535|#57535 tools/ci mac-box prove <https://github.com/o/r/pull/57535|#57535>> is green.",
+		"<https://github.com/o/r/pull/57535|#57535 ci build prove <https://github.com/o/r/pull/57535|#57535>> is green.",
 		"#56808 [#56570](<https://github.com/o/r/pull/56570|#56570>) drew the page.",
 	} {
 		if why, _, _, _ := v.held(context.Background(), voiceRequest{Text: text}); why != voiceNestedLink {
@@ -498,7 +498,7 @@ func contextText(block slack.Block) string {
 func TestAnEditNamingItsPostByVoiceIDRewritesThatPostsTSAndOneNamingNothingIsRefused(t *testing.T) {
 	log := filepath.Join(t.TempDir(), voiceLogName)
 	v := &voiceSender{logTo: log}
-	v.record(voiceOutcome{ID: "9fa27f1881f3", At: time.Now(), Lane: "new-tree-cutover", ChannelID: "C0CHKURJ90X", TS: "1794889258.568449", Permalink: "https://x.slack.com/archives/C0CHKURJ90X/p1794889258568449"})
+	v.record(voiceOutcome{ID: "9fa27f1881f3", At: time.Now(), Lane: "worker-a", ChannelID: "C0123ABCDE", TS: "1794889258.568449", Permalink: "https://x.slack.com/archives/C0123ABCDE/p1794889258568449"})
 	req := voiceRequest{EditTS: "9fa27f1881f3"}
 	if err := v.editAt(&req); err != nil || req.EditTS != "1794889258.568449" {
 		t.Fatalf("editAt = %v, %q; want the post's ts", err, req.EditTS)
@@ -512,16 +512,16 @@ func TestAnEditOfAPostLeftInHisDMGoesThereAndAFailedEditIsNoPostToFollow(t *test
 	log := filepath.Join(t.TempDir(), voiceLogName)
 	v := &voiceSender{logTo: log}
 	at := time.Now().Add(-time.Hour)
-	v.record(voiceOutcome{ID: "533a726257d3", At: at, Lane: "cloud-runs-finish", ChannelID: "D0C4HQWPLCC", TS: "1794883504.800579", Permalink: "https://x.slack.com/archives/D0C4HQWPLCC/p1794883504800579"})
-	v.record(voiceOutcome{ID: "818e4e11cf19", At: at.Add(time.Minute), Lane: "cloud-runs-finish", ChannelID: "C0CHZBJ5N8N", TS: "1794883504.800579", Permalink: "https://x.slack.com/archives/C0CHZBJ5N8N/p1794883504800579", Error: "message_not_found"})
-	req := voiceRequest{Lane: "cloud-runs-finish", ChannelID: "C0CHZBJ5N8N", ThreadTS: "1794884326.247069", EditTS: "1794883504.800579"}
-	if err := v.editAt(&req); err != nil || req.ChannelID != "D0C4HQWPLCC" || req.ThreadTS != "" {
+	v.record(voiceOutcome{ID: "533a726257d3", At: at, Lane: "worker-b", ChannelID: "D0123ABCDE", TS: "1794883504.800579", Permalink: "https://x.slack.com/archives/D0123ABCDE/p1794883504800579"})
+	v.record(voiceOutcome{ID: "818e4e11cf19", At: at.Add(time.Minute), Lane: "worker-b", ChannelID: "C0123ABCDF", TS: "1794883504.800579", Permalink: "https://x.slack.com/archives/C0123ABCDF/p1794883504800579", Error: "message_not_found"})
+	req := voiceRequest{Lane: "worker-b", ChannelID: "C0123ABCDF", ThreadTS: "1794884326.247069", EditTS: "1794883504.800579"}
+	if err := v.editAt(&req); err != nil || req.ChannelID != "D0123ABCDE" || req.ThreadTS != "" {
 		t.Fatalf("editAt = %v, %+v; want the edit in the DM the post went out in", err, req)
 	}
 	rec := httptest.NewRecorder()
 	v.servePosts(rec, httptest.NewRequest(http.MethodGet, voicePostsPath+"?since="+at.Add(-time.Minute).UTC().Format(time.RFC3339), http.NoBody))
 	var listed struct{ Posts []voiceOutcome }
-	if err := json.Unmarshal(rec.Body.Bytes(), &listed); err != nil || len(listed.Posts) != 1 || listed.Posts[0].ChannelID != "D0C4HQWPLCC" {
+	if err := json.Unmarshal(rec.Body.Bytes(), &listed); err != nil || len(listed.Posts) != 1 || listed.Posts[0].ChannelID != "D0123ABCDE" {
 		t.Fatalf("posts = %s, %v; want only the post Slack holds", rec.Body, err)
 	}
 }
