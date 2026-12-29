@@ -6,8 +6,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -29,59 +27,97 @@ const (
 	testWorktreeDir = "/wt/slack-general-chat-000040000200"
 )
 
-type launchCall struct {
-	command []string
-	req     shortcutLaunchRequest
+type fakeOrca struct {
+	mu                sync.Mutex
+	calls             [][]string
+	unreachable       int
+	repos             string
+	createFails       bool
+	createUnavailable bool
+	createHangs       bool
+	lateAfter         int
+	appearIn          int
+	exists            bool
 }
 
-type fakeLauncher struct {
-	mu     sync.Mutex
-	calls  []launchCall
-	err    error
-	rawOut []byte
-	reused bool
-	note   string
-	empty  bool
-	hangs  bool
+func newFakeOrca() *fakeOrca {
+	return &fakeOrca{repos: `[{"id":"repo-1","path":"/repo/"},{"id":"repo-2","path":"/elsewhere"}]`}
 }
 
-func newFakeLauncher() *fakeLauncher { return &fakeLauncher{} }
+const testWorktreeJSON = `{"id":"` + testWorktreeID + `","path":"` + testWorktreeDir + `"}`
 
-func (l *fakeLauncher) run(ctx context.Context, command []string, req shortcutLaunchRequest) ([]byte, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.calls = append(l.calls, launchCall{command: slices.Clone(command), req: req})
-	switch {
-	case l.hangs:
-		l.mu.Unlock()
-		<-ctx.Done()
-		l.mu.Lock()
-		return nil, ctx.Err()
-	case l.err != nil:
-		return nil, l.err
-	case l.rawOut != nil:
-		return l.rawOut, nil
-	case l.empty:
-		return []byte(`{"path":"/wt/none"}`), nil
+func (o *fakeOrca) run(ctx context.Context, bin string, args ...string) ([]byte, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.calls = append(o.calls, append([]string{bin}, args...))
+	switch args[0] {
+	case "status":
+		if o.unreachable != 0 {
+			o.unreachable--
+			return []byte(`{"ok":true,"result":{"runtime":{"reachable":false,"state":"starting"}}}`), nil
+		}
+		return []byte(`{"ok":true,"result":{"runtime":{"reachable":true,"state":"ready"}}}`), nil
+	case "repo":
+		return []byte(`{"ok":true,"result":{"repos":` + o.repos + `}}`), nil
+	case "worktree":
+		if args[1] == "list" {
+			return o.list(), nil
+		}
+		return o.create(ctx)
 	}
-	return mustJSON(shortcutWorkspace{
-		ID:     testWorktreeID,
-		Path:   testWorktreeDir,
-		Reused: l.reused,
-		Note:   l.note,
-	}), nil
+	return nil, errors.New("unexpected orca call")
 }
 
-func (l *fakeLauncher) all() []launchCall {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return slices.Clone(l.calls)
+func (o *fakeOrca) list() []byte {
+	if o.appearIn > 0 {
+		o.appearIn--
+		o.exists = o.appearIn == 0
+	}
+	listed := `[{"id":"repo-1::/wt/other","path":"/wt/other"}]`
+	if o.exists {
+		listed = `[{"id":"repo-1::/wt/other","path":"/wt/other"},` + testWorktreeJSON + `]`
+	}
+	return []byte(`{"ok":true,"result":{"worktrees":` + listed + `}}`)
 }
 
-func (l *fakeLauncher) callCount() int {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return len(l.calls)
+func (o *fakeOrca) create(ctx context.Context) ([]byte, error) {
+	switch {
+	case o.createFails:
+		return []byte(`{"ok":false,"error":{"code":"setup_failed","message":"setup hook exited 1"}}`), errors.New("exit status 1")
+	case o.createUnavailable:
+		o.appearIn = o.lateAfter
+		return []byte(`{"ok":false,"error":{"code":"runtime_unavailable","message":"The Orca runtime closed the connection before responding."}}`), errors.New("exit status 1")
+	case o.createHangs:
+		o.appearIn = o.lateAfter
+		o.mu.Unlock()
+		<-ctx.Done()
+		o.mu.Lock()
+		return nil, ctx.Err()
+	}
+	o.exists = true
+	return []byte(`{"ok":true,"result":{"worktree":` + testWorktreeJSON + `}}`), nil
+}
+
+func (o *fakeOrca) creates() [][]string { return o.worktreeCalls("create") }
+
+func (o *fakeOrca) lists() int { return len(o.worktreeCalls("list")) }
+
+func (o *fakeOrca) worktreeCalls(verb string) [][]string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	var out [][]string
+	for _, c := range o.calls {
+		if c[1] == "worktree" && c[2] == verb {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (o *fakeOrca) callCount() int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return len(o.calls)
 }
 
 type responseBody struct {
@@ -172,21 +208,18 @@ func TestShortcutDMOpensAWorkspaceAndRepliesInTheDMThread(t *testing.T) {
 	f.slack.add(f.id.DMChannelID, shortcutDM(shortcutFields()))
 
 	f.tick()
-	calls := f.launcher.all()
-	if len(calls) != 1 {
-		t.Fatalf("launcher calls = %v, want one", calls)
+	creates := f.orca.creates()
+	if len(creates) != 1 {
+		t.Fatalf("worktree creates = %v, want one", creates)
 	}
-	wantCmd := []string{"/usr/local/bin/launch-workspace", "--agent", "claude"}
-	if !slices.Equal(calls[0].command, wantCmd) {
-		t.Fatalf("command = %q, want %q", calls[0].command, wantCmd)
+	argv := creates[0]
+	prompt := argv[slices.Index(argv, "--prompt")+1]
+	want := []string{"/usr/local/bin/orca", "worktree", "create", "--repo", "id:repo-1", "--name", "slack-general-chat-000040000200",
+		"--no-parent", "--agent", "claude", "--prompt", prompt, "--json"}
+	if !slices.Equal(argv, want) {
+		t.Fatalf("argv = %q\nwant %q", argv, want)
 	}
 	link := "https://acme.slack.com/archives/C0SOURCE01/p1800000040000200"
-	req := calls[0].req
-	if req.Repo != testRepo || req.Name != "slack-general-chat-000040000200" || req.Channel != testSource ||
-		req.TS != testSourceTS || req.ThreadTS != testSourceTS || req.DMTS != testDMTS || req.Permalink != link {
-		t.Fatalf("launch request = %+v", req)
-	}
-	prompt := req.Prompt
 	if first, _, _ := strings.Cut(prompt, "\n"); first != shortcutBriefMarker {
 		t.Fatalf("prompt first line = %q, want %q", first, shortcutBriefMarker)
 	}
@@ -238,8 +271,8 @@ func TestShortcutNeverReachesASubscribedSession(t *testing.T) {
 
 	f.tick()
 	f.frame("1800000060.000000", shortcutFields())
-	if n := f.launcher.callCount(); n != 1 {
-		t.Fatalf("launcher calls = %d, want the daemon to open the workspace", n)
+	if n := len(f.orca.creates()); n != 1 {
+		t.Fatalf("creates = %d, want the daemon to open the workspace", n)
 	}
 	if len(f.plane.events) != 0 || len(f.plane.directives) != 0 {
 		t.Fatalf("shortcut reached the session: %+v %+v", f.plane.events, f.plane.directives)
@@ -251,8 +284,8 @@ func TestShortcutDedupesAcrossSocketAndDM(t *testing.T) {
 	f.frame(testDMTS, shortcutFields())
 	f.slack.add(f.id.DMChannelID, shortcutDM(shortcutFields()))
 	f.tick()
-	if n := f.launcher.callCount(); n != 1 {
-		t.Fatalf("launcher calls = %d for one invocation seen twice, want 1", n)
+	if n := len(f.orca.creates()); n != 1 {
+		t.Fatalf("creates = %d for one invocation seen twice, want 1", n)
 	}
 	if n := len(f.dmReplies(testDMTS)); n != 1 {
 		t.Fatalf("replies = %d for one invocation seen twice, want 1", n)
@@ -260,8 +293,8 @@ func TestShortcutDedupesAcrossSocketAndDM(t *testing.T) {
 
 	again := "1800000090.000000"
 	f.frame(again, shortcutFields())
-	if n := f.launcher.callCount(); n != 1 {
-		t.Fatalf("launcher calls = %d after invoking again, want the existing workspace reused", n)
+	if n := len(f.orca.creates()); n != 1 {
+		t.Fatalf("creates = %d after invoking again, want the existing workspace reused", n)
 	}
 	replies := f.dmReplies(again)
 	if len(replies) != 1 || !strings.Contains(replies[0].text, "Already open") || !strings.Contains(replies[0].text, testWorktreeID) {
@@ -280,8 +313,8 @@ func TestShortcutIgnoresPongAndOtherFrames(t *testing.T) {
 	} {
 		f.push(frame)
 	}
-	if n := f.launcher.callCount(); n != 0 {
-		t.Fatalf("launcher calls = %d for non-shortcut frames", n)
+	if n := f.orca.callCount(); n != 0 {
+		t.Fatalf("orca calls = %d for non-shortcut frames", n)
 	}
 	if n := len(f.slack.sent()); n != 0 {
 		t.Fatalf("posted %d replies for non-shortcut frames", n)
@@ -312,8 +345,8 @@ func TestShortcutRefusesMalformedOrForeignPayloads(t *testing.T) {
 			fields := shortcutFields()
 			tc.mutate(fields)
 			f.frame(tc.dmTS, fields)
-			if n := f.launcher.callCount(); n != 0 {
-				t.Fatalf("launcher calls = %d for a refused payload", n)
+			if n := f.orca.callCount(); n != 0 {
+				t.Fatalf("orca calls = %d for a refused payload", n)
 			}
 			sent := f.responses.all()
 			if !tc.respond && len(sent) != 0 {
@@ -355,27 +388,47 @@ func TestShortcutOpensAClaimCommittedAsTheSocketDrops(t *testing.T) {
 	if err := f.app.socket.onFrame(ctx, f.id, frame); err != nil {
 		t.Fatal(err)
 	}
-	if n := f.launcher.callCount(); n != 1 {
-		t.Fatalf("launcher calls = %d for a committed claim, want 1", n)
+	if n := len(f.orca.creates()); n != 1 {
+		t.Fatalf("creates = %d for a committed claim, want 1", n)
 	}
 	if status, errText := f.shortcutStatus(); status != shortcutOpened {
 		t.Fatalf("status = %q (%s), want %q", status, errText, shortcutOpened)
 	}
 }
 
-func TestShortcutReportsAFailedLaunchAndRetriesOnReinvoke(t *testing.T) {
+func TestShortcutWaitsForOrcaThenFailsLoudly(t *testing.T) {
 	f := newFixture(t)
-	f.launcher.err = errors.New("setup hook exited 1")
+	f.orca.unreachable = 2
 	f.frame(testDMTS, shortcutFields())
-	if status, errText := f.shortcutStatus(); status != shortcutFailed || !strings.Contains(errText, "setup hook exited 1") {
+	if n := len(f.orca.creates()); n != 1 {
+		t.Fatalf("creates = %d after orca became reachable, want 1", n)
+	}
+
+	f = newFixture(t)
+	f.orca.unreachable = -1
+	f.frame(testDMTS, shortcutFields())
+	if n := len(f.orca.creates()); n != 0 {
+		t.Fatalf("created a worktree with orca unreachable")
+	}
+	status, errText := f.shortcutStatus()
+	if status != shortcutFailed || !strings.Contains(errText, "not reachable") {
 		t.Fatalf("status = %q, error = %q", status, errText)
 	}
 	replies := f.dmReplies(testDMTS)
-	if len(replies) != 1 || !strings.Contains(replies[0].text, "Couldn't open") || !strings.Contains(replies[0].text, "setup hook exited 1") {
+	if len(replies) != 1 || !strings.Contains(replies[0].text, "Couldn't open") || !strings.Contains(replies[0].text, "starting") {
 		t.Fatalf("replies = %+v, want the failure in the DM thread", replies)
 	}
 	if sent := f.responses.all(); len(sent) != 1 || !strings.Contains(sent[0].body.Text, "Couldn't open") {
 		t.Fatalf("response_url posts = %+v", sent)
+	}
+}
+
+func TestShortcutFailsWithoutTheLoginRepoAndRetriesOnReinvoke(t *testing.T) {
+	f := newFixture(t)
+	f.orca.repos = `[{"id":"repo-2","path":"/elsewhere"}]`
+	f.frame(testDMTS, shortcutFields())
+	if status, errText := f.shortcutStatus(); status != shortcutFailed || !strings.Contains(errText, "no orca repo has path /repo") {
+		t.Fatalf("status = %q, error = %q", status, errText)
 	}
 
 	f.frame(testDMTS, shortcutFields())
@@ -383,110 +436,28 @@ func TestShortcutReportsAFailedLaunchAndRetriesOnReinvoke(t *testing.T) {
 		t.Fatalf("replies = %d after redelivering a failed invocation, want 1", n)
 	}
 
-	f.launcher.err = nil
+	f.orca.repos = `[{"id":"repo-1","path":"/repo"}]`
 	f.frame("1800000090.000000", shortcutFields())
 	if status, _ := f.shortcutStatus(); status != shortcutOpened {
 		t.Fatalf("status = %q after invoking again, want opened", status)
 	}
 }
 
-func TestShortcutRefusesUnreadableOrIDlessLauncherOutput(t *testing.T) {
-	t.Run("unreadable", func(t *testing.T) {
-		f := newFixture(t)
-		f.launcher.rawOut = []byte("not json")
-		f.frame(testDMTS, shortcutFields())
-		if status, errText := f.shortcutStatus(); status != shortcutFailed || !strings.Contains(errText, "unreadable output") {
-			t.Fatalf("status = %q, error = %q", status, errText)
-		}
-	})
-	t.Run("missing id", func(t *testing.T) {
-		f := newFixture(t)
-		f.launcher.empty = true
-		f.frame(testDMTS, shortcutFields())
-		if status, errText := f.shortcutStatus(); status != shortcutFailed || !strings.Contains(errText, "no workspace id") {
-			t.Fatalf("status = %q, error = %q", status, errText)
-		}
-	})
-}
-
-func TestShortcutNeedsAConfiguredLauncher(t *testing.T) {
+func TestShortcutReportsAFailedCreate(t *testing.T) {
 	f := newFixture(t)
-	f.id.Config.Shortcut.Command = nil
+	f.orca.createFails = true
 	f.frame(testDMTS, shortcutFields())
-	if _, errText := f.shortcutStatus(); !strings.Contains(errText, "[shortcut] command") || !strings.Contains(errText, "cc-slack reload") || f.launcher.callCount() != 0 {
-		t.Fatalf("error = %q, launcher calls = %d", errText, f.launcher.callCount())
-	}
-}
-
-func TestShortcutReportsLauncherNoteAndReuse(t *testing.T) {
-	t.Run("note", func(t *testing.T) {
-		f := newFixture(t)
-		f.launcher.note = "runtime stalled; check that the session started."
-		f.frame(testDMTS, shortcutFields())
-		if status, errText := f.shortcutStatus(); status != shortcutOpened {
-			t.Fatalf("status = %q (%s), want opened", status, errText)
-		}
-		replies := f.dmReplies(testDMTS)
-		if len(replies) != 1 || !strings.Contains(replies[0].text, f.launcher.note) || !strings.Contains(replies[0].text, testWorktreeDir) {
-			t.Fatalf("replies = %+v, want note and path in reply", replies)
-		}
-	})
-	t.Run("reused", func(t *testing.T) {
-		f := newFixture(t)
-		f.launcher.reused = true
-		f.frame(testDMTS, shortcutFields())
-		if status, errText := f.shortcutStatus(); status != shortcutOpened {
-			t.Fatalf("status = %q (%s), want opened", status, errText)
-		}
-		replies := f.dmReplies(testDMTS)
-		if len(replies) != 1 || !strings.Contains(replies[0].text, "Reusing") || !strings.Contains(replies[0].text, testWorktreeID) {
-			t.Fatalf("replies = %+v, want one reuse reply naming the workspace", replies)
-		}
-	})
-}
-
-func TestShortcutTimesOutAHungLauncher(t *testing.T) {
-	f := newFixture(t)
-	f.launcher.hangs = true
-	f.frame(testDMTS, shortcutFields())
-	if status, errText := f.shortcutStatus(); status != shortcutFailed || !strings.Contains(errText, "context deadline exceeded") {
+	if status, errText := f.shortcutStatus(); status != shortcutFailed || !strings.Contains(errText, "setup hook exited 1") {
 		t.Fatalf("status = %q, error = %q", status, errText)
 	}
 }
 
-func TestExecShortcutLauncherPassesJSONRequestOnStdin(t *testing.T) {
-	dir := t.TempDir()
-	gotPath := filepath.Join(dir, "req.json")
-	script := filepath.Join(dir, "launch")
-	body := "#!/bin/sh\ncat > '" + gotPath + "'\nprintf '{\"id\":\"ws-1\",\"path\":\"/wt/ws-1\"}'\n"
-	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	req := shortcutLaunchRequest{
-		Repo:      testRepo,
-		Name:      "slack-general-000040000200",
-		Prompt:    shortcutBriefMarker + "\nhello",
-		Channel:   testSource,
-		TS:        testSourceTS,
-		ThreadTS:  testSourceTS,
-		DMTS:      testDMTS,
-		Permalink: "https://acme.slack.com/archives/C0SOURCE01/p1800000040000200",
-	}
-	out, err := execShortcutLauncher(context.Background(), []string{script}, req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var wt shortcutWorkspace
-	if err := json.Unmarshal(out, &wt); err != nil || wt.ID != "ws-1" || wt.Path != "/wt/ws-1" {
-		t.Fatalf("stdout = %q, err = %v", out, err)
-	}
-	rawReq, err := os.ReadFile(gotPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got shortcutLaunchRequest
-	if err := json.Unmarshal(rawReq, &got); err != nil || got != req {
-		t.Fatalf("stdin request = %+v, err = %v; want %+v", got, err, req)
+func TestShortcutNeedsOrcaAtLogin(t *testing.T) {
+	f := newFixture(t)
+	f.id.OrcaPath = ""
+	f.frame(testDMTS, shortcutFields())
+	if _, errText := f.shortcutStatus(); !strings.Contains(errText, "cc-slack login") || f.orca.callCount() != 0 {
+		t.Fatalf("error = %q, orca calls = %d", errText, f.orca.callCount())
 	}
 }
 
@@ -515,20 +486,87 @@ func TestDMPollsOnlyOnANudgeOrAReconnect(t *testing.T) {
 	}
 	f.slack.add(f.id.DMChannelID, shortcutDM(shortcutFields()))
 	f.now = f.now.Add(2 * time.Minute)
-	if next := f.tick(); !next.IsZero() || f.launcher.callCount() != 0 {
-		t.Fatalf("next = %v, calls = %d: the DM polled with no nudge", next, f.launcher.callCount())
+	if next := f.tick(); !next.IsZero() || len(f.orca.creates()) != 0 {
+		t.Fatalf("next = %v, creates = %d: the DM polled with no nudge", next, len(f.orca.creates()))
 	}
 	f.push(mustJSON(map[string]any{"event_type": nudgeEventType, "event_payload": map[string]string{
 		"channel": f.id.DMChannelID, "ts": testDMTS, "subtype": "bot_message",
 	}}))
 	f.tick()
-	if n := f.launcher.callCount(); n != 1 {
-		t.Fatalf("calls = %d after the nudge, want 1", n)
+	if n := len(f.orca.creates()); n != 1 {
+		t.Fatalf("creates = %d after the nudge, want 1", n)
 	}
 	f.poller.reconcileAll()
 	f.tick()
 	f.tick()
 	if h := f.slack.callCount(methodHistory); h != 3 {
 		t.Fatalf("history calls = %d, want one more poll per nudge and reconnect", h)
+	}
+}
+
+func TestShortcutWaitsOutAnOrcaRuntimeHiccup(t *testing.T) {
+	cases := map[string]func(*fakeOrca){
+		"runtime_unavailable": func(o *fakeOrca) { o.createUnavailable = true },
+		"create timeout":      func(o *fakeOrca) { o.createHangs = true },
+	}
+	for name, fail := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			fail(f.orca)
+			f.orca.lateAfter = 3
+			f.frame(testDMTS, shortcutFields())
+			if n := len(f.orca.creates()); n != 1 {
+				t.Fatalf("creates = %d, want 1", n)
+			}
+			if n := f.orca.lists(); n != 4 {
+				t.Fatalf("worktree lists = %d, want the pre-create check plus three settle polls", n)
+			}
+			if status, errText := f.shortcutStatus(); status != shortcutOpened {
+				t.Fatalf("status = %q (%s), want opened once the late worktree appeared", status, errText)
+			}
+			replies := f.dmReplies(testDMTS)
+			if len(replies) != 1 || !strings.Contains(replies[0].text, "after its runtime stalled") || !strings.Contains(replies[0].text, testWorktreeDir) {
+				t.Fatalf("replies = %+v, want one reply that names the late workspace without promising a session", replies)
+			}
+		})
+	}
+}
+
+func TestShortcutFailsWhenTheWorktreeNeverAppears(t *testing.T) {
+	f := newFixture(t)
+	f.orca.createUnavailable = true
+	f.orca.lateAfter = -1
+	f.frame(testDMTS, shortcutFields())
+	status, errText := f.shortcutStatus()
+	if status != shortcutFailed || !strings.Contains(errText, "runtime_unavailable") ||
+		!strings.Contains(errText, "no worktree slack-general-chat-000040000200 appeared") {
+		t.Fatalf("status = %q, error = %q", status, errText)
+	}
+	if replies := f.dmReplies(testDMTS); len(replies) != 1 || !strings.Contains(replies[0].text, "Couldn't open") {
+		t.Fatalf("replies = %+v, want the failure in the DM thread", replies)
+	}
+}
+
+func TestShortcutReusesALateWorktreeOnReinvoke(t *testing.T) {
+	f := newFixture(t)
+	f.orca.createUnavailable = true
+	f.orca.lateAfter = -1
+	f.frame(testDMTS, shortcutFields())
+	if status, _ := f.shortcutStatus(); status != shortcutFailed {
+		t.Fatalf("status = %q, want failed", status)
+	}
+
+	f.orca.exists = true
+	again := "1800000090.000000"
+	f.frame(again, shortcutFields())
+	if n := len(f.orca.creates()); n != 1 {
+		t.Fatalf("creates = %d after invoking again, want the late worktree reused", n)
+	}
+	if status, _ := f.shortcutStatus(); status != shortcutOpened {
+		t.Fatalf("status = %q after reuse, want opened", status)
+	}
+	replies := f.dmReplies(again)
+	if len(replies) != 1 || !strings.Contains(replies[0].text, "Reusing") || !strings.Contains(replies[0].text, testWorktreeID) {
+		t.Fatalf("replies = %+v, want one reuse reply naming the worktree", replies)
 	}
 }

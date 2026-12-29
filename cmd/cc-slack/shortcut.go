@@ -9,7 +9,6 @@ import (
 	"log"
 	"net/http"
 	"net/url"
-	"os/exec"
 	"regexp"
 	"strings"
 	"sync"
@@ -19,12 +18,10 @@ import (
 )
 
 const (
-	shortcutEventType     = "cc_slack_shortcut"
-	shortcutMaxAge        = time.Hour
-	shortcutLaunchTimeout = 25 * time.Minute
-	responseHost          = "hooks.slack.com"
-	maxChannelSlug        = 40
-	maxErrorBytes         = 500
+	shortcutEventType = "cc_slack_shortcut"
+	shortcutMaxAge    = time.Hour
+	responseHost      = "hooks.slack.com"
+	maxChannelSlug    = 40
 )
 
 var (
@@ -85,49 +82,13 @@ func (c claim) String() string {
 	}
 }
 
-type shortcutWorkspace struct {
-	ID     string `json:"id"`
-	Path   string `json:"path"`
-	Reused bool   `json:"reused,omitempty"`
-	Note   string `json:"note,omitempty"`
-}
+type workspaceOutcome string
 
-type shortcutLaunchRequest struct {
-	Repo      string `json:"repo"`
-	Name      string `json:"name"`
-	Prompt    string `json:"prompt"`
-	Channel   string `json:"channel"`
-	TS        string `json:"ts"`
-	ThreadTS  string `json:"thread_ts"`
-	DMTS      string `json:"dm_ts"`
-	Permalink string `json:"permalink"`
-}
-
-type shortcutLauncher func(ctx context.Context, command []string, req shortcutLaunchRequest) ([]byte, error)
-
-func execShortcutLauncher(ctx context.Context, command []string, req shortcutLaunchRequest) ([]byte, error) {
-	var stderr bytes.Buffer
-	c := exec.CommandContext(ctx, installed(command[0]), command[1:]...) //nolint:gosec // G204: the configured shortcut launcher's argv, never a shell
-	c.Stdin = bytes.NewReader(mustJSON(req))
-	c.Stderr = &stderr
-	c.WaitDelay = time.Second
-	out, err := c.Output()
-	if err != nil {
-		if msg := clip(stderr.String()); msg != "" {
-			return out, fmt.Errorf("%w: %s", err, msg)
-		}
-		return out, err
-	}
-	return out, nil
-}
-
-func clip(s string) string {
-	s = strings.TrimSpace(s)
-	if len(s) > maxErrorBytes {
-		return s[:maxErrorBytes] + "…"
-	}
-	return s
-}
+const (
+	workspaceCreated workspaceOutcome = "opened"
+	workspaceSettled workspaceOutcome = "found after the create failed"
+	workspaceReused  workspaceOutcome = "reused"
+)
 
 const (
 	sourceDM     = "DM"
@@ -138,11 +99,15 @@ type shortcutHandler struct {
 	plane         plane
 	newAPI        func(token string) slackAPI
 	avatar        avatarPublisher
-	launch        shortcutLauncher
+	orca          orcaRunner
 	spawn         func(fn func(context.Context))
 	http          *http.Client
 	now           func() time.Time
-	launchTimeout time.Duration
+	readyWait     time.Duration
+	readyPoll     time.Duration
+	createTimeout time.Duration
+	settleWait    time.Duration
+	settlePoll    time.Duration
 	log           *log.Logger
 	mu            sync.Mutex
 	inflight      map[shortcutKey]bool
@@ -282,11 +247,11 @@ func (h *shortcutHandler) accept(ctx context.Context, id identity, p shortcutPay
 		h.spawn(func(ctx context.Context) { h.open(ctx, id, p) })
 	case claimOpening:
 		h.spawn(func(ctx context.Context) {
-			h.report(ctx, id, p, fmt.Sprintf("Already opening a workspace for %s.", p.permalink(id)))
+			h.report(ctx, id, p, fmt.Sprintf("Already opening a Claude workspace for %s.", p.permalink(id)))
 		})
 	case claimAlreadyOpen:
 		h.spawn(func(ctx context.Context) {
-			h.report(ctx, id, p, fmt.Sprintf("Already open: workspace %#q at %#q for %s.",
+			h.report(ctx, id, p, fmt.Sprintf("Already open: orca workspace %#q at %#q has a Claude session on %s.",
 				row.worktreeID, row.worktreePath, p.permalink(id)))
 		})
 	}
@@ -337,7 +302,7 @@ func (h *shortcutHandler) refuse(id identity, p shortcutPayload, cause error) {
 	if p.User != id.UserID {
 		return
 	}
-	text := fmt.Sprintf("Didn't open a workspace for this shortcut: %v", cause)
+	text := fmt.Sprintf("Didn't open a Claude workspace for this shortcut: %v", cause)
 	h.spawn(func(ctx context.Context) {
 		if slackTSPattern.MatchString(p.DMTS) {
 			h.reply(ctx, id, p.DMTS, text)
@@ -398,30 +363,26 @@ func (h *shortcutHandler) open(ctx context.Context, id identity, p shortcutPaylo
 		delete(h.inflight, key)
 		h.mu.Unlock()
 	}()
-	wt, err := h.createWorkspace(ctx, id, p)
+	wt, outcome, err := h.createWorkspace(ctx, id, p)
 	if err != nil {
 		h.log.Printf("shortcut %s/%s: %s failed: %v", p.Channel, p.TS, p.workspaceName(), err)
-		h.finish(ctx, p, shortcutFailed, shortcutWorkspace{}, err.Error())
-		h.report(ctx, id, p, fmt.Sprintf("Couldn't open a workspace for %s: %v", p.permalink(id), err))
+		h.finish(ctx, p, shortcutFailed, orcaWorktree{}, err.Error())
+		h.report(ctx, id, p, fmt.Sprintf("Couldn't open a Claude workspace for %s: %v", p.permalink(id), err))
 		return
 	}
 	h.finish(ctx, p, shortcutOpened, wt, "")
-	outcome := "opened"
-	if wt.Reused {
-		outcome = "reused"
-	}
 	h.log.Printf("shortcut %s/%s: %s %s at %s", p.Channel, p.TS, p.workspaceName(), outcome, wt.Path)
-	switch {
-	case wt.Reused:
-		h.report(ctx, id, p, fmt.Sprintf("Reusing workspace %#q at %#q, already created for %s.", wt.ID, wt.Path, p.permalink(id)))
-	case wt.Note != "":
-		h.report(ctx, id, p, fmt.Sprintf("Opened workspace %#q at %#q for %s: %s", wt.ID, wt.Path, p.permalink(id), wt.Note))
+	switch outcome {
+	case workspaceReused:
+		h.report(ctx, id, p, fmt.Sprintf("Reusing orca workspace %#q at %#q, already created for %s.", wt.ID, wt.Path, p.permalink(id)))
+	case workspaceSettled:
+		h.report(ctx, id, p, fmt.Sprintf("Orca created workspace %#q at %#q for %s after its runtime stalled; check that its Claude session started.", wt.ID, wt.Path, p.permalink(id)))
 	default:
-		h.report(ctx, id, p, fmt.Sprintf("Opened workspace %#q at %#q for %s.", wt.ID, wt.Path, p.permalink(id)))
+		h.report(ctx, id, p, fmt.Sprintf("Opened orca workspace %#q at %#q with a Claude session on %s.", wt.ID, wt.Path, p.permalink(id)))
 	}
 }
 
-func (h *shortcutHandler) finish(ctx context.Context, p shortcutPayload, status string, wt shortcutWorkspace, errText string) {
+func (h *shortcutHandler) finish(ctx context.Context, p shortcutPayload, status string, wt orcaWorktree, errText string) {
 	if _, err := h.plane.DB().ExecContext(ctx, `UPDATE shortcuts SET status = ?, worktree_id = ?, worktree_path = ?, error = ?
 		WHERE channel_id = ? AND message_ts = ?`, status, wt.ID, wt.Path, errText, p.Channel, p.TS); err != nil {
 		h.log.Printf("shortcut %s/%s: record %s: %v", p.Channel, p.TS, status, err)
@@ -501,33 +462,39 @@ dm_ts: %s
 		shortcutBriefMarker, id.RealName, p.permalink(id), p.Channel, p.TS, p.threadRoot(), p.DMTS, id.FirstName, id.FirstName)
 }
 
-func (h *shortcutHandler) createWorkspace(ctx context.Context, id identity, p shortcutPayload) (shortcutWorkspace, error) {
-	command := id.Config.Shortcut.Command
-	if len(command) == 0 {
-		return shortcutWorkspace{}, errors.New("no shortcut launcher is configured: set [shortcut] command in the cc-slack config, then run `cc-slack reload`")
+func (h *shortcutHandler) createWorkspace(ctx context.Context, id identity, p shortcutPayload) (orcaWorktree, workspaceOutcome, error) {
+	if id.OrcaPath == "" {
+		return orcaWorktree{}, "", errors.New("orca was not on PATH when you ran `cc-slack login`: install Orca, then run `cc-slack login` again")
 	}
-	launchCtx, cancel := context.WithTimeout(ctx, h.launchTimeout)
-	defer cancel()
-	req := shortcutLaunchRequest{
-		Repo:      id.RepoRoot,
-		Name:      p.workspaceName(),
-		Prompt:    p.brief(id),
-		Channel:   p.Channel,
-		TS:        p.TS,
-		ThreadTS:  p.threadRoot(),
-		DMTS:      p.DMTS,
-		Permalink: p.permalink(id),
+	if err := h.waitReachable(ctx, id.OrcaPath); err != nil {
+		return orcaWorktree{}, "", err
 	}
-	out, err := h.launch(launchCtx, command, req)
+	repoID, err := h.findRepo(ctx, id.OrcaPath, id.RepoRoot)
 	if err != nil {
-		return shortcutWorkspace{}, fmt.Errorf("shortcut launcher %s: %w", command[0], err)
+		return orcaWorktree{}, "", err
 	}
-	var wt shortcutWorkspace
-	if err := json.Unmarshal(out, &wt); err != nil {
-		return shortcutWorkspace{}, fmt.Errorf("shortcut launcher %s: unreadable output %q: %w", command[0], clip(string(out)), err)
+	name := p.workspaceName()
+	if wt, found, err := h.findWorktree(ctx, id.OrcaPath, repoID, name); err != nil {
+		return orcaWorktree{}, "", err
+	} else if found {
+		return wt, workspaceReused, nil
 	}
-	if wt.ID == "" {
-		return shortcutWorkspace{}, fmt.Errorf("shortcut launcher %s returned no workspace id", command[0])
+	createCtx, cancel := context.WithTimeout(ctx, h.createTimeout)
+	defer cancel()
+	created, err := orcaCall[orcaCreateResult](createCtx, h.orca, id.OrcaPath,
+		"worktree", "create", "--repo", "id:"+repoID, "--name", name, "--no-parent",
+		"--agent", "claude", "--prompt", p.brief(id), "--json")
+	if err != nil {
+		err = fmt.Errorf("orca worktree create: %w", err)
+		if !createMaySettle(createCtx, err) {
+			return orcaWorktree{}, "", err
+		}
+		h.log.Printf("shortcut %s/%s: %v; waiting up to %s for %s", p.Channel, p.TS, err, h.settleWait, name)
+		wt, err := h.awaitWorktree(ctx, id.OrcaPath, repoID, name, err)
+		return wt, workspaceSettled, err
 	}
-	return wt, nil
+	if created.Worktree.ID == "" {
+		return orcaWorktree{}, "", errors.New("orca worktree create returned no worktree id")
+	}
+	return created.Worktree, workspaceCreated, nil
 }

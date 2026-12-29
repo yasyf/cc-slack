@@ -240,29 +240,6 @@ func TestACardCommandThisMachineLacksLeavesCardsOffAndLoginWorking(t *testing.T)
 	}
 }
 
-func TestShortcutCommandResolvesAndMissingBinaryLeavesShortcutOff(t *testing.T) {
-	user := writeConfig(t, t.TempDir(), "[shortcut]\ncommand = [\"sh\", \"-c\", \"echo ok\"]\n")
-	repo := writeConfig(t, t.TempDir(), "[links]\ntailnet = \"example.ts.net\"\n")
-	c, err := loadConfig(configFile{repo, true}, configFile{user, true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := c.resolveTokens(); err != nil {
-		t.Fatal(err)
-	}
-	if len(c.Shortcut.Command) != 3 || !filepath.IsAbs(c.Shortcut.Command[0]) || !slices.Equal(c.Shortcut.Command[1:], []string{"-c", "echo ok"}) {
-		t.Fatalf("shortcut.command = %q, want absolute sh with its args", c.Shortcut.Command)
-	}
-
-	missing := config{Shortcut: shortcutConfig{Command: []string{"cc-slack-test-no-such-launcher"}}}
-	if err := missing.resolveTokens(); err != nil {
-		t.Fatalf("a missing shortcut launcher refused login: %v", err)
-	}
-	if len(missing.Shortcut.Command) != 0 {
-		t.Fatalf("shortcut.command = %q, want shortcut off on this machine", missing.Shortcut.Command)
-	}
-}
-
 func TestATokenCommandPinnedAtLoginStillRunsAfterItsToolMoves(t *testing.T) {
 	tok := refToken{source: &tokenSource{Command: []string{filepath.Join(t.TempDir(), "sh"), "-c", "echo fresh"}}}
 	got, err := tok.get(context.Background(), time.Now())

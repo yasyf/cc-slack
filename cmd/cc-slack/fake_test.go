@@ -1009,7 +1009,7 @@ type fixture struct {
 	poller    *poller
 	app       *app
 	cache     *readCache
-	launcher  *fakeLauncher
+	orca      *fakeOrca
 	responses *fakeResponses
 	now       time.Time
 	alive     map[int]bool
@@ -1069,7 +1069,7 @@ func newFixture(t *testing.T) *fixture {
 	f := &fixture{
 		t: t, ctx: ctx, slack: newFakeSlack(), plane: &fakePlane{st: st},
 		now: time.Unix(1_800_000_100, 0), alive: map[int]bool{testPID: true},
-		launcher: newFakeLauncher(), responses: &fakeResponses{}, jev: &fakeJev{pYes: answersLikeJev},
+		orca: newFakeOrca(), responses: &fakeResponses{}, jev: &fakeJev{pYes: answersLikeJev},
 	}
 	f.slack.users[testUser] = &slack.User{ID: testUser, RealName: "Alex Morgan", Profile: slack.UserProfile{
 		FirstName: "Alex", Email: "alex@example.com", Image512: "https://avatars/alex.png", DisplayName: "alex",
@@ -1097,10 +1097,14 @@ func newFixture(t *testing.T) *fixture {
 	sh.plane = f.plane
 	sh.avatar = agentAvatar
 	sh.spawn = func(fn func(context.Context)) { fn(f.ctx) }
-	sh.launch = f.launcher.run
+	sh.orca = f.orca.run
 	sh.http = &http.Client{Transport: f.responses}
 	sh.now = func() time.Time { return f.now }
-	sh.launchTimeout = 50 * time.Millisecond
+	sh.readyWait = 200 * time.Millisecond
+	sh.readyPoll = 10 * time.Millisecond
+	sh.createTimeout = 50 * time.Millisecond
+	sh.settleWait = 200 * time.Millisecond
+	sh.settlePoll = time.Millisecond
 	sh.log.SetOutput(testWriter{t})
 	if _, err := store.NewSubjectStore(st.DB()).Create(ctx, testSubject, "", testSession, scopeName, testPID, statusOpen); err != nil {
 		t.Fatal(err)
@@ -1109,8 +1113,7 @@ func newFixture(t *testing.T) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.id.SocketURL, f.id.RepoRoot = "wss://socket.example/live", testRepo
-	f.id.Config.Shortcut.Command = []string{"/usr/local/bin/launch-workspace", "--agent", "claude"}
+	f.id.SocketURL, f.id.RepoRoot, f.id.OrcaPath = "wss://socket.example/live", testRepo, "/usr/local/bin/orca"
 	f.id.AvatarURL, _ = agentAvatar(ctx, f.id)
 	if err := saveIdentity(ctx, st.DB(), f.id); err != nil {
 		t.Fatal(err)

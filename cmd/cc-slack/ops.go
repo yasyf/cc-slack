@@ -102,6 +102,7 @@ type opBody struct {
 	Email     string            `json:"email"`
 	SocketURL string            `json:"socket_url"`
 	RepoRoot  string            `json:"repo_root"`
+	OrcaPath  string            `json:"orca_path"`
 	AvatarKey string            `json:"avatar_key_id"`
 	AvatarSec string            `json:"avatar_secret"`
 	Config    config            `json:"config"`
@@ -613,7 +614,7 @@ func (a *app) handleLogin(hc daemon.HandlerCtx) daemon.Reply {
 	if err != nil {
 		return fail(fmt.Sprintf("login: %s", errorCode(err)))
 	}
-	id.SocketURL, id.RepoRoot = b.SocketURL, b.RepoRoot
+	id.SocketURL, id.RepoRoot, id.OrcaPath = b.SocketURL, b.RepoRoot, b.OrcaPath
 	id.AvatarKeyID, id.AvatarSecret, id.Config = b.AvatarKey, b.AvatarSec, b.Config
 	if id.AvatarURL, err = a.avatar(hc.Ctx, id); err != nil {
 		return fail(fmt.Sprintf("login: agent avatar: %v", err))
