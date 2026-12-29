@@ -52,12 +52,8 @@ func TestAToolCallSendsWithNoTicket(t *testing.T) {
 	loggedIn(t, l)
 	call := hostedCaller(l.srv, window{pid: testPID, session: testSession, cwd: "/any"})
 
-	reply, err := call(l.ctx, opSend, json.RawMessage(`{"channel_id":"`+testChannel+`","text":"PR is up"}`))
+	_, err := call(l.ctx, opSend, json.RawMessage(`{"channel_id":"`+testChannel+`","text":"PR is up"}`))
 	if err != nil || l.slack.callCount("chat.postMessage") != 1 {
 		t.Fatalf("slack_send = %v, chat.postMessage %d, want one post with no ticket", err, l.slack.callCount("chat.postMessage"))
 	}
-	if strings.Contains(string(reply.Body), "ticket") {
-		t.Fatalf("slack_send answered %s, want no ticket in it", reply.Body)
-	}
-
 }

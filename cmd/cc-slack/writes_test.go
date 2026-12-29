@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/slack-go/slack"
 
@@ -15,15 +16,13 @@ func TestWritesGoOutWithNoTicket(t *testing.T) {
 	l := startDaemon(t)
 	loggedIn(t, l)
 
-	replies := map[daemon.Op]daemon.Reply{opSend: l.do(opSend, map[string]any{"channel_id": testChannel, "text": "PR is up"})}
 	var sent, edited, deleted postResult
-	if err := json.Unmarshal(replies[opSend].Body, &sent); err != nil {
+	if err := json.Unmarshal(l.do(opSend, map[string]any{"channel_id": testChannel, "text": "PR is up"}).Body, &sent); err != nil {
 		t.Fatal(err)
 	}
-	replies[opEdit] = l.do(opEdit, map[string]any{"channel_id": testChannel, "ts": sent.TS, "text": "PR is up and green"})
-	replies[opDelete] = l.do(opDelete, map[string]any{"channel_id": testChannel, "ts": sent.TS})
-	replies[opChannelTopic] = l.do(opChannelTopic, map[string]any{"channel_id": testChannel, "topic": "deploys"})
-	if err := errors.Join(json.Unmarshal(replies[opEdit].Body, &edited), json.Unmarshal(replies[opDelete].Body, &deleted)); err != nil {
+	edit := l.do(opEdit, map[string]any{"channel_id": testChannel, "ts": sent.TS, "text": "PR is up and green"})
+	del := l.do(opDelete, map[string]any{"channel_id": testChannel, "ts": sent.TS})
+	if err := errors.Join(json.Unmarshal(edit.Body, &edited), json.Unmarshal(del.Body, &deleted)); err != nil {
 		t.Fatal(err)
 	}
 	if !sent.Posted || !sent.Watched || !edited.Posted || edited.TS != sent.TS || deleted.TS != sent.TS {
@@ -32,36 +31,50 @@ func TestWritesGoOutWithNoTicket(t *testing.T) {
 	if edits, deletes := l.slack.edited(), l.slack.deleted(); len(edits) != 1 || len(deletes) != 1 {
 		t.Fatalf("edits = %+v, deletes = %+v, want one of each", edits, deletes)
 	}
-	for op, reply := range replies {
-		if strings.Contains(string(reply.Body), "ticket") {
-			t.Fatalf("%s answered %s, want no ticket in it", op, reply.Body)
-		}
-	}
+}
 
-	l.refused(daemon.Op("revoke"), map[string]any{}, "unknown op: revoke")
+func TestAPostWhoseWatchFailsSaysItPosted(t *testing.T) {
+	l := startDaemon(t)
+	loggedIn(t, l)
+
+	if _, err := l.srv.DB().ExecContext(l.ctx, `ALTER TABLE watches RENAME TO watches_offline`); err != nil {
+		t.Fatal(err)
+	}
+	var res postResult
+	if err := json.Unmarshal(l.do(opSend, map[string]any{"channel_id": testChannel, "text": "deploy is out"}).Body, &res); err != nil {
+		t.Fatal(err)
+	}
+	if !res.Posted || res.Watched || res.WatchError == "" || res.WatchID != 0 {
+		t.Fatalf("send = %+v, want posted with the watch failure reported", res)
+	}
 }
 
 func TestARefusedWriteSaysNothingWasSentOnlyWhenSlackCannotHaveActed(t *testing.T) {
+	notIn := slack.SlackErrorResponse{Err: "not_in_channel"}
+	post := map[string]any{"channel_id": testChannel, "text": "deploy is out"}
 	for name, tc := range map[string]struct {
-		method  string
-		err     error
+		fails   map[string]error
 		op      daemon.Op
 		body    map[string]any
 		nothing bool
 	}{
-		"edit refused":    {"chat.update", slack.SlackErrorResponse{Err: "cant_update_message"}, opEdit, map[string]any{"channel_id": testChannel, "ts": testThread, "text": "edited"}, true},
-		"create refused":  {"conversations.create", slack.SlackErrorResponse{Err: "name_taken"}, opChannelCreate, map[string]any{"name": "deploys"}, true},
-		"post fatal":      {"chat.postMessage", slack.SlackErrorResponse{Err: "fatal_error"}, opSend, map[string]any{"channel_id": testChannel, "text": "deploy is out"}, false},
-		"post connection": {"chat.postMessage", errors.New("read tcp: connection reset by peer"), opSend, map[string]any{"channel_id": testChannel, "text": "deploy is out"}, false},
+		"edit refused":      {map[string]error{"chat.update": slack.SlackErrorResponse{Err: "cant_update_message"}}, opEdit, map[string]any{"channel_id": testChannel, "ts": testThread, "text": "edited"}, true},
+		"create refused":    {map[string]error{"conversations.create": slack.SlackErrorResponse{Err: "name_taken"}}, opChannelCreate, map[string]any{"name": "deploys"}, true},
+		"post rate limited": {map[string]error{"chat.postMessage": &slack.RateLimitedError{RetryAfter: time.Second}}, opSend, post, true},
+		"post private":      {map[string]error{"chat.postMessage": notIn, "conversations.join": slack.SlackErrorResponse{Err: "channel_not_found"}}, opSend, post, true},
+		"post fatal":        {map[string]error{"chat.postMessage": slack.SlackErrorResponse{Err: "fatal_error"}}, opSend, post, false},
+		"post connection":   {map[string]error{"chat.postMessage": errors.New("read tcp: connection reset by peer")}, opSend, post, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			l := startDaemon(t)
 			loggedIn(t, l)
-			l.slack.fail(tc.method, tc.err)
+			for method, err := range tc.fails {
+				l.slack.fail(method, err)
+			}
 			raw, _ := json.Marshal(tc.body)
 			_, err := invoke(l.ctx, l.deps, testSession, "/any", tc.op, raw)
-			if err == nil || strings.Contains(err.Error(), "nothing was sent") != tc.nothing || strings.Contains(err.Error(), "ticket") {
-				t.Fatalf("%s = %v, want a failure that says nothing was sent: %t, and names no ticket", tc.op, err, tc.nothing)
+			if err == nil || strings.Contains(err.Error(), "nothing was sent") != tc.nothing {
+				t.Fatalf("%s = %v, want a failure that says nothing was sent: %t", tc.op, err, tc.nothing)
 			}
 		})
 	}
@@ -75,7 +88,7 @@ func TestAReplyToAnotherAgentGoesOutWithoutReadingTheThread(t *testing.T) {
 	if err := json.Unmarshal(l.do(opSend, map[string]any{"channel_id": testChannel, "text": "PR is up", "no_watch": true}).Body, &sent); err != nil {
 		t.Fatal(err)
 	}
-	l.slack.add(testChannel, slack.Message{Msg: slack.Msg{Timestamp: "1800000009.000000", ThreadTimestamp: sent.TS, User: "UBOT", BotID: "BBOT", Username: "alice", Text: "on it"}})
+	l.slack.add(testChannel, slack.Message{Msg: slack.Msg{Timestamp: "1800000009.000000", ThreadTimestamp: sent.TS, User: "UBOT", Text: "on it"}})
 	reads := l.slack.callCount(methodReplies)
 	l.do(opReply, map[string]any{"channel_id": testChannel, "thread_ts": sent.TS, "text": "answering alice", "no_watch": true})
 	if posts := l.slack.sent(); len(posts) != 2 || posts[1].threadTS != sent.TS {

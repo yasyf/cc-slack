@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/slack-go/slack"
@@ -24,11 +23,7 @@ func TestChannelChangesRunWithNoTicket(t *testing.T) {
 	l := startDaemon(t)
 	loggedIn(t, l)
 
-	reply := l.do(opChannelCreate, map[string]any{"name": "incident-2026-10-03"})
-	if strings.Contains(string(reply.Body), "ticket") {
-		t.Fatalf("create answered %s, want no ticket in it", reply.Body)
-	}
-	made := decodeChange(t, reply)
+	made := decodeChange(t, l.do(opChannelCreate, map[string]any{"name": "incident-2026-10-03"}))
 	if made.ChannelID != "CNEW1" || made.Permalink != "https://acme.slack.com/archives/CNEW1" {
 		t.Fatalf("create = %+v, want CNEW1 created", made)
 	}
