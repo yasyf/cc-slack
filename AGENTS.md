@@ -492,7 +492,7 @@ daemon reports `pending` again and re-probes.
 ## Thread claims
 
 After a `send`, `reply`, or `dm-status` succeeds for a session, the client that called the daemon, the CLI verb or the channel server's tool, runs
-`cci claim --thread <channel_id>/<thread_ts> --rel posted` with `CLAUDE_CODE_SESSION_ID` set to the envelope session,
+`cci claim --thread <channel_id>/<thread_ts> --rel posted` with `CCI_SESSION_ID` set to the envelope session,
 so `cci who --ref thread:<channel_id>/<thread_ts>` names the session that wrote in the thread. It runs only when `cci`
 is on PATH and the call has a session, so a person at a terminal claims nothing. A failed claim prints one line to
 stderr and leaves the post's result as it was.
