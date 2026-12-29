@@ -13,7 +13,7 @@ func fakeCCI(t *testing.T, script string) string {
 	t.Helper()
 	bin := t.TempDir()
 	claims := filepath.Join(bin, "claims")
-	body := "#!/bin/sh\necho \"$CLAUDE_CODE_SESSION_ID $*\" >> '" + claims + "'\n" + script
+	body := "#!/bin/sh\necho \"$CCI_SESSION_ID $*\" >> '" + claims + "'\n" + script
 	if err := os.WriteFile(filepath.Join(bin, cciBinary), []byte(body), 0o700); err != nil {
 		t.Fatal(err)
 	}
