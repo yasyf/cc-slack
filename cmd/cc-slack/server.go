@@ -221,7 +221,6 @@ func (a *app) buildServer() (*daemon.Server, error) {
 		MuteConsumer:  channelConsumer,
 		WithholdFrame: a.endedWatchFrame,
 		StoreSchema:   storeSchema,
-		ToolServer:    toolServerConfig(),
 	})
 	if err != nil {
 		return nil, err

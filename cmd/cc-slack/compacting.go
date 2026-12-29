@@ -23,7 +23,6 @@ import (
 	"github.com/yasyf/cc-interact/agent"
 	"github.com/yasyf/cc-interact/cmd"
 	"github.com/yasyf/cc-interact/daemon"
-	"github.com/yasyf/cc-interact/delivery"
 	"github.com/yasyf/cc-interact/event"
 )
 
@@ -311,11 +310,6 @@ func preCompactCmd(d cmd.Deps) *cobra.Command {
 			dir := cwdOr(in.dir())
 			session, _ := resolveCursorSession(ctx, in.session(), dir, os.Getenv, false)
 			transcript := in.TranscriptPath
-			if transcript == "" && session != "" {
-				if entry, found, err := delivery.LookupSession("", session); err == nil && found && entry.SessionFile != nil {
-					transcript = *entry.SessionFile
-				}
-			}
 			body := preCompactBody{Transcript: transcript, Trigger: in.Trigger}
 			if transcript != "" {
 				if tail, err := readTranscriptTail(transcript); err == nil {

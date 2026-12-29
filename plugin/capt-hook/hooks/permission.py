@@ -127,10 +127,9 @@ DM_LINK = re.compile(r"https://[\w.-]+\.slack\.com/archives/(D[A-Z0-9]{8,})/p(\d
 SLACK_MESSAGE = "slack.message"
 SLACK_ACTION = "slack.action"
 CHANNEL_SERVER = "plugin:cc-slack:channel"
-AGENT_CORE_SERVER = "cc-slack"
-SESSION_ID_UNSAFE = re.compile(r"[^A-Za-z0-9._-]")
-ORDER_LINE = re.compile(rf'<channel source="(?:{re.escape(CHANNEL_SERVER)}|{re.escape(CARD_SERVER)}|{re.escape(AGENT_CORE_SERVER)})"[^>]*\btype="slack\.message"[^>]*>\s*(?P<payload>\{{.*\}})\s*</channel>', re.S)
-CARD_TAP_LINE = re.compile(rf'<channel source="{re.escape(AGENT_CORE_SERVER)}"[^>]*\btype="slack\.action"[^>]*>\s*(?P<payload>\{{.*\}})\s*</channel>', re.S)
+SHORT_CHANNEL_SERVER = "cc-slack"
+ORDER_LINE = re.compile(rf'<channel source="(?:{re.escape(CHANNEL_SERVER)}|{re.escape(CARD_SERVER)}|{re.escape(SHORT_CHANNEL_SERVER)})"[^>]*\btype="slack\.message"[^>]*>\s*(?P<payload>\{{.*\}})\s*</channel>', re.S)
+CARD_TAP_LINE = re.compile(rf'<channel source="{re.escape(SHORT_CHANNEL_SERVER)}"[^>]*\btype="slack\.action"[^>]*>\s*(?P<payload>\{{.*\}})\s*</channel>', re.S)
 BOARD_CARD = "board-card:"
 BOARD_SESSION = "board-session:"
 APPROVED = "Yes"
@@ -1073,29 +1072,6 @@ def refused(write: Write, ctx: Context) -> str:
     return REFUSED.format(board=json.dumps(board_card(card), ensure_ascii=False, indent=2), ask=json.dumps(card, ensure_ascii=False, indent=2))
 
 
-def session_registry_dir() -> Path:
-    env = reqenv.env_map()
-    if explicit := env.get("AGENT_CORE_SESSIONS_DIR"):
-        return Path(explicit)
-    return Path(env.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "agent-core" / "sessions"
-
-
-def sanitize_session_id(session_id: str) -> str:
-    sanitized = SESSION_ID_UNSAFE.sub("_", session_id)
-    return "_" if sanitized in ("", ".", "..") else sanitized
-
-
-def session_registry_entry(session_id: str) -> dict[str, Any] | None:
-    if not session_id:
-        return None
-    path = session_registry_dir() / f"{sanitize_session_id(session_id)}.json"
-    try:
-        entry = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return entry if isinstance(entry, dict) and entry.get("v") == 1 and entry.get("id") else None
-
-
 def pi_session_header(path: Path) -> dict[str, Any] | None:
     try:
         with path.open(encoding="utf-8") as handle:
@@ -1109,14 +1085,10 @@ def pi_session_header(path: Path) -> dict[str, Any] | None:
 def resolve_root_transcript(evt: BaseHookEvent) -> tuple[Path | None, str | None]:
     raw = evt._raw or {}
     current_raw = raw.get("transcript_path")
-    if not current_raw and (entry := session_registry_entry(session_id_of(evt))):
-        current_raw = entry.get("session_file")
     current = Path(str(current_raw)) if current_raw else None
 
     parent_raw = raw.get("parent_transcript_path") or reqenv.getenv("PI_PARENT_SESSION_FILE")
-    parent_id = str(raw.get("parent_session_id") or reqenv.getenv("PI_PARENT_SESSION_ID") or "")
-    if not parent_raw and parent_id and (entry := session_registry_entry(parent_id)):
-        parent_raw = entry.get("session_file")
+    parent_id = str(raw.get("parent_session_id") or "")
     if not parent_raw and current and current.is_file() and (header := pi_session_header(current)):
         if isinstance(parent := header.get("parentSession"), str) and parent:
             parent_raw = parent

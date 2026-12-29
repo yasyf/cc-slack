@@ -87,12 +87,12 @@ func TestStandingContextStaysUnderItsCeiling(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	toolServerInstructions := toolServerConfig().Instructions
-	t.Logf("tool list %d bytes, channel instructions %d bytes, toolserver instructions %d bytes", len(list), len(instructions), len(toolServerInstructions))
+	mcpInstructions := mcpStdioInstructions()
+	t.Logf("tool list %d bytes, channel instructions %d bytes, mcp-stdio instructions %d bytes", len(list), len(instructions), len(mcpInstructions))
 	if len(list) > toolListCeiling {
 		t.Errorf("tool list is %d bytes, over its %d-byte ceiling; move guidance to the slack skill", len(list), toolListCeiling)
 	}
-	for name, got := range map[string]string{"channel": instructions, "toolserver": toolServerInstructions} {
+	for name, got := range map[string]string{"channel": instructions, "mcp-stdio": mcpInstructions} {
 		if len(got) > instructionsCeiling {
 			t.Errorf("%s instructions are %d bytes, over their %d-byte ceiling; move guidance to a tool result or the slack skill", name, len(got), instructionsCeiling)
 		}

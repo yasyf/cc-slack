@@ -1,15 +1,12 @@
 package main
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/yasyf/cc-interact/delivery"
 )
 
 const sweptReply = "1800000050.000200"
@@ -142,46 +139,5 @@ func TestAnAnsweredOwnerMessageIsNoLongerSwept(t *testing.T) {
 	}
 	if len(open) != 0 {
 		t.Fatalf("open owner messages = %d, want none once answered", len(open))
-	}
-}
-
-func TestSessionTranscriptResolvesFromAgentCoreSessionRegistry(t *testing.T) {
-	f := newFixture(t)
-	emptyClaude := t.TempDir()
-	t.Setenv("CLAUDE_CONFIG_DIR", emptyClaude)
-	sessionsDir := t.TempDir()
-	t.Setenv(delivery.AgentCoreSessionsDirEnv, sessionsDir)
-
-	transcript := filepath.Join(t.TempDir(), "pi-session.jsonl")
-	content := `{"type":"session","version":3,"id":"pi-reg-1","timestamp":"2026-12-27T00:00:00Z","cwd":"/tmp"}` + "\n"
-	if err := os.WriteFile(transcript, []byte(content), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	raw, err := json.Marshal(delivery.SessionEntry{
-		V:           delivery.ProtocolVersion,
-		ID:          "pi-reg-1",
-		Harness:     "pi",
-		PID:         os.Getpid(),
-		Cwd:         "/tmp",
-		SessionFile: &transcript,
-		StartedAt:   time.Now().UTC().Format(time.RFC3339Nano),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(sessionsDir, delivery.SanitizeSessionID("pi-reg-1")+".json"), raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.db().ExecContext(f.ctx, `INSERT INTO subjects(id, session_id, scope, created_at, updated_at) VALUES (?, ?, 'test', 0, 0)
-ON CONFLICT(id) DO UPDATE SET session_id = excluded.session_id`, testSubject, "pi-reg-1"); err != nil {
-		t.Fatal(err)
-	}
-
-	mark, err := sessionTranscript(f.ctx, f.db(), testSubject)
-	if err != nil {
-		t.Fatalf("sessionTranscript: %v", err)
-	}
-	if mark.path != transcript || mark.offset != int64(len(content)) {
-		t.Fatalf("mark = %+v, want path=%s offset=%d", mark, transcript, len(content))
 	}
 }

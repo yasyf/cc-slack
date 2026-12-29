@@ -19,7 +19,6 @@ import (
 	"github.com/slack-go/slack"
 
 	"github.com/yasyf/cc-interact/agent"
-	"github.com/yasyf/cc-interact/delivery"
 )
 
 const (
@@ -242,9 +241,6 @@ func sessionTranscript(ctx context.Context, db *sql.DB, subjectID string) (trans
 	}
 	if session.String == "" {
 		return transcriptMark{}, fmt.Errorf("subject %s names no session", subjectID)
-	}
-	if entry, found, err := delivery.LookupSession("", session.String); err == nil && found && entry.SessionFile != nil && *entry.SessionFile != "" {
-		return markTranscript(*entry.SessionFile)
 	}
 	dir, err := claudeConfigDir(os.Getenv)
 	if err != nil {
