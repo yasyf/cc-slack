@@ -51,7 +51,7 @@ func TestADrivesSayPostLeavesItsWaitsLineToTheDrivesJudge(t *testing.T) {
 
 func TestWaitsOnYouReadsPlainVariantsAndLeavesOtherLines(t *testing.T) {
 	cases := map[string]bool{
-		"The cache fix waits on your pick.":           true,
+		"The cache fix waits on your pick.":          true,
 		"Still waiting on you to pick a route.":      true,
 		"This one needs your tap before it lands.":   true,
 		"Blocked on your approval.":                  true,

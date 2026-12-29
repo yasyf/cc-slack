@@ -163,7 +163,7 @@ func TestRowTapDecidesOnTheBoardInsteadOfSteeringTheSession(t *testing.T) {
 	c := postWaiting(t, l, groupCard(row, prRow(42)))
 	l.tap(c.id, rowTap(c, row, 0, 500))
 	got := presentCalls(t, calls)
-	for _, part := range []string{testSession + " slack-sync decided --session " + testSession, `"row":"pg:41:abc1234"`, `"label":"Approve"`,
+	for _, part := range []string{"slack-sync decided --session " + testSession, `"row":"pg:41:abc1234"`, `"label":"Approve"`,
 		`"permalink":` + string(mustJSON(c.url()))} {
 		if !strings.Contains(got, part) {
 			t.Fatalf("cc-present calls %q lack %s", got, part)

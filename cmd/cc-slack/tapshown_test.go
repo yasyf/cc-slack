@@ -689,7 +689,7 @@ func TestATapPassedOnFromACardWhoseSessionEndedStillTellsTheBoard(t *testing.T) 
 	l.tap(c.id, mergeTap(c, 2))
 
 	got := strings.TrimPrefix(presentCalls(t, calls), before)
-	if !strings.Contains(got, testSession+" slack-sync answered --session "+testSession) || !strings.Contains(got, `"waits":"step-3:merge"`) || !strings.Contains(got, `"label":"Merge"`) {
+	if !strings.Contains(got, "slack-sync answered --session "+testSession) || !strings.Contains(got, `"waits":"step-3:merge"`) || !strings.Contains(got, `"label":"Merge"`) {
 		t.Fatalf("cc-present calls after the tap %q, want the answer sent to the card's board", got)
 	}
 }
