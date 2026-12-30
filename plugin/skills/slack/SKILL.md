@@ -5,7 +5,7 @@ description: Post, reply, or react in Slack via cc-slack with the user's permiss
 
 # Work in Slack
 
-Prefer `cc-slack` for every post and reaction so the agent acts visibly. The bot posts as `<display name> (<agent>)` with the user's avatar. Pass `--agent` on the CLI or `agent` on MCP tools (e.g. `pi`, `claude`, `codex`, `cursor`, or set `CC_SLACK_AGENT_LABEL`). Run `cc-slack` from `PATH` (or call the `cc-slack` MCP tools where mounted; see [reference/tools.md](reference/tools.md)). When Slack refuses the bot a post or reaction, cc-slack sends it again as the user, marked `_(<Firstname>'s <Agent>)_` (the capitalized agent name, defaulting to `Agent`); [reference/setup.md](reference/setup.md) covers the one consent tap that needs. Send updates to the user's DM as top-level messages, reach someone whose 1:1 DM with the user the bot cannot join in the group DM of that person, the user and the app, and read conversations the bot is not in as the user through cc-slack's one-time consent.
+Prefer `cc-slack` for every post and reaction so the agent acts visibly. The bot posts as `<display name> (<agent>)` with the user's avatar. Pass `--agent` on the CLI or `agent` on MCP tools (e.g. `pi`, `claude`, `codex`, `cursor`, or set `CC_SLACK_AGENT_LABEL`). Run `cc-slack` from `PATH` (or call the `cc-slack` MCP tools where mounted; see [reference/tools.md](reference/tools.md)). When Slack refuses the bot a post or reaction, cc-slack sends it again as the user, marked `_(<Firstname>'s <Agent>)_` (the capitalized agent name, defaulting to `Agent`); [reference/setup.md](reference/setup.md) covers the one consent tap that needs. Send updates to the user's DM as top-level messages (structured or recurring DM status goes on a cc-ui page linked from a short card, while posts a teammate reads keep their tables in Slack with no tailnet page link; see [reference/cards.md](reference/cards.md)), reach someone whose 1:1 DM with the user the bot cannot join in the group DM of that person, the user and the app, and read conversations the bot is not in as the user through cc-slack's one-time consent.
 
 ## Get permission before writing
 
@@ -56,7 +56,7 @@ Before every send, reply, `dm-status`, or fallback post, run `cc-slack check-pos
 | A message, reply, or tap from the user in the app DM, or a status update to them | [reference/dm.md](reference/dm.md) |
 | Following alerts, incidents or releases in a busy channel | [reference/receive.md](reference/receive.md) |
 | Holding the DM, owed replies, or a drive's sessions | [reference/dm.md](reference/dm.md) |
-| Before authoring a status card, an ask card, or a cc-present board question | [reference/cards.md](reference/cards.md) |
+| Before sending structured or recurring status, a status or ask card, or a cc-present board question | [reference/cards.md](reference/cards.md) |
 | The session brief starts with `[cc-slack shortcut brief]` | [reference/shortcut.md](reference/shortcut.md) |
 | Picking up, streaming, or closing out a message, or keeping a thread going | [reference/conversation.md](reference/conversation.md) |
 | Before a long post, a context post, or a timeline | [reference/voice.md](reference/voice.md) |
