@@ -15,8 +15,9 @@ carries the news and the link.
    `url:` only in local chat when no `tailnet:` line prints, saying it opens
    only on this machine).
 3. To refresh, rewrite that same file and run the same `show` command: the url
-   stays (`update-block` is only for boards whose block ids you wrote). Every
-   update carries the link; when nothing changed, send none.
+   stays (`update-block` is only for boards whose block ids you wrote). Rewrite
+   and rerun `show` even when only the check time moved (that alone is not a
+   change). Every update carries the link; when nothing changed, send none.
 
 When no page command is available or `show` prints no `https` `tailnet:` url
 (such as bare-name `http://...` or only `url:`), drop the link from both `links`
