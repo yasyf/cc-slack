@@ -1,5 +1,32 @@
 # Status cards and ask cards
 
+## Put structure on a page and link it
+
+A status with a table, a diagram, numbers over time or more than one part, and
+any update the user asks for on a schedule, goes on a cc-ui page when
+`cc-present` is on `PATH`. The card carries the news and the link.
+
+1. Write the page as one `<slug>.page.json` cc-ui file outside the worktree,
+   then run `cc-present show <file>.page.json --session <page-name>` with a
+   fixed name for that page, never the session's own id. Add `--new` only if
+   `show` refuses.
+2. Send a card with the answer as its `title`, one line of `body`, and the
+   printed `https` `tailnet:` url in `links`. Never put `url:` in a card, as it
+   opens only on this machine (give `url:` only in local chat when no `tailnet:`
+   line prints, noting it opens only on this machine).
+3. To refresh, rewrite that same file and run the same `show` command: the url
+   stays (`update-block` is only for boards whose block ids you wrote). When
+   anything changed, send a new card with the link; when nothing changed (only
+   the check time moved), refresh the page silently and send no card or DM.
+   Every update carries the link; when nothing changed, send none.
+
+When `show` prints no `https` `tailnet:` url (such as bare-name `http://...` or
+only `url:`), drop the link from both `links` and `body` and send the whole
+status (table included) as the card instead, since a card refuses any other
+link. Questions stay on cc-present's own question cards, and a post a teammate
+reads keeps its table in Slack with no tailnet link, since only the user's
+devices open the page.
+
 ## Send status as a card
 
 Send each status update as `slack_dm_status(card)`. Use plain `text` only for
